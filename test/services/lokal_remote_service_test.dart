@@ -272,4 +272,86 @@ void main() {
       }
     },
   );
+
+  test('HTTP queue commands validate payloads and post exact actions', () async {
+    final sent = <Object?>[];
+    final service = LokalRemoteService(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/remote/command');
+        sent.add(jsonDecode(request.body));
+        return http.Response('{"ok":true}', 200);
+      }),
+    );
+    addTearDown(service.close);
+    final credentials = LokalRemoteCredentials(
+      origin: Uri.parse('http://desktop'),
+      remoteToken: 'test-token',
+    );
+    await service.sendQueueCommand(credentials, 'playQueueIndex', 3);
+    await service.sendQueueCommand(credentials, 'reorderQueue', {'from': 3, 'to': 5});
+    await service.sendQueueCommand(credentials, 'removeFromQueue', {'index': 4});
+    await service.sendQueueCommand(credentials, 'clearQueue', null);
+    expect(sent, [
+      {'action': 'playQueueIndex', 'value': 3},
+      {'action': 'reorderQueue', 'value': {'from': 3, 'to': 5}},
+      {'action': 'removeFromQueue', 'value': {'index': 4}},
+      {'action': 'clearQueue', 'value': null},
+    ]);
+    for (final invalid in [
+      ('playQueueIndex', -1),
+      ('removeFromQueue', {'index': -1}),
+      ('reorderQueue', {'from': 0, 'to': -1}),
+      ('unsupported', null),
+    ]) {
+      await expectLater(
+        service.sendQueueCommand(credentials, invalid.$1, invalid.$2),
+        throwsA(isA<LokalRemoteProtocolException>()),
+      );
+    }
+  });
+
+  test('matchDesktopTracks batches requests and returns null on 404', () async {
+    final batchSizes = <int>[];
+    final service = LokalRemoteService(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/remote/library/tracks/match');
+        final tracks = (jsonDecode(request.body) as Map)['tracks'] as List;
+        batchSizes.add(tracks.length);
+        return http.Response(
+          jsonEncode({
+            'trackIds': [
+              for (var i = 0; i < tracks.length; i++)
+                i.isEven ? 'pc-${batchSizes.length}-$i' : null,
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.close);
+    final credentials = LokalRemoteCredentials(
+      origin: Uri.parse('http://desktop'),
+      remoteToken: 'test-token',
+    );
+    final descriptors = [
+      for (var i = 0; i < 502; i++)
+        {'title': 'Song $i', 'artist': 'Artist', 'duration': 180},
+    ];
+    final result = await service.matchDesktopTracks(credentials, descriptors);
+    expect(batchSizes, [500, 2]);
+    expect(result, hasLength(502));
+    expect(result![0], 'pc-1-0');
+    expect(result[1], isNull);
+    expect(result[500], 'pc-2-0');
+    expect(result[501], isNull);
+
+    final oldDesktop = LokalRemoteService(
+      client: MockClient((_) async => http.Response('Not Found', 404)),
+    );
+    addTearDown(oldDesktop.close);
+    expect(
+      await oldDesktop.matchDesktopTracks(credentials, [descriptors.first]),
+      isNull,
+    );
+  });
 }

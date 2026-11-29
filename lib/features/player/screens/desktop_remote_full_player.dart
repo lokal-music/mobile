@@ -231,18 +231,9 @@ class _DesktopRemoteFullPlayerState
         LokalLayout.isLandscapeTablet(context) && coverPreference;
     final fullCover =
         !LokalLayout.isLandscapeTablet(context) && coverPreference;
-    final playlist = remote.snapshot?.queue ?? const <LokalRemoteTrack>[];
-    final reportedIndex = remote.snapshot?.currentIndex ?? -1;
-    // Reject stale shuffle/queue indices after a desktop reorder and locate
-    // the actual playing recording before allowing adjacent-cover swipes.
+    final playlist = snapshot?.queue ?? const <LokalRemoteTrack>[];
     final currentIndex =
-        reportedIndex >= 0 &&
-            reportedIndex < playlist.length &&
-            playlist[reportedIndex].id == currentTrack?.id
-        ? reportedIndex
-        : playlist.indexWhere(
-            (track) => track.id != null && track.id == currentTrack?.id,
-          );
+        snapshot == null ? -1 : resolveDesktopQueueIndex(snapshot);
     final nextTrack = currentIndex >= 0 && currentIndex + 1 < playlist.length
         ? songFromDesktopRemoteTrack(
             playlist[currentIndex + 1],

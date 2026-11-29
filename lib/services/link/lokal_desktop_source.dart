@@ -1722,6 +1722,12 @@ class LokalDesktopSource extends NetworkSourceService {
           }, candidates: matchCandidates)
         : null;
     if (local != null && local.sourceType != 'lokal') {
+      await _safeBind(
+        local.id,
+        serverId: server.id,
+        remoteId: remoteId,
+        filePath: local.filePath,
+      );
       final row = await Database.songs.get(int.parse(local.id));
       final genre = _genre(track);
       if (row != null &&

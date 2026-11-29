@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'lastfm_provider.dart';
@@ -9,6 +10,7 @@ import 'lokal_remote_provider.dart';
 import 'package:flick/features/link/lokal_ghost_availability.dart';
 
 import '../models/lokal_remote_state.dart';
+import '../services/link/link_song_bindings.dart';
 import '../services/link/remote_playback_target.dart';
 import '../services/link/library_song_identity.dart';
 import '../services/link/lokal_desktop_source.dart';
@@ -157,6 +159,26 @@ Song songFromDesktopRemoteTrack(
   );
 }
 
+/// Resolves the active index in [remote.queue] for [remote.currentTrack].
+/// Rejects stale indices after desktop reorders or empty shuffle lists,
+/// falling back to the playing recording's position when present.
+@visibleForTesting
+int resolveDesktopQueueIndex(LokalRemoteSnapshot remote) {
+  final queue = remote.queue;
+  if (queue.isEmpty) return -1;
+  final currentId = remote.currentTrack?.id;
+  final reported = remote.currentIndex;
+  if (reported >= 0 && reported < queue.length) {
+    if (currentId == null || queue[reported].id == currentId) {
+      return reported;
+    }
+  }
+  if (currentId != null && currentId.isNotEmpty) {
+    return queue.indexWhere((track) => track.id == currentId);
+  }
+  return -1;
+}
+
 /// Notifier that bridges PlayerService ValueNotifiers to Riverpod state.
 class PlayerNotifier extends Notifier<PlayerState> {
   late PlayerService _service;
@@ -172,15 +194,24 @@ class PlayerNotifier extends Notifier<PlayerState> {
         : null;
   }
 
+  int _desktopCurrentIndex() {
+    final snapshot = ref.read(lokalRemoteControllerProvider).snapshot;
+    return snapshot == null ? -1 : resolveDesktopQueueIndex(snapshot);
+  }
+
   SongsState? _desktopLibrarySnapshot;
   PreferredLibrarySongIndex? _desktopLibraryIndex;
+  Map<String, String>? _desktopPhoneIdByPath;
 
   /// Resolve a phone-library selection to real desktop IDs using the *same*
   /// recording matches that suppress duplicated desktop rows in Mobile.
-  /// Never send mobile-only IDs/files to the PC or use a title-only guess.
+  /// Resolves every song in [playlist] (including local-only duplicates,
+  /// bound copies, offline-resolved entries, and saved playlist references)
+  /// so the desktop queue matches the visible order on mobile.
   Future<DesktopLibrarySelection> _resolveDesktopSelection(
     Song selected, {
     List<Song>? playlist,
+    int? playlistIndex,
   }) async {
     final connection = ref.read(lokalRemoteControllerProvider);
     if (!connection.controlsDesktop || !connection.reachable) {
@@ -202,68 +233,259 @@ class PlayerNotifier extends Notifier<PlayerState> {
         connection.artworkServerId ??
         (await LokalDesktopSource.instance.ensureServer(credentials)).id;
 
+    try {
+      await LinkSongBindings.instance.ensureLoaded();
+    } on MissingPluginException {
+      // Unit tests without SharedPreferences mock still exercise resolution.
+    }
+
     final library = await ref.read(songsProvider.future);
     if (!identical(_desktopLibrarySnapshot, library)) {
       _desktopLibrarySnapshot = library;
       _desktopLibraryIndex = preferredLibrarySongIndex(library.songs);
+      _desktopPhoneIdByPath = {
+        for (final song in library.songs)
+          if (!song.isNetworkSource &&
+              song.filePath?.isNotEmpty == true &&
+              song.filePath?.startsWith('ghost://') != true)
+            song.filePath!: song.id,
+      };
     }
-    var result = desktopLibrarySelection(
-      selected: selected,
-      playlist: playlist,
-      index: _desktopLibraryIndex!,
-      desktopServerId: serverId,
-    );
+    final baseIndex = _desktopLibraryIndex!;
+    final phoneIdByPath = _desktopPhoneIdByPath!;
 
-    // A saved playlist can hold a catalogue reference or an old scan ID
-    // even when the recording exists in both libraries. Resolve its metadata
-    // with the same recording-level checks before requiring a new sync.
-    if (result == null && selected.sourceType == null) {
-      result = desktopLibrarySelection(
-        selected: selected,
-        playlist: playlist,
-        index: preferredLibrarySongIndex(
-          library.songs,
-          recordingReferences: [selected],
-        ),
-        desktopServerId: serverId,
-      );
-    }
-
-    // Older catalogue merges deliberately skipped importing a separate PC
-    // row when the song already existed on Android. #429's reverse index
-    // cannot find a remote ID that was never stored. Resolve that selected
-    // recording from the desktop's bounded library search instead, without
-    // another whole-library sync or title-only handoff.
-    if (result == null &&
-        selected.sourceType == null &&
-        selected.filePath?.startsWith('ghost://') != true &&
-        selected.duration > Duration.zero) {
-      final candidates = await ref
-          .read(lokalRemoteServiceProvider)
-          .findDesktopTrackCandidates(credentials, selected.title);
-      final trackId = matchedDesktopIdFromCandidates(
-        selected: selected,
-        candidates: candidates,
-        desktopServerId: serverId,
-      );
-      if (trackId != null) {
-        final ids = <String>[];
-        final seen = <String>{};
-        for (final song in playlist ?? <Song>[selected]) {
-          final id = song.id == selected.id
-              ? trackId
-              : desktopLibrarySelection(
-                  selected: song,
-                  playlist: null,
-                  index: _desktopLibraryIndex!,
-                  desktopServerId: serverId,
-                )?.trackId;
-          if (id != null && seen.add(id)) ids.add(id);
+    String? boundDesktopId(Song song) {
+      final direct = LinkSongBindings.instance.remoteIdForSong(song, serverId);
+      if (direct != null && direct.isNotEmpty) return direct;
+      final path = song.filePath;
+      if (path != null && path.isNotEmpty) {
+        final canonicalId = phoneIdByPath[path];
+        if (canonicalId != null) {
+          final bound = LinkSongBindings.instance
+              .peek(canonicalId, filePath: path)
+              ?.servers[serverId];
+          if (bound != null && bound.isNotEmpty) return bound;
         }
-        if (seen.add(trackId)) ids.insert(0, trackId);
-        result = DesktopLibrarySelection(trackId: trackId, trackIds: ids);
+      }
+      return null;
+    }
+
+    final items = playlist ?? <Song>[selected];
+    final preserveDuplicates =
+        playlistIndex != null &&
+        playlistIndex >= 0 &&
+        playlistIndex < items.length;
+    final selectedPos = preserveDuplicates && items[playlistIndex].id == selected.id
+        ? playlistIndex
+        : items.indexWhere((song) => song.id == selected.id);
+
+    // Pass 1: resolve every entry locally via direct desktop IDs, LinkSongBindings,
+    // and library deduplication (including offline-resolved filePath aliases).
+    final resolvedBySlot = List<String?>.generate(
+      items.length,
+      (i) => desktopIdForSong(
+        song: items[i],
+        index: baseIndex,
+        desktopServerId: serverId,
+        boundDesktopId: boundDesktopId,
+        phoneIdByFilePath: phoneIdByPath,
+      ),
+    );
+    var selectedTrackId = selectedPos >= 0
+        ? resolvedBySlot[selectedPos]
+        : desktopIdForSong(
+            song: selected,
+            index: baseIndex,
+            desktopServerId: serverId,
+            boundDesktopId: boundDesktopId,
+            phoneIdByFilePath: phoneIdByPath,
+          );
+
+    bool canLookupOnDesktop(Song song) =>
+        song.sourceType == null &&
+        song.filePath?.startsWith('ghost://') != true &&
+        song.duration > Duration.zero;
+
+    // Pass 2: match saved playlist references / snapshots against locally
+    // synced desktop rows in one shared index pass.
+    final refCandidates = <Song>[];
+    final refCandidateIds = <String>{};
+    for (var i = 0; i < items.length; i++) {
+      if (resolvedBySlot[i] == null &&
+          canLookupOnDesktop(items[i]) &&
+          refCandidateIds.add(items[i].id)) {
+        refCandidates.add(items[i]);
       }
     }
+    if (selectedTrackId == null &&
+        canLookupOnDesktop(selected) &&
+        refCandidateIds.add(selected.id)) {
+      refCandidates.add(selected);
+    }
+    if (refCandidates.isNotEmpty) {
+      final hasDesktopRows = library.songs.any(
+        (song) =>
+            song.sourceType == 'lokal' &&
+            song.remoteServerId == serverId &&
+            song.filePath?.startsWith('ghost://') != true,
+      );
+      if (hasDesktopRows) {
+        final refIndex = preferredLibrarySongIndex(
+          library.songs,
+          recordingReferences: refCandidates,
+        );
+        for (var i = 0; i < items.length; i++) {
+          if (resolvedBySlot[i] != null) continue;
+          resolvedBySlot[i] = desktopIdForSong(
+            song: items[i],
+            index: refIndex,
+            desktopServerId: serverId,
+            boundDesktopId: boundDesktopId,
+            phoneIdByFilePath: phoneIdByPath,
+          );
+        }
+        selectedTrackId ??= selectedPos >= 0
+            ? resolvedBySlot[selectedPos]
+            : desktopIdForSong(
+                song: selected,
+                index: refIndex,
+                desktopServerId: serverId,
+                boundDesktopId: boundDesktopId,
+                phoneIdByFilePath: phoneIdByPath,
+              );
+      }
+    }
+
+    // Pass 3: resolve remaining phone-local or unsynced playlist entries
+    // against the paired desktop so the full visible playlist order is kept.
+    final unresolvedSlotsBySongId = <String, List<int>>{};
+    final unresolvedSongs = <Song>[];
+    for (var i = 0; i < items.length; i++) {
+      if (resolvedBySlot[i] != null || !canLookupOnDesktop(items[i])) continue;
+      final slots = unresolvedSlotsBySongId[items[i].id];
+      if (slots != null) {
+        slots.add(i);
+      } else {
+        unresolvedSlotsBySongId[items[i].id] = [i];
+        unresolvedSongs.add(items[i]);
+      }
+    }
+    final selectedNeedsLookup =
+        selectedTrackId == null &&
+        canLookupOnDesktop(selected) &&
+        !unresolvedSlotsBySongId.containsKey(selected.id);
+    if (selectedNeedsLookup) {
+      unresolvedSongs.add(selected);
+    }
+
+    if (unresolvedSongs.isNotEmpty) {
+      final remoteService = ref.read(lokalRemoteServiceProvider);
+      final newlyMatched = <Song, String>{};
+
+      Future<String?> lookupSingle(Song song) async {
+        final candidates = await remoteService.findDesktopTrackCandidates(
+          credentials,
+          song.title,
+        );
+        return matchedDesktopIdFromCandidates(
+          selected: song,
+          candidates: candidates,
+          desktopServerId: serverId,
+        );
+      }
+
+      if (unresolvedSongs.length == 1) {
+        final only = unresolvedSongs.single;
+        final matchedId = await lookupSingle(only);
+        if (matchedId != null) newlyMatched[only] = matchedId;
+      } else {
+        final descriptors = <Map<String, dynamic>>[
+          for (final song in unresolvedSongs)
+            () {
+              final binding = LinkSongBindings.instance.peek(
+                song.id,
+                filePath: song.filePath,
+              );
+              return <String, dynamic>{
+                'title': song.title,
+                'artist': song.artist,
+                'album': song.album ?? '',
+                'album_artist': song.albumArtist ?? '',
+                'duration': song.duration.inMilliseconds / 1000,
+                if (binding?.sha256 != null) 'file_hash': binding!.sha256,
+              };
+            }(),
+        ];
+        final batchIds = await remoteService.matchDesktopTracks(
+          credentials,
+          descriptors,
+        );
+        if (batchIds != null) {
+          for (var i = 0; i < unresolvedSongs.length; i++) {
+            final matchedId = batchIds[i];
+            if (matchedId != null) {
+              newlyMatched[unresolvedSongs[i]] = matchedId;
+            }
+          }
+        } else {
+          // Older desktop without /api/remote/library/tracks/match: resolve
+          // the selected song and a bounded window of upcoming playlist tracks.
+          final fallbackTargets = <Song>[];
+          final addedIds = <String>{};
+          void enqueue(Song song) {
+            if (addedIds.add(song.id)) fallbackTargets.add(song);
+          }
+          if (selectedTrackId == null && canLookupOnDesktop(selected)) {
+            enqueue(selected);
+          }
+          final windowStart = selectedPos >= 0 ? selectedPos + 1 : 0;
+          for (var i = windowStart;
+              i < items.length && fallbackTargets.length < 16;
+              i++) {
+            if (resolvedBySlot[i] == null && canLookupOnDesktop(items[i])) {
+              enqueue(items[i]);
+            }
+          }
+          for (final target in fallbackTargets) {
+            final matchedId = await lookupSingle(target);
+            if (matchedId != null) newlyMatched[target] = matchedId;
+          }
+        }
+      }
+
+      for (final entry in newlyMatched.entries) {
+        final song = entry.key;
+        final desktopId = entry.value;
+        final slots = unresolvedSlotsBySongId[song.id];
+        if (slots != null) {
+          for (final slot in slots) {
+            resolvedBySlot[slot] = desktopId;
+          }
+        }
+        if (song.id == selected.id) {
+          selectedTrackId ??= desktopId;
+        }
+        if (!song.isNetworkSource &&
+            !song.isPending &&
+            song.filePath?.isNotEmpty == true) {
+          final canonicalId = phoneIdByPath[song.filePath!] ?? song.id;
+          unawaited(
+            LinkSongBindings.instance
+                .bind(
+                  canonicalId,
+                  serverId: serverId,
+                  remoteId: desktopId,
+                  filePath: song.filePath,
+                )
+                .catchError((Object _) {}),
+          );
+        }
+      }
+      if (selectedTrackId == null && selectedPos >= 0) {
+        selectedTrackId = resolvedBySlot[selectedPos];
+      }
+    }
+
     // Async library/credential reads cannot dispatch an obsolete selection
     // after the listener switches back to the phone or a different desktop.
     final latest = ref.read(lokalRemoteControllerProvider);
@@ -274,12 +496,45 @@ class PlayerNotifier extends Notifier<PlayerState> {
         'The selected desktop changed during playback.',
       );
     }
-    if (result == null) {
+    if (selectedTrackId == null) {
       throw const LokalRemoteProtocolException(
         'This recording has no unique, available copy on the selected desktop.',
       );
     }
-    return result;
+
+    final trackIds = <String>[];
+    final seen = <String>{};
+    int? resolvedTrackIndex;
+    for (var i = 0; i < resolvedBySlot.length; i++) {
+      final id = resolvedBySlot[i];
+      if (id == null) continue;
+      if (preserveDuplicates) {
+        if (i == playlistIndex && id == selectedTrackId) {
+          resolvedTrackIndex = trackIds.length;
+        }
+        trackIds.add(id);
+      } else if (seen.add(id)) {
+        trackIds.add(id);
+      }
+    }
+    if (preserveDuplicates) {
+      if (resolvedTrackIndex == null) {
+        final existing = trackIds.indexOf(selectedTrackId);
+        if (existing >= 0) {
+          resolvedTrackIndex = existing;
+        } else {
+          trackIds.insert(0, selectedTrackId);
+          resolvedTrackIndex = 0;
+        }
+      }
+    } else if (seen.add(selectedTrackId)) {
+      trackIds.insert(0, selectedTrackId);
+    }
+    return DesktopLibrarySelection(
+      trackId: selectedTrackId,
+      trackIds: trackIds,
+      trackIndex: resolvedTrackIndex,
+    );
   }
 
   Song? _lastTrackedSong;
@@ -456,6 +711,11 @@ class PlayerNotifier extends Notifier<PlayerState> {
             artworkPath: current ? next.remoteArtworkPath : null,
             artworkServerId: next.artworkServerId,
           );
+      final desktopQueue = remote.queue.map(convert).toList(growable: false);
+      final resolvedIndex = resolveDesktopQueueIndex(remote);
+      final upcoming = resolvedIndex >= 0
+          ? desktopQueue.sublist(resolvedIndex + 1)
+          : desktopQueue;
       return current.copyWith(
         currentSong: remote.currentTrack == null
             ? null
@@ -472,13 +732,16 @@ class PlayerNotifier extends Notifier<PlayerState> {
             : remote.repeat == 'all'
             ? LoopMode.all
             : LoopMode.off,
-        queue: remote.queue.map(convert).toList(),
-        upNext: const [],
+        // Desktop reports the full active play order (already shuffled when
+        // shuffle is on) plus currentIndex. Split it into playlist/currentIndex/
+        // upNext just like local playback so Up Next shows only upcoming songs,
+        // and keep manual `queue` empty so reaching the final track never falls
+        // back to QueueList's manualOnly branch.
+        queue: const [],
+        upNext: upcoming,
         autoplayUpNext: const [],
-        // Desktop queue indices belong to its own playback context.
-        // Never display the previous mobile playlist as desktop history.
-        playlist: const [],
-        currentIndex: -1,
+        playlist: desktopQueue,
+        currentIndex: resolvedIndex,
       );
     }
 
@@ -610,6 +873,7 @@ class PlayerNotifier extends Notifier<PlayerState> {
       final selection = await _resolveDesktopSelection(
         song,
         playlist: playlist,
+        playlistIndex: playlistIndex,
       );
       await desktop.playLibrarySelection(selection);
       return;
@@ -707,8 +971,11 @@ class PlayerNotifier extends Notifier<PlayerState> {
     final desktop = _desktop;
     if (desktop != null) {
       final selection = await _resolveDesktopSelection(song);
+      final insertIndex =
+          ref.read(lokalRemoteControllerProvider).snapshot?.queue.length ??
+          state.playlist.length;
       await desktop.queueDesktopTrack(selection.trackId);
-      return state.queue.length;
+      return insertIndex;
     }
     return _service.addToQueue(song);
   }
@@ -724,12 +991,23 @@ class PlayerNotifier extends Notifier<PlayerState> {
 
   /// Plays any slot in the existing context without rebuilding the queue.
   Future<void> playFromPlaylistIndex(int index) async {
-    // Remote desktop state does not expose the mobile playlist's indices.
-    if (_desktop != null) return;
+    final desktop = _desktop;
+    if (desktop != null) {
+      if (index < 0) return;
+      await desktop.command('playQueueIndex', index);
+      return;
+    }
     await _service.playFromPlaylistIndex(index);
   }
 
   Future<void> playFromUpNextIndex(int index) async {
+    final desktop = _desktop;
+    if (desktop != null) {
+      final target = _desktopCurrentIndex() + 1 + index;
+      if (target < 0) return;
+      await desktop.command('playQueueIndex', target);
+      return;
+    }
     await _service.playFromUpNextIndex(index);
   }
 
@@ -767,10 +1045,7 @@ class PlayerNotifier extends Notifier<PlayerState> {
   Future<void> moveQueueItemToNext(int index) async {
     final desktop = _desktop;
     if (desktop != null) {
-      // The desktop index belongs to the remote queue, not to the cleared
-      // mobile playlist snapshot.
-      final remoteIndex =
-          ref.read(lokalRemoteControllerProvider).snapshot?.currentIndex ?? -1;
+      final remoteIndex = _desktopCurrentIndex();
       await desktop.reorderQueue(index, remoteIndex + 1);
       return;
     }
@@ -778,14 +1053,32 @@ class PlayerNotifier extends Notifier<PlayerState> {
   }
 
   Future<void> moveUpNextItem(int oldIndex, int newIndex) async {
+    final desktop = _desktop;
+    if (desktop != null) {
+      final base = _desktopCurrentIndex() + 1;
+      await desktop.reorderQueue(base + oldIndex, base + newIndex);
+      return;
+    }
     await _service.moveUpNextItem(oldIndex, newIndex);
   }
 
   Future<void> clearAllUpcoming() async {
+    final desktop = _desktop;
+    if (desktop != null) {
+      await desktop.command('clearQueue', null);
+      return;
+    }
     await _service.clearAllUpcoming();
   }
 
   Future<void> removeFromUpNext(int upNextIndex) async {
+    final desktop = _desktop;
+    if (desktop != null) {
+      final target = _desktopCurrentIndex() + 1 + upNextIndex;
+      if (target < 0) return;
+      await desktop.removeFromQueue(target);
+      return;
+    }
     await _service.removeFromUpNext(upNextIndex);
   }
 

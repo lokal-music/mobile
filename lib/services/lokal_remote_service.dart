@@ -221,10 +221,37 @@ class LokalRemoteService {
     String action,
     Map<String, dynamic> value,
   ) async {
-    if (action != 'playLibraryTrack' && action != 'queueTracks') {
+    if (action != 'playLibraryTrack' &&
+        action != 'queueTracks' &&
+        action != 'playNextTracks') {
       throw const LokalRemoteProtocolException(
         'This remote library command is not supported.',
       );
+    }
+    await _postCommand(credentials, action, value);
+  }
+
+  /// Queue management commands also work over HTTP when the WebSocket drops.
+  Future<void> sendQueueCommand(
+    LokalRemoteCredentials credentials,
+    String action,
+    Object? value,
+  ) async {
+    final valid =
+        action == 'clearQueue' ||
+        (action == 'playQueueIndex' && value is int && value >= 0) ||
+        (action == 'removeFromQueue' &&
+            value is Map &&
+            value['index'] is int &&
+            (value['index'] as int) >= 0) ||
+        (action == 'reorderQueue' &&
+            value is Map &&
+            value['from'] is int &&
+            value['to'] is int &&
+            (value['from'] as int) >= 0 &&
+            (value['to'] as int) >= 0);
+    if (!valid) {
+      throw const LokalRemoteProtocolException('Invalid remote queue command.');
     }
     await _postCommand(credentials, action, value);
   }
@@ -338,6 +365,81 @@ class LokalRemoteService {
       if (items.isEmpty) break;
     }
     return const [];
+  }
+
+  /// Resolves an ordered list of phone/playlist track descriptors to exact
+  /// desktop track IDs in bounded batches via `/api/remote/library/tracks/match`.
+  /// Returns `null` when an older desktop does not expose this endpoint (HTTP 404),
+  /// allowing callers to fall back to per-title lookup.
+  Future<List<String?>?> matchDesktopTracks(
+    LokalRemoteCredentials credentials,
+    List<Map<String, dynamic>> descriptors,
+  ) async {
+    if (descriptors.isEmpty) return const [];
+    const batchSize = 500;
+    final resolved = <String?>[];
+    for (var offset = 0; offset < descriptors.length; offset += batchSize) {
+      final chunk = descriptors.sublist(
+        offset,
+        offset + batchSize > descriptors.length
+            ? descriptors.length
+            : offset + batchSize,
+      );
+      http.Response response;
+      try {
+        response = await _client
+            .post(
+              _endpoint(credentials.origin, 'library/tracks/match'),
+              headers: {
+                ..._headers(credentials),
+                'content-type': 'application/json',
+              },
+              body: jsonEncode({'tracks': chunk}),
+            )
+            .timeout(requestTimeout);
+      } on TimeoutException {
+        throw const LokalRemoteNetworkException(
+          'Lokal did not respond before the connection timed out.',
+        );
+      } on Object {
+        throw const LokalRemoteNetworkException(
+          'Could not reach Lokal on the local network.',
+        );
+      }
+      if (response.statusCode == 404) return null;
+      if (response.statusCode == 401) throw const LokalRemoteAuthException();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw LokalRemoteProtocolException(switch (response.statusCode) {
+          400 => 'Lokal rejected the remote track match request.',
+          503 => 'Lokal remote control is not ready on the desktop.',
+          _ => 'Lokal remote control returned HTTP ${response.statusCode}.',
+        });
+      }
+      Object? decoded;
+      try {
+        decoded = jsonDecode(response.body);
+      } on Object {
+        throw const LokalRemoteProtocolException(
+          'Lokal returned invalid desktop track match results.',
+        );
+      }
+      if (decoded is! Map || decoded['trackIds'] is! List) {
+        throw const LokalRemoteProtocolException(
+          'Lokal returned invalid desktop track match results.',
+        );
+      }
+      final ids = decoded['trackIds'] as List;
+      if (ids.length != chunk.length) {
+        throw const LokalRemoteProtocolException(
+          'Lokal returned mismatched desktop track match results.',
+        );
+      }
+      for (final raw in ids) {
+        final id = raw is String ? raw.trim() : '';
+        resolved.add(id.isEmpty ? null : id);
+      }
+    }
+    return resolved;
   }
 
   Uri _endpoint(Uri origin, String resource) => origin.replace(

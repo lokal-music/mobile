@@ -7,9 +7,58 @@ class DesktopLibrarySelection {
   const DesktopLibrarySelection({
     required this.trackId,
     required this.trackIds,
+    this.trackIndex,
   });
   final String trackId;
   final List<String> trackIds;
+  final int? trackIndex;
+}
+
+/// Resolves the paired desktop track ID for a single [song] using direct
+/// desktop metadata, optional [boundDesktopId] (LinkSongBindings), and
+/// [PreferredLibrarySongIndex] deduplication (including when an offline
+/// collection view replaced [song.id] while preserving its local [filePath]).
+String? desktopIdForSong({
+  required Song song,
+  required PreferredLibrarySongIndex index,
+  required int desktopServerId,
+  String? Function(Song song)? boundDesktopId,
+  Map<String, String>? phoneIdByFilePath,
+}) {
+  if (song.sourceType == 'lokal' ||
+      (song.sourceType == null && song.remoteId != null)) {
+    // A downloaded/reorganized PC original retains its desktop ID even
+    // after its local audio path and sourceType become phone-owned.
+    if (song.remoteServerId != desktopServerId ||
+        song.remoteId?.isNotEmpty != true ||
+        song.filePath?.startsWith('ghost://') == true) {
+      return null;
+    }
+    return song.remoteId;
+  }
+  final bound = boundDesktopId?.call(song);
+  if (bound != null &&
+      bound.isNotEmpty &&
+      song.filePath?.startsWith('ghost://') != true) {
+    return bound;
+  }
+  List<Song>? matched = index.desktopCopiesByPhoneId[song.id];
+  if ((matched == null || matched.isEmpty) &&
+      song.filePath?.isNotEmpty == true &&
+      phoneIdByFilePath != null) {
+    final canonicalPhoneId = phoneIdByFilePath[song.filePath!];
+    if (canonicalPhoneId != null) {
+      matched = index.desktopCopiesByPhoneId[canonicalPhoneId];
+    }
+  }
+  final fromDesktop = (matched ?? const <Song>[]).where(
+    (copy) =>
+        copy.remoteServerId == desktopServerId &&
+        copy.remoteId?.isNotEmpty == true &&
+        copy.filePath?.startsWith('ghost://') != true,
+  );
+  if (fromDesktop.length != 1) return null;
+  return fromDesktop.single.remoteId;
 }
 
 /// Use the *same* matching decisions that hide duplicated PC rows in Mobile.
@@ -20,28 +69,17 @@ DesktopLibrarySelection? desktopLibrarySelection({
   required List<Song>? playlist,
   required PreferredLibrarySongIndex index,
   required int desktopServerId,
+  String? Function(Song song)? boundDesktopId,
+  Map<String, String>? phoneIdByFilePath,
+  int? playlistIndex,
 }) {
-  String? desktopId(Song song) {
-    if (song.sourceType == 'lokal' ||
-        (song.sourceType == null && song.remoteId != null)) {
-      // A downloaded/reorganized PC original retains its desktop ID even
-      // after its local audio path and sourceType become phone-owned.
-      if (song.remoteServerId != desktopServerId ||
-          song.remoteId?.isNotEmpty != true ||
-          song.filePath?.startsWith('ghost://') == true)
-        return null;
-      return song.remoteId;
-    }
-    final matched = index.desktopCopiesByPhoneId[song.id] ?? const <Song>[];
-    final fromDesktop = matched.where(
-      (copy) =>
-          copy.remoteServerId == desktopServerId &&
-          copy.remoteId?.isNotEmpty == true &&
-          copy.filePath?.startsWith('ghost://') != true,
-    );
-    if (fromDesktop.length != 1) return null;
-    return fromDesktop.single.remoteId;
-  }
+  String? desktopId(Song song) => desktopIdForSong(
+    song: song,
+    index: index,
+    desktopServerId: desktopServerId,
+    boundDesktopId: boundDesktopId,
+    phoneIdByFilePath: phoneIdByFilePath,
+  );
 
   final trackId = desktopId(selected);
   if (trackId == null) return null;
@@ -49,14 +87,44 @@ DesktopLibrarySelection? desktopLibrarySelection({
   // A mixed local playlist may contain tracks absent from the desktop.
   // Preserve order for those with verified PC copies; never block a matched
   // selection because an unrelated phone-only entry happens to be nearby.
+  final items = playlist ?? <Song>[selected];
+  final preserveDuplicates =
+      playlistIndex != null &&
+      playlistIndex >= 0 &&
+      playlistIndex < items.length;
   final trackIds = <String>[];
   final seen = <String>{};
-  for (final item in playlist ?? <Song>[selected]) {
-    final id = desktopId(item);
-    if (id != null && seen.add(id)) trackIds.add(id);
+  int? resolvedTrackIndex;
+  for (var i = 0; i < items.length; i++) {
+    final id = desktopId(items[i]);
+    if (id == null) continue;
+    if (preserveDuplicates) {
+      if (i == playlistIndex && id == trackId) {
+        resolvedTrackIndex = trackIds.length;
+      }
+      trackIds.add(id);
+    } else if (seen.add(id)) {
+      trackIds.add(id);
+    }
   }
-  if (seen.add(trackId)) trackIds.insert(0, trackId);
-  return DesktopLibrarySelection(trackId: trackId, trackIds: trackIds);
+  if (preserveDuplicates) {
+    if (resolvedTrackIndex == null) {
+      final existing = trackIds.indexOf(trackId);
+      if (existing >= 0) {
+        resolvedTrackIndex = existing;
+      } else {
+        trackIds.insert(0, trackId);
+        resolvedTrackIndex = 0;
+      }
+    }
+  } else if (seen.add(trackId)) {
+    trackIds.insert(0, trackId);
+  }
+  return DesktopLibrarySelection(
+    trackId: trackId,
+    trackIds: trackIds,
+    trackIndex: resolvedTrackIndex,
+  );
 }
 
 /// Resolve shared recordings, including saved playlist metadata, when the
@@ -153,6 +221,7 @@ class DesktopPlaybackTarget implements RemotePlaybackTarget {
       command('playLibraryTrack', {
         'trackId': selection.trackId,
         'trackIds': selection.trackIds,
+        if (selection.trackIndex != null) 'trackIndex': selection.trackIndex,
       });
 
   Future<void> queueDesktopTrack(String trackId) => command('queueTracks', {

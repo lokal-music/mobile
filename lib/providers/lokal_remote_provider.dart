@@ -844,7 +844,9 @@ class LokalRemoteController extends Notifier<LokalRemoteControllerState>
     // A connected desktop can remain reachable over HTTP after the paired
     // socket closes. Preserve exact recording IDs and queue payloads instead
     // of discarding them through the scalar-only transport action enum.
-    if (action == 'playLibraryTrack' || action == 'queueTracks') {
+    if (action == 'playLibraryTrack' ||
+        action == 'queueTracks' ||
+        action == 'playNextTracks') {
       final credentials = _credentials;
       if (credentials == null || value is! Map) {
         throw const LokalRemoteProtocolException(
@@ -858,6 +860,22 @@ class LokalRemoteController extends Notifier<LokalRemoteControllerState>
             action,
             Map<String, dynamic>.from(value),
           );
+      return;
+    }
+    if (action == 'playQueueIndex' ||
+        action == 'reorderQueue' ||
+        action == 'removeFromQueue' ||
+        action == 'clearQueue') {
+      final credentials = _credentials;
+      if (!state.reachable || credentials == null) {
+        throw const LokalRemoteNetworkException(
+          'Connect to Lokal before changing the remote queue.',
+        );
+      }
+      await ref
+          .read(lokalRemoteServiceProvider)
+          .sendQueueCommand(credentials, action, value);
+      await refresh();
       return;
     }
     final actions = LokalRemoteAction.values.where(
