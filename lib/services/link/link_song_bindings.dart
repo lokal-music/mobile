@@ -78,6 +78,7 @@ class LinkSongBindings {
   static const String storageKey = 'lokal.link.song_bindings.v1';
 
   final Map<String, SongLinkBinding> _bySongId = {};
+  final Map<String, String> _songIdByFilePath = {};
   SharedPreferences? _loadedPrefs;
   Future<void> _tail = Future<void>.value();
 
@@ -90,11 +91,23 @@ class LinkSongBindings {
   @visibleForTesting
   void resetForTesting() {
     _bySongId.clear();
+    _songIdByFilePath.clear();
     _loadedPrefs = null;
+  }
+
+  void _rebuildPathIndex() {
+    _songIdByFilePath.clear();
+    for (final entry in _bySongId.entries) {
+      final path = entry.value.filePath;
+      if (path != null && path.isNotEmpty) {
+        _songIdByFilePath.putIfAbsent(path, () => entry.key);
+      }
+    }
   }
 
   void _decodeFromPrefs(SharedPreferences prefs) {
     _bySongId.clear();
+    _songIdByFilePath.clear();
     final raw = prefs.getString(storageKey);
     if (raw == null || raw.isEmpty) return;
     try {
@@ -108,6 +121,10 @@ class LinkSongBindings {
         );
         if (!binding.isEmpty) {
           _bySongId[key] = binding;
+          final path = binding.filePath;
+          if (path != null && path.isNotEmpty) {
+            _songIdByFilePath.putIfAbsent(path, () => key);
+          }
         }
       }
     } catch (_) {
@@ -130,6 +147,7 @@ class LinkSongBindings {
 
   Future<void> _persist(SharedPreferences prefs) async {
     _bySongId.removeWhere((_, binding) => binding.isEmpty);
+    _rebuildPathIndex();
     if (_bySongId.isEmpty) {
       await prefs.remove(storageKey);
       return;
@@ -148,9 +166,8 @@ class LinkSongBindings {
     final direct = _bySongId[songId];
     if (direct != null) return direct;
     if (filePath != null && filePath.isNotEmpty) {
-      for (final entry in _bySongId.values) {
-        if (entry.filePath == filePath) return entry;
-      }
+      final byPathId = _songIdByFilePath[filePath];
+      if (byPathId != null) return _bySongId[byPathId];
     }
     return null;
   }
@@ -173,28 +190,20 @@ class LinkSongBindings {
     return peek(songId, filePath: filePath);
   }
 
-  Future<void> bind(
+  bool _applyBindInMemory(
     String songId, {
     int? serverId,
     String? remoteId,
     String? sha256,
     String? filePath,
-  }) => _serial(() async {
-    if (songId.isEmpty) return;
-    final prefs = await _ensureLoadedInternal();
+  }) {
+    if (songId.isEmpty) return false;
     var existing = _bySongId[songId];
     // Re-associate path-bound entries if a local row's Isar ID was rebuilt.
     if (existing == null && filePath != null && filePath.isNotEmpty) {
-      String? staleKey;
-      for (final entry in _bySongId.entries) {
-        if (entry.value.filePath == filePath) {
-          existing = entry.value;
-          staleKey = entry.key;
-          break;
-        }
-      }
+      final staleKey = _songIdByFilePath[filePath];
       if (staleKey != null && staleKey != songId) {
-        _bySongId.remove(staleKey);
+        existing = _bySongId.remove(staleKey);
       }
     }
     final nextServers = <int, String>{...?existing?.servers};
@@ -209,12 +218,68 @@ class LinkSongBindings {
     final nextPath = (filePath != null && filePath.isNotEmpty)
         ? filePath
         : existing?.filePath;
-    _bySongId[songId] = SongLinkBinding(
+    final next = SongLinkBinding(
       servers: nextServers,
       sha256: validSha,
       filePath: nextPath,
     );
-    await _persist(prefs);
+    _bySongId[songId] = next;
+    if (nextPath != null && nextPath.isNotEmpty) {
+      _songIdByFilePath[nextPath] = songId;
+    }
+    return true;
+  }
+
+  Future<void> bind(
+    String songId, {
+    int? serverId,
+    String? remoteId,
+    String? sha256,
+    String? filePath,
+  }) => _serial(() async {
+    if (songId.isEmpty) return;
+    final prefs = await _ensureLoadedInternal();
+    if (_applyBindInMemory(
+      songId,
+      serverId: serverId,
+      remoteId: remoteId,
+      sha256: sha256,
+      filePath: filePath,
+    )) {
+      await _persist(prefs);
+    }
+  });
+
+  Future<void> bindMany(
+    Iterable<
+      ({
+        String songId,
+        int? serverId,
+        String? remoteId,
+        String? sha256,
+        String? filePath,
+      })
+    >
+    entries,
+  ) => _serial(() async {
+    final list = entries.toList(growable: false);
+    if (list.isEmpty) return;
+    final prefs = await _ensureLoadedInternal();
+    var changed = false;
+    for (final entry in list) {
+      if (_applyBindInMemory(
+        entry.songId,
+        serverId: entry.serverId,
+        remoteId: entry.remoteId,
+        sha256: entry.sha256,
+        filePath: entry.filePath,
+      )) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _persist(prefs);
+    }
   });
 
   Future<void> updateFilePath(

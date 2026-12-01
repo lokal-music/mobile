@@ -627,6 +627,18 @@ class LokalDesktopSource extends NetworkSourceService {
     ),
   );
 
+  Future<void> rememberDesktopOriginals(
+    List<({Song song, String remoteId})> items,
+    int serverId, {
+    bool Function()? stillCurrent,
+  }) => _trackLibraryTransfer(
+    () => _rememberDesktopOriginals(
+      items,
+      serverId,
+      stillCurrent: stillCurrent,
+    ),
+  );
+
   Future<void> _safeBind(
     String songId, {
     int? serverId,
@@ -642,6 +654,25 @@ class LokalDesktopSource extends NetworkSourceService {
         sha256: sha256,
         filePath: filePath,
       );
+    } on MissingPluginException {
+      // Isolated unit tests without SharedPreferences mock still exercise HTTP.
+    }
+  }
+
+  Future<void> _safeBindMany(
+    Iterable<
+      ({
+        String songId,
+        int? serverId,
+        String? remoteId,
+        String? sha256,
+        String? filePath,
+      })
+    >
+    entries,
+  ) async {
+    try {
+      await LinkSongBindings.instance.bindMany(entries);
     } on MissingPluginException {
       // Isolated unit tests without SharedPreferences mock still exercise HTTP.
     }
@@ -682,60 +713,126 @@ class LokalDesktopSource extends NetworkSourceService {
     int serverId,
     String remoteId, {
     bool Function()? stillCurrent,
+  }) => _rememberDesktopOriginals(
+    [(song: song, remoteId: remoteId)],
+    serverId,
+    stillCurrent: stillCurrent,
+  );
+
+  Future<void> _rememberDesktopOriginals(
+    List<({Song song, String remoteId})> items,
+    int serverId, {
+    bool Function()? stillCurrent,
   }) async {
-    if (stillCurrent?.call() == false) return;
-    int? prevServerId = song.remoteServerId;
-    String? prevRemoteId = song.remoteId;
-    String? boundPath = song.filePath;
+    if (items.isEmpty || stillCurrent?.call() == false) return;
+    final pendingBinds =
+        <
+          ({
+            String songId,
+            int? serverId,
+            String? remoteId,
+            String? sha256,
+            String? filePath,
+          })
+        >[];
     if (Database.isInitialized) {
-      final id = int.tryParse(song.id);
-      if (id == null) return;
-      var updated = false;
-      await Database.instance.writeTxn(() async {
-        final row = await Database.songs.get(id);
-        if (stillCurrent?.call() == false ||
-            row == null ||
-            !isDownloadedDesktopOriginal(row)) {
-          return;
+      final parsed = <({Song song, String remoteId, int id})>[];
+      for (final item in items) {
+        final id = int.tryParse(item.song.id);
+        if (id != null) {
+          parsed.add((song: item.song, remoteId: item.remoteId, id: id));
         }
-        prevServerId = row.remoteServerId;
-        prevRemoteId = row.remoteId;
-        boundPath = row.filePath;
-        row.remoteServerId = serverId;
-        row.remoteId = remoteId;
-        await Database.songs.put(row);
-        updated = true;
+      }
+      if (parsed.isEmpty) return;
+      await Database.instance.writeTxn(() async {
+        if (stillCurrent?.call() == false) return;
+        final existingRows = await Database.songs.getAll([
+          for (final item in parsed) item.id,
+        ]);
+        final toPut = <SongEntity>[];
+        for (var i = 0; i < parsed.length; i++) {
+          if (stillCurrent?.call() == false) return;
+          final row = existingRows[i];
+          if (row == null || !isDownloadedDesktopOriginal(row)) continue;
+          final item = parsed[i];
+          final prevServerId = row.remoteServerId;
+          final prevRemoteId = row.remoteId;
+          final boundPath = row.filePath;
+          row.remoteServerId = serverId;
+          row.remoteId = item.remoteId;
+          toPut.add(row);
+          if (prevServerId != null &&
+              prevServerId != serverId &&
+              prevRemoteId != null &&
+              prevRemoteId.isNotEmpty) {
+            pendingBinds.add((
+              songId: item.song.id,
+              serverId: prevServerId,
+              remoteId: prevRemoteId,
+              sha256: null,
+              filePath: boundPath,
+            ));
+          }
+          pendingBinds.add((
+            songId: item.song.id,
+            serverId: serverId,
+            remoteId: item.remoteId,
+            sha256: null,
+            filePath: boundPath,
+          ));
+        }
+        if (toPut.isNotEmpty) {
+          await Database.songs.putAll(toPut);
+        }
       });
-      if (!updated) return;
+    } else {
+      for (final item in items) {
+        final prevServerId = item.song.remoteServerId;
+        final prevRemoteId = item.song.remoteId;
+        if (prevServerId != null &&
+            prevServerId != serverId &&
+            prevRemoteId != null &&
+            prevRemoteId.isNotEmpty) {
+          pendingBinds.add((
+            songId: item.song.id,
+            serverId: prevServerId,
+            remoteId: prevRemoteId,
+            sha256: null,
+            filePath: item.song.filePath,
+          ));
+        }
+        pendingBinds.add((
+          songId: item.song.id,
+          serverId: serverId,
+          remoteId: item.remoteId,
+          sha256: null,
+          filePath: item.song.filePath,
+        ));
+      }
     }
-    if (prevServerId != null &&
-        prevServerId != serverId &&
-        prevRemoteId != null &&
-        prevRemoteId!.isNotEmpty) {
-      await _safeBind(
-        song.id,
-        serverId: prevServerId,
-        remoteId: prevRemoteId,
-        filePath: boundPath,
-      );
+    if (pendingBinds.isNotEmpty) {
+      await _safeBindMany(pendingBinds);
     }
-    await _safeBind(
-      song.id,
-      serverId: serverId,
-      remoteId: remoteId,
-      filePath: boundPath,
-    );
+  }
+
+  /// Creates an HTTP client for batch original-file verification so callers
+  /// such as [LinkFileCopy] can reuse keep-alive connections across checks.
+  http.Client createOriginalClient() {
+    final client = _originalClientFactory();
+    if (_iosLibraryMutations) _libraryTransfers.cancelOnPause(client.close);
+    return client;
   }
 
   /// HEAD runs the desktop's paired-original route but sends no audio bytes.
   Future<bool> hasOriginalFile(
     LokalRemoteCredentials credentials,
-    String id,
-  ) async {
-    final client = _originalClientFactory();
-    if (_iosLibraryMutations) _libraryTransfers.cancelOnPause(client.close);
+    String id, {
+    http.Client? client,
+  }) async {
+    final owned = client == null;
+    final activeClient = client ?? createOriginalClient();
     try {
-      final response = await client
+      final response = await activeClient
           .head(
             credentials.origin.replace(
               pathSegments: ['api', 'remote', 'files', id],
@@ -749,7 +846,7 @@ class LokalDesktopSource extends NetworkSourceService {
         'Could not verify the desktop original (HTTP ${response.statusCode}). Reconnect and retry.',
       );
     } finally {
-      client.close();
+      if (owned) activeClient.close();
     }
   }
 
@@ -759,32 +856,38 @@ class LokalDesktopSource extends NetworkSourceService {
   }) async {
     final tracks = <Map<String, dynamic>>[];
     var offset = 0;
-    while (true) {
-      final response = await http
-          .get(
-            credentials.origin.replace(
-              path: '/api/remote/library/tracks',
-              queryParameters: {'offset': '$offset', 'limit': '250'},
-            ),
-            headers: _headers(credentials),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode != 200) {
-        throw const HttpException('Desktop library is unavailable.');
+    final client = _catalogueClientFactory();
+    if (_iosLibraryMutations) _libraryTransfers.cancelOnPause(client.close);
+    try {
+      while (true) {
+        final response = await client
+            .get(
+              credentials.origin.replace(
+                path: '/api/remote/library/tracks',
+                queryParameters: {'offset': '$offset', 'limit': '1000'},
+              ),
+              headers: _headers(credentials),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (response.statusCode != 200) {
+          throw const HttpException('Desktop library is unavailable.');
+        }
+        final body = jsonDecode(response.body) as Map;
+        final items = (body['items'] as List)
+            .map((raw) => Map<String, dynamic>.from(raw as Map))
+            .toList();
+        tracks.addAll(items);
+        onPage?.call(tracks.length);
+        if (body['hasMore'] != true) return tracks;
+        if (items.isEmpty || offset >= 100000) {
+          throw const FormatException(
+            'Desktop library pagination did not advance.',
+          );
+        }
+        offset += items.length;
       }
-      final body = jsonDecode(response.body) as Map;
-      final items = (body['items'] as List)
-          .map((raw) => Map<String, dynamic>.from(raw as Map))
-          .toList();
-      tracks.addAll(items);
-      onPage?.call(tracks.length);
-      if (body['hasMore'] != true) return tracks;
-      if (items.isEmpty || offset >= 100000) {
-        throw const FormatException(
-          'Desktop library pagination did not advance.',
-        );
-      }
-      offset += items.length;
+    } finally {
+      client.close();
     }
   }
 
@@ -981,14 +1084,19 @@ class LokalDesktopSource extends NetworkSourceService {
         throw const HttpException('Desktop audio file is unavailable.');
       }
       var received = 0;
+      Digest? streamedDigest;
+      final digestSink = _SingleDigestSink((d) => streamedDigest = d);
+      final hashInput = sha256.startChunkedConversion(digestSink);
       final sink = part.openWrite();
       try {
         await for (final bytes in response.stream.timeout(
           const Duration(seconds: 30),
         )) {
           sink.add(bytes);
+          hashInput.add(bytes);
           received += bytes.length;
         }
+        hashInput.close();
         await sink.flush();
       } finally {
         await sink.close();
@@ -1001,8 +1109,7 @@ class LokalDesktopSource extends NetworkSourceService {
       final expected = response.headers['x-content-sha256']
           ?.trim()
           .toLowerCase();
-      final computedDigest = (await sha256.bind(part.openRead()).first)
-          .toString();
+      final computedDigest = streamedDigest!.toString();
       if (expected != null &&
           expected.isNotEmpty &&
           computedDigest != expected) {
@@ -2211,57 +2318,254 @@ class LokalDesktopSource extends NetworkSourceService {
     final credentials = await _credentials(server);
     var offset = 0, imported = 0, total = 0;
     final owned = <String>{};
-    // One snapshot of matching candidates per manual sync, not one expensive
-    // full-library read per newly imported desktop track.
-    final matchCandidates = await SongRepository().getAllSongs();
-    do {
-      final response = await http
-          .get(
-            credentials.origin.replace(
-              path: '/api/remote/library/tracks',
-              queryParameters: {'offset': '$offset', 'limit': '500'},
-            ),
-            headers: _headers(credentials),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode != 200) {
-        throw const HttpException('Desktop library is unavailable.');
+    // Pre-load server rows, bindings, and an O(1) match index once per sync
+    // instead of querying Isar and scanning the entire library per track.
+    final allEntities = await Database.songs.where().findAll();
+    final repo = SongRepository();
+    final matchCandidates = <Song>[];
+    final existingByRemoteId = <String, SongEntity>{};
+    final entityById = <int, SongEntity>{};
+    for (final row in allEntities) {
+      entityById[row.id] = row;
+      matchCandidates.add(repo.songFromEntity(row));
+      if (row.remoteServerId == server.id &&
+          row.remoteId != null &&
+          row.remoteId!.isNotEmpty) {
+        final existing = existingByRemoteId[row.remoteId!];
+        if (existing == null ||
+            (!isDownloadedDesktopOriginal(existing) &&
+                isDownloadedDesktopOriginal(row))) {
+          existingByRemoteId[row.remoteId!] = row;
+        }
       }
-      final body = jsonDecode(response.body) as Map,
-          items = body['items'] as List;
-      total = (body['total'] as num? ?? 0).toInt();
-      for (final raw in items) {
-        if (_iosLibraryMutations) IosLibraryScanEpoch.requireCurrent();
-        final track = Map<String, dynamic>.from(raw as Map);
-        owned.add(track['id'].toString());
-        await importTrack(server, track, matchCandidates: matchCandidates);
-        imported++;
+    }
+    try {
+      await LinkSongBindings.instance.ensureLoaded();
+    } on MissingPluginException {
+      // Isolated unit tests without SharedPreferences mock.
+    }
+    final boundDownloadedByRemoteId = <String, SongEntity>{};
+    for (final row in allEntities) {
+      if (!isDownloadedDesktopOriginal(row)) continue;
+      final boundRemote = LinkSongBindings.instance
+          .peek(row.id.toString(), filePath: row.filePath)
+          ?.servers[server.id];
+      if (boundRemote != null && boundRemote.isNotEmpty) {
+        boundDownloadedByRemoteId.putIfAbsent(boundRemote, () => row);
       }
-      offset += items.length;
-      yield ScanProgress(
-        songsFound: imported,
-        totalFiles: total,
-        filesProcessed: imported,
-        isComplete: body['hasMore'] != true,
-      );
-      if (body['hasMore'] != true || items.isEmpty) break;
-    } while (offset < total);
+    }
+    final matchIndex = await LinkJournal.instance.createMatchIndex(
+      matchCandidates,
+    );
+    final client = _catalogueClientFactory();
+    if (_iosLibraryMutations) _libraryTransfers.cancelOnPause(client.close);
+    try {
+      do {
+        final response = await client
+            .get(
+              credentials.origin.replace(
+                path: '/api/remote/library/tracks',
+                queryParameters: {'offset': '$offset', 'limit': '1000'},
+              ),
+              headers: _headers(credentials),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (response.statusCode != 200) {
+          throw const HttpException('Desktop library is unavailable.');
+        }
+        final body = jsonDecode(response.body) as Map,
+            items = body['items'] as List;
+        total = (body['total'] as num? ?? 0).toInt();
+        final toPut = <SongEntity>[];
+        final toBind =
+            <
+              ({
+                String songId,
+                int? serverId,
+                String? remoteId,
+                String? sha256,
+                String? filePath,
+              })
+            >[];
+        for (final raw in items) {
+          if (_iosLibraryMutations) IosLibraryScanEpoch.requireCurrent();
+          final track = Map<String, dynamic>.from(raw as Map);
+          final remoteId = track['id']?.toString();
+          if (remoteId == null || remoteId.isEmpty) {
+            throw const FormatException(
+              'Desktop song is missing its identifier.',
+            );
+          }
+          owned.add(remoteId);
+          var entity = existingByRemoteId[remoteId];
+          if (entity == null || !isDownloadedDesktopOriginal(entity)) {
+            final bound = boundDownloadedByRemoteId[remoteId];
+            if (bound != null) entity = bound;
+          }
+          if (entity != null && isDownloadedDesktopOriginal(entity)) {
+            final genre = _genre(track);
+            if (isUnclassifiedLinkGenre(entity.genre) &&
+                genre?.isNotEmpty == true) {
+              entity.genre = genre;
+              toPut.add(entity);
+            }
+            imported++;
+            continue;
+          }
+          final cleanedTrack = cleanTransferMetadata(
+            title: track['title']?.toString() ?? 'Unknown track',
+            artist: track['artist']?.toString() ?? 'Unknown artist',
+          );
+          final key =
+              track['track_key'] ??
+              '${cleanedTrack.artist.trim().toLowerCase()}|${cleanedTrack.title.trim().toLowerCase()}|${(track['duration'] as num? ?? 0).round()}';
+          final local = entity == null
+              ? matchIndex.match({
+                  ...track,
+                  'title': cleanedTrack.title,
+                  'artist': cleanedTrack.artist,
+                  'track_key': key,
+                })
+              : null;
+          if (local != null && local.sourceType != 'lokal') {
+            toBind.add((
+              songId: local.id,
+              serverId: server.id,
+              remoteId: remoteId,
+              sha256: null,
+              filePath: local.filePath,
+            ));
+            final numericId = int.tryParse(local.id);
+            final row = numericId == null ? null : entityById[numericId];
+            final genre = _genre(track);
+            if (row != null &&
+                isUnclassifiedLinkGenre(row.genre) &&
+                genre?.isNotEmpty == true) {
+              row.genre = genre;
+              toPut.add(row);
+            }
+            imported++;
+            continue;
+          }
+          final isNew = entity == null;
+          entity ??= SongEntity()
+            ..filePath = 'lokal://${server.id}/$remoteId'
+            ..dateAdded = DateTime.now();
+          final nextAlbumArtist =
+              (track['album_artist'] ?? track['albumArtist'])?.toString();
+          final nextAlbum = track['album']?.toString();
+          final nextGenre = _genre(track) ?? entity.genre;
+          final nextDurationMs = ((track['duration'] as num? ?? 0) * 1000)
+              .round();
+          final nextFileType =
+              track['fileType']?.toString() ?? entity.fileType ?? 'bin';
+          int? number(String camel, String snake) =>
+              (track[camel] as num? ?? track[snake] as num?)?.toInt();
+          final nextSampleRate =
+              number('sampleRate', 'sample_rate') ?? entity.sampleRate;
+          final nextBitDepth =
+              number('bitDepth', 'bit_depth') ?? entity.bitDepth;
+          final nextBitrate =
+              (track['bitrate'] as num?)?.toInt() ?? entity.bitrate;
+          final nextFilePath = 'lokal://${server.id}/$remoteId';
+          final nextAlbumArtPath =
+              entity.albumArtPath ?? 'lokal-cover://$remoteId';
+          final changed =
+              isNew ||
+              entity.title != cleanedTrack.title ||
+              entity.artist != cleanedTrack.artist ||
+              entity.albumArtist != nextAlbumArtist ||
+              entity.album != nextAlbum ||
+              entity.genre != nextGenre ||
+              entity.durationMs != nextDurationMs ||
+              entity.fileType != nextFileType ||
+              entity.sampleRate != nextSampleRate ||
+              entity.bitDepth != nextBitDepth ||
+              entity.bitrate != nextBitrate ||
+              entity.filePath != nextFilePath ||
+              entity.sourceType != 'lokal' ||
+              entity.remoteId != remoteId ||
+              entity.remoteServerId != server.id ||
+              !entity.metadataComplete ||
+              entity.albumArtPath != nextAlbumArtPath;
+          if (changed) {
+            entity.title = cleanedTrack.title;
+            entity.artist = cleanedTrack.artist;
+            entity.albumArtist = nextAlbumArtist;
+            entity.album = nextAlbum;
+            entity.genre = nextGenre;
+            entity.durationMs = nextDurationMs;
+            entity.fileType = nextFileType;
+            entity.sampleRate = nextSampleRate;
+            entity.bitDepth = nextBitDepth;
+            entity.bitrate = nextBitrate;
+            entity.filePath = nextFilePath;
+            entity.sourceType = 'lokal';
+            entity.remoteId = remoteId;
+            entity.remoteServerId = server.id;
+            entity.metadataComplete = true;
+            entity.albumArtPath = nextAlbumArtPath;
+            toPut.add(entity);
+            existingByRemoteId[remoteId] = entity;
+          }
+          imported++;
+        }
+        if (toPut.isNotEmpty) {
+          await _trackLibraryTransfer(
+            () => Database.instance.writeTxn(() async {
+              if (_iosLibraryMutations) IosLibraryScanEpoch.requireCurrent();
+              await Database.songs.putAll(toPut);
+            }),
+          );
+        }
+        if (toBind.isNotEmpty) {
+          await _safeBindMany(toBind);
+        }
+        offset += items.length;
+        yield ScanProgress(
+          songsFound: imported,
+          totalFiles: total,
+          filesProcessed: imported,
+          isComplete: body['hasMore'] != true,
+        );
+        if (body['hasMore'] != true || items.isEmpty) break;
+      } while (offset < total);
+    } finally {
+      client.close();
+    }
     // Archive history-only/removed placeholders, never local downloaded files.
     final remoteRows = await Database.songs
         .filter()
         .remoteServerIdEqualTo(server.id)
         .sourceTypeEqualTo('lokal')
         .findAll();
-    await Database.instance.writeTxn(() async {
-      if (_iosLibraryMutations) IosLibraryScanEpoch.requireCurrent();
-      for (final row in remoteRows) {
-        if (!owned.contains(row.remoteId)) {
-          row.filePath = 'ghost://desktop/${server.id}/${row.remoteId}';
-          await Database.songs.put(row);
+    final archived = <SongEntity>[];
+    for (final row in remoteRows) {
+      if (!owned.contains(row.remoteId)) {
+        final ghostPath = 'ghost://desktop/${server.id}/${row.remoteId}';
+        if (row.filePath != ghostPath) {
+          row.filePath = ghostPath;
+          archived.add(row);
         }
       }
-    });
+    }
     server.lastSyncedAt = DateTime.now();
-    await Database.instance.writeTxn(() => Database.networkServers.put(server));
+    await Database.instance.writeTxn(() async {
+      if (_iosLibraryMutations) IosLibraryScanEpoch.requireCurrent();
+      if (archived.isNotEmpty) {
+        await Database.songs.putAll(archived);
+      }
+      await Database.networkServers.put(server);
+    });
   }
 }
+
+class _SingleDigestSink implements Sink<Digest> {
+  _SingleDigestSink(this._onDigest);
+  final void Function(Digest) _onDigest;
+  @override
+  void add(Digest data) => _onDigest(data);
+  @override
+  void close() {}
+}
+

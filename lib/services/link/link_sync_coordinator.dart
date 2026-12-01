@@ -54,16 +54,22 @@ class LinkSyncCoordinator {
   Future<void>? _active;
   bool _background = false;
   List<Song>? _matchCandidates;
+  LinkSongMatchIndex? _matchIndex;
   final _matchCache = <String, Song?>{};
   bool get busy => _active != null;
 
   Future<Song?> _match(Map<String, dynamic> track) async {
     final key = track['track_key']?.toString();
     if (key != null && _matchCache.containsKey(key)) return _matchCache[key];
-    final song = await LinkJournal.instance.match(
-      track,
-      candidates: _matchCandidates,
-    );
+    Song? song;
+    if (_matchCandidates != null) {
+      _matchIndex ??= await LinkJournal.instance.createMatchIndex(
+        _matchCandidates!,
+      );
+      song = _matchIndex!.match(track);
+    } else {
+      song = await LinkJournal.instance.match(track);
+    }
     if (key != null) _matchCache[key] = song;
     return song;
   }
@@ -157,6 +163,7 @@ class LinkSyncCoordinator {
       rethrow;
     } finally {
       _matchCandidates = null;
+      _matchIndex = null;
       _matchCache.clear();
     }
   }
@@ -411,20 +418,32 @@ class LinkSyncCoordinator {
         }
         if (kind == 'history') {
           final added = await LinkJournal.instance.mergeHistory(items);
+          final projected =
+              <
+                ({
+                  String songId,
+                  String eventId,
+                  DateTime playedAt,
+                  int listenedMs,
+                })
+              >[];
           for (final item in added) {
             var song = await _match(item);
             // History is not ownership: retain the play event in the journal,
             // but never create a library song just because it was streamed.
             if (song != null) {
-              await RecentlyPlayedRepository().recordPlay(
-                song.id,
+              projected.add((
+                songId: song.id,
                 eventId: item['event_id'] as String,
                 playedAt: DateTime.fromMillisecondsSinceEpoch(
                   item['played_at'] as int,
                 ),
                 listenedMs: item['ms_played'] as int,
-              );
+              ));
             }
+          }
+          if (projected.isNotEmpty) {
+            await RecentlyPlayedRepository().recordLinkPlays(projected);
           }
         } else {
           final added = await LinkJournal.instance.mergeLibrary(items);
@@ -849,6 +868,7 @@ class LinkSyncCoordinator {
         });
       }
       _matchCandidates = null;
+      _matchIndex = null;
       _matchCache.clear();
       return;
     }
@@ -886,6 +906,7 @@ class LinkSyncCoordinator {
       );
     }
     _matchCandidates = null;
+      _matchIndex = null;
     _matchCache.clear();
   }
 
@@ -1060,6 +1081,7 @@ class LinkSyncCoordinator {
 
     await repo.deleteSongsByIds(allRemovedIds.toList());
     _matchCandidates = null;
+      _matchIndex = null;
     _matchCache.clear();
   }
 

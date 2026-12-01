@@ -89,37 +89,6 @@ class LinkFileCopy {
     final identity = LinkCopyIdentity(serverId: server.id, tracks: catalogue);
     final originalChecks = <String, Future<bool>>{};
     final confirmedDesktopIds = <String>{};
-    Future<bool> alreadyOnDesktop(Song song) async {
-      final candidateIds = <String>{
-        if (LinkSongBindings.instance.remoteIdForSong(song, server.id)
-            case final boundId?)
-          boundId,
-        ...identity.candidates(song),
-      };
-      for (final id in candidateIds) {
-        _check();
-        if (await originalChecks.putIfAbsent(
-          id,
-          () => source.hasOriginalFile(credentials, id),
-        )) {
-          confirmedDesktopIds.add(id);
-          await LinkSongBindings.instance.bind(
-            song.id,
-            serverId: server.id,
-            remoteId: id,
-            filePath: song.filePath,
-          );
-          await source.rememberDesktopOriginal(
-            song,
-            server.id,
-            id,
-            stillCurrent: () => _currentLibrary && !cancelled && connected(),
-          );
-          return true;
-        }
-      }
-      return false;
-    }
 
     final songs = await SongRepository().getAllSongs();
     final entities = await Database.songs.getAll([
@@ -133,74 +102,164 @@ class LinkFileCopy {
     final local = <Song>[];
     var checked = 0;
     _checking('Checking files on this phone…', total: songs.length);
-    for (final song in songs) {
+    const existenceBatchSize = 32;
+    for (var offset = 0; offset < songs.length; offset += existenceBatchSize) {
       _check();
-      if (++checked % 25 == 0)
-        _checking(
-          'Checking files on this phone…',
-          processed: checked,
-          total: songs.length,
-        );
-      if (song.isNetworkSource || song.filePath == null) continue;
-      final uri = Uri.tryParse(song.filePath!);
-      if (uri?.scheme == 'content') {
-        local.add(song);
-        continue;
+      final batch = songs.skip(offset).take(existenceBatchSize).toList();
+      final resolved = await Future.wait<Song?>(
+        batch.map((song) async {
+          if (song.isNetworkSource || song.filePath == null) return null;
+          final uri = Uri.tryParse(song.filePath!);
+          if (uri?.scheme == 'content') return song;
+          var exists = false;
+          try {
+            exists = await File(
+              uri?.scheme == 'file' ? uri!.toFilePath() : song.filePath!,
+            ).exists();
+          } on FileSystemException {
+            /* The media URI may still be accessible. */
+          }
+          if (exists) return song;
+          final mediaUri = mediaUris[song.id];
+          if (mediaUri != null && mediaUri.startsWith('content://')) {
+            return song.copyWith(filePath: mediaUri);
+          }
+          return null;
+        }),
+      );
+      for (final match in resolved) {
+        if (match != null) local.add(match);
       }
-      var exists = false;
-      try {
-        exists = await File(
-          uri?.scheme == 'file' ? uri!.toFilePath() : song.filePath!,
-        ).exists();
-      } on FileSystemException {
-        /* The media URI may still be accessible. */
-      }
-      final mediaUri = mediaUris[song.id];
-      if (exists) {
-        local.add(song);
-      } else if (mediaUri != null && mediaUri.startsWith('content://')) {
-        local.add(song.copyWith(filePath: mediaUri));
-      }
+      checked = (offset + batch.length).clamp(0, songs.length);
+      _checking(
+        'Checking files on this phone…',
+        processed: checked,
+        total: songs.length,
+      );
     }
     final recover = <Song>[];
     for (final song in local) {
       if (await source.isPrivateDesktopCopy(song)) recover.add(song);
     }
     final missing = <Song>[];
-    for (var offset = 0; offset < local.length; offset += 250) {
-      _check();
-      _checking(
-        'Comparing song identities…',
-        processed: offset,
-        total: local.length,
-      );
-      final batch = local.skip(offset).take(250).toList();
-      final reply = await socket.request('command', {
-        'action': 'resolveTracks',
-        'value': {
-          'queue': [
-            for (final song in batch)
-              {
-                ...LinkJournal.instance.songWire(song),
-                // Retain the original PC identity for copied files; use
-                // current metadata rather than stale aliases for other songs.
-                'track_key': identity.resolverKey(song),
-              },
-          ],
-        },
-      });
-      if (reply.body['missing'] is! List)
-        throw const FormatException(
-          'Update Lokal on your PC to compare song files.',
+    final originalClient = source.createOriginalClient();
+    try {
+      const resolveBatchSize = 1000;
+      for (var offset = 0; offset < local.length; offset += resolveBatchSize) {
+        _check();
+        _checking(
+          'Comparing song identities…',
+          processed: offset,
+          total: local.length,
         );
-      for (final index in reply.body['missing'] as List) {
-        if (index is! int || index < 0 || index >= batch.length)
-          throw const FormatException('Invalid missing-song response.');
+        final batch = local.skip(offset).take(resolveBatchSize).toList();
+        final reply = await socket.request('command', {
+          'action': 'resolveTracks',
+          'value': {
+            'queue': [
+              for (final song in batch)
+                {
+                  ...LinkJournal.instance.songWire(song),
+                  // Retain the original PC identity for copied files; use
+                  // current metadata rather than stale aliases for other songs.
+                  'track_key': identity.resolverKey(song),
+                },
+            ],
+          },
+        });
+        if (reply.body['missing'] is! List)
+          throw const FormatException(
+            'Update Lokal on your PC to compare song files.',
+          );
+        final batchMissing = <Song>[];
+        for (final index in reply.body['missing'] as List) {
+          if (index is! int || index < 0 || index >= batch.length)
+            throw const FormatException('Invalid missing-song response.');
+          batchMissing.add(batch[index]);
+        }
+        if (batchMissing.isEmpty) continue;
         // The resolver can miss a downloaded copy after its local tags or
         // duration changed. Confirm its preserved desktop identity/fresh
-        // catalogue candidates without transferring the audio back to the PC.
-        if (!await alreadyOnDesktop(batch[index])) missing.add(batch[index]);
+        // catalogue candidates concurrently with keep-alive HEAD requests.
+        final candidatesBySong = <Song, List<String>>{};
+        final uniqueIdsToCheck = <String>[];
+        final queuedIds = <String>{};
+        for (final song in batchMissing) {
+          final ids = <String>{
+            if (LinkSongBindings.instance.remoteIdForSong(song, server.id)
+                case final boundId?)
+              boundId,
+            ...identity.candidates(song),
+          }.toList(growable: false);
+          candidatesBySong[song] = ids;
+          for (final id in ids) {
+            if (!originalChecks.containsKey(id) && queuedIds.add(id)) {
+              uniqueIdsToCheck.add(id);
+            }
+          }
+        }
+        if (uniqueIdsToCheck.isNotEmpty) {
+          const headConcurrency = 8;
+          var cursor = 0;
+          await Future.wait(
+            List.generate(
+              uniqueIdsToCheck.length < headConcurrency
+                  ? uniqueIdsToCheck.length
+                  : headConcurrency,
+              (_) async {
+                while (cursor < uniqueIdsToCheck.length) {
+                  _check();
+                  final id = uniqueIdsToCheck[cursor++];
+                  _preview.pulse();
+                  await originalChecks.putIfAbsent(
+                    id,
+                    () => source.hasOriginalFile(
+                      credentials,
+                      id,
+                      client: originalClient,
+                    ),
+                  );
+                }
+              },
+            ),
+          );
+        }
+        final confirmedMatches = <({Song song, String remoteId})>[];
+        for (final song in batchMissing) {
+          String? matchedId;
+          for (final id in candidatesBySong[song] ?? const <String>[]) {
+            if (await originalChecks[id] == true) {
+              matchedId = id;
+              break;
+            }
+          }
+          if (matchedId != null) {
+            confirmedDesktopIds.add(matchedId);
+            confirmedMatches.add((song: song, remoteId: matchedId));
+          } else {
+            missing.add(song);
+          }
+        }
+        if (confirmedMatches.isNotEmpty) {
+          await LinkSongBindings.instance.bindMany([
+            for (final item in confirmedMatches)
+              (
+                songId: item.song.id,
+                serverId: server.id,
+                remoteId: item.remoteId,
+                sha256: null,
+                filePath: item.song.filePath,
+              ),
+          ]);
+          await source.rememberDesktopOriginals(
+            confirmedMatches,
+            server.id,
+            stillCurrent: () => _currentLibrary && !cancelled && connected(),
+          );
+        }
       }
+    } finally {
+      originalClient.close();
     }
     // Name/duration misses are not proof a file is absent: independent scans,
     // tag edits and organizer moves can lose the original association. Compare
@@ -218,10 +277,16 @@ class LinkFileCopy {
           );
           final batch = unresolved.skip(offset).take(2048).toList();
           final sizes = <String, int>{};
-          for (final song in batch) {
+          const sizeConcurrency = 32;
+          for (var i = 0; i < batch.length; i += sizeConcurrency) {
             _check();
-            final size = await source.originalFileSize(song);
-            if (size != null) sizes[song.id] = size;
+            final slice = batch.skip(i).take(sizeConcurrency).toList();
+            final results = await Future.wait(
+              slice.map((song) async => (song.id, await source.originalFileSize(song))),
+            );
+            for (final (id, size) in results) {
+              if (size != null) sizes[id] = size;
+            }
           }
           final existingSizes = sizes.isEmpty
               ? <int>{}
@@ -273,6 +338,7 @@ class LinkFileCopy {
           fingerprints,
         );
         _check();
+        final matchedBatch = <({Song song, String remoteId})>[];
         for (var index = 0; index < candidates.length; index++) {
           _check();
           final remoteId = matches[index];
@@ -280,28 +346,37 @@ class LinkFileCopy {
             missing.add(candidates[index]);
           } else {
             confirmedDesktopIds.add(remoteId);
-            await LinkSongBindings.instance.bind(
-              candidates[index].id,
-              serverId: server.id,
-              remoteId: remoteId,
-              filePath: candidates[index].filePath,
-            );
-            await source.rememberDesktopOriginal(
-              candidates[index],
-              server.id,
-              remoteId,
-              stillCurrent: () => _currentLibrary && !cancelled && connected(),
-            );
+            matchedBatch.add((song: candidates[index], remoteId: remoteId));
           }
+        }
+        if (matchedBatch.isNotEmpty) {
+          await LinkSongBindings.instance.bindMany([
+            for (final item in matchedBatch)
+              (
+                songId: item.song.id,
+                serverId: server.id,
+                remoteId: item.remoteId,
+                sha256: null,
+                filePath: item.song.filePath,
+              ),
+          ]);
+          await source.rememberDesktopOriginals(
+            matchedBatch,
+            server.id,
+            stillCurrent: () => _currentLibrary && !cancelled && connected(),
+          );
         }
       }
     }
+
+    // Load all track tombstones once instead of querying Isar per song.
+    final tombstones = await LinkJournal.instance.loadTrackTombstones();
 
     // Filter out tombstoned local songs from toDesktop.
     final filteredToDesktop = <Song>[];
     for (final song in missing) {
       _check();
-      if (await LinkJournal.instance.isTrackTombstoned(
+      if (tombstones.isTombstoned(
         artist: song.artist,
         title: song.title,
         duration: song.duration,
@@ -312,8 +387,9 @@ class LinkFileCopy {
       filteredToDesktop.add(song);
     }
 
+    final wsRegExp = RegExp(r'\s+');
     String name(String value) =>
-        value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+        value.trim().toLowerCase().replaceAll(wsRegExp, ' ');
     String cleanPairKey(String artist, String title) {
       final cleaned = cleanTransferMetadata(title: title, artist: artist);
       final aKey = recommendationKey(leadArtist(cleaned.artist));
@@ -386,7 +462,7 @@ class LinkFileCopy {
             : (addedAtRaw * 1000).round();
         addedAt = DateTime.fromMillisecondsSinceEpoch(ms);
       }
-      if (await LinkJournal.instance.isTrackTombstoned(
+      if (tombstones.isTombstoned(
         artist: artist,
         title: title,
         duration: Duration(milliseconds: (seconds * 1000).round()),
@@ -424,9 +500,28 @@ class LinkFileCopy {
             toDesktop: toDesktop,
           ),
         );
+    Future<void> runConcurrent<T>(
+      List<T> items,
+      int concurrency,
+      Future<void> Function(T item) worker,
+    ) async {
+      if (items.isEmpty) return;
+      var cursor = 0;
+      final workers = items.length < concurrency ? items.length : concurrency;
+      await Future.wait(
+        List.generate(workers, (_) async {
+          while (cursor < items.length) {
+            _check();
+            final item = items[cursor++];
+            await worker(item);
+          }
+        }),
+      );
+    }
+
     try {
       report(LinkCopyPhase.copying);
-      for (final song in plan.toDesktop) {
+      await runConcurrent(plan.toDesktop, 3, (song) async {
         _check();
         report(LinkCopyPhase.copying, title: song.title, toDesktop: true);
         try {
@@ -442,7 +537,7 @@ class LinkFileCopy {
         }
         processed++;
         report(LinkCopyPhase.copying);
-      }
+      });
       for (final song in plan.toMusicFolder) {
         _check();
         report(LinkCopyPhase.copying, title: song.title);
@@ -457,7 +552,7 @@ class LinkFileCopy {
         processed++;
         report(LinkCopyPhase.copying);
       }
-      for (final entry in plan.toPhone) {
+      await runConcurrent(plan.toPhone, 3, (entry) async {
         _check();
         final title = entry.track['title'] as String? ?? 'Song';
         report(LinkCopyPhase.copying, title: title);
@@ -475,7 +570,7 @@ class LinkFileCopy {
         }
         processed++;
         report(LinkCopyPhase.copying);
-      }
+      });
       _check();
       report(LinkCopyPhase.complete);
     } catch (_) {

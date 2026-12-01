@@ -707,4 +707,198 @@ class LinkJournal {
         if (accepted.isNotEmpty) changes.add(null);
         return accepted;
       });
+
+  /// Pre-loads all `track.delete` tombstones into an O(1) lookup index for
+  /// batch workflows such as [LinkFileCopy].
+  Future<LinkTrackTombstoneIndex> loadTrackTombstones() async {
+    if (!Database.isInitialized) return const LinkTrackTombstoneIndex.empty();
+    await _loadKeys();
+    final rows = await Database.instance.libraryOpEntitys
+        .filter()
+        .entityEqualTo('track')
+        .opEqualTo('track.delete')
+        .findAll();
+    if (rows.isEmpty) return const LinkTrackTombstoneIndex.empty();
+
+    final newestByKey = <String, ({String stamp, int hlcMs})>{};
+    void record(String key, String stamp, int hlcMs) {
+      if (key.isEmpty) return;
+      final existing = newestByKey[key];
+      if (existing == null || stamp.compareTo(existing.stamp) > 0) {
+        newestByKey[key] = (stamp: stamp, hlcMs: hlcMs);
+      }
+    }
+
+    for (final row in rows) {
+      final stamp = '${row.hlc}:${row.deviceId}:${row.opId}';
+      final hlcMs = int.tryParse(row.hlc.split(':').first) ?? 0;
+      record(row.entityId, stamp, hlcMs);
+      try {
+        final fields = jsonDecode(row.fieldsJson);
+        if (fields is Map) {
+          final tk = fields['track_key']?.toString() ?? '';
+          final rawTk = fields['raw_track_key']?.toString() ?? '';
+          if (tk.isNotEmpty) record(tk, stamp, hlcMs);
+          if (rawTk.isNotEmpty) record(rawTk, stamp, hlcMs);
+        }
+      } catch (_) {}
+    }
+    return LinkTrackTombstoneIndex._(
+      {for (final e in newestByKey.entries) e.key: e.value.hlcMs},
+      Map<String, String>.unmodifiable(_keyRedirects),
+    );
+  }
+
+  /// Builds an O(1) in-memory match index over [candidates] with the same
+  /// semantics as [match], eliminating O(N * M) scans during library sync.
+  Future<LinkSongMatchIndex> createMatchIndex(List<Song> candidates) async {
+    await _loadKeys();
+    return LinkSongMatchIndex._(
+      candidates,
+      trackKeys: Map<String, String>.unmodifiable(_trackKeys),
+      keyRedirects: Map<String, String>.unmodifiable(_keyRedirects),
+    );
+  }
 }
+
+class LinkTrackTombstoneIndex {
+  const LinkTrackTombstoneIndex.empty()
+    : _newestHlcByKey = const {},
+      _keyRedirects = const {};
+
+  const LinkTrackTombstoneIndex._(this._newestHlcByKey, this._keyRedirects);
+
+  final Map<String, int> _newestHlcByKey;
+  final Map<String, String> _keyRedirects;
+
+  bool get isEmpty => _newestHlcByKey.isEmpty;
+
+  bool isTombstoned({
+    required String artist,
+    required String title,
+    required Duration duration,
+    DateTime? addedAt,
+  }) {
+    if (_newestHlcByKey.isEmpty) return false;
+    final cleaned = cleanTransferMetadata(title: title, artist: artist);
+    final cleanKey = linkTrackKey(cleaned.artist, cleaned.title, duration);
+    final rawKey = linkTrackKey(artist, title, duration);
+    final redirectedClean = _keyRedirects[cleanKey] ?? cleanKey;
+    final redirectedRaw = _keyRedirects[rawKey] ?? rawKey;
+    int? newestHlcMs;
+    for (final key in [cleanKey, rawKey, redirectedClean, redirectedRaw]) {
+      final hlc = _newestHlcByKey[key];
+      if (hlc != null && (newestHlcMs == null || hlc > newestHlcMs)) {
+        newestHlcMs = hlc;
+      }
+    }
+    if (newestHlcMs == null) return false;
+    final threshold = (addedAt?.millisecondsSinceEpoch ?? 0) - 5000;
+    return newestHlcMs >= threshold;
+  }
+}
+
+class LinkSongMatchIndex {
+  LinkSongMatchIndex._(
+    List<Song> candidates, {
+    required Map<String, String> trackKeys,
+    required Map<String, String> keyRedirects,
+  }) : _keyRedirects = keyRedirects {
+    final ordered = <Song>[
+      for (final song in candidates)
+        if (song.filePath?.startsWith('ghost://') != true &&
+            !song.isNetworkSource)
+          song,
+      for (final song in candidates)
+        if (song.filePath?.startsWith('ghost://') != true &&
+            song.isNetworkSource)
+          song,
+    ];
+    for (final song in ordered) {
+      final mapped = trackKeys[song.id];
+      if (mapped != null && mapped.isNotEmpty) {
+        (_byAliasKey[mapped] ??= []).add(song);
+        final redirected = keyRedirects[mapped];
+        if (redirected != null &&
+            redirected.isNotEmpty &&
+            redirected != mapped) {
+          (_byAliasKey[redirected] ??= []).add(song);
+        }
+      }
+      final normTitle = _normalize(song.title);
+      final normArtist = _normalize(song.artist);
+      final normAlbum = _normalize(song.album?.trim() ?? '');
+      final entry = (song: song, normAlbum: normAlbum);
+      final rawKey = '$normArtist\u0000$normTitle';
+      (_byRawPair[rawKey] ??= []).add(entry);
+      final cleaned = cleanTransferMetadata(
+        title: song.title,
+        artist: song.artist,
+      );
+      final cleanKey =
+          '${_normalize(cleaned.artist)}\u0000${_normalize(cleaned.title)}';
+      (_byCleanPair[cleanKey] ??= []).add(entry);
+    }
+  }
+
+  static final _ws = RegExp(r'\s+');
+  static String _normalize(String value) =>
+      value.trim().toLowerCase().replaceAll(_ws, ' ');
+
+  final Map<String, String> _keyRedirects;
+  final Map<String, List<Song>> _byAliasKey = {};
+  final Map<String, List<({Song song, String normAlbum})>> _byRawPair = {};
+  final Map<String, List<({Song song, String normAlbum})>> _byCleanPair = {};
+
+  Song? match(Map<String, dynamic> track) {
+    final rawIncomingKey = track['track_key']?.toString() ?? '';
+    final effectiveKey = _keyRedirects[rawIncomingKey] ?? rawIncomingKey;
+    Song? remoteAlias;
+    for (final key in [
+      if (rawIncomingKey.isNotEmpty) rawIncomingKey,
+      if (effectiveKey.isNotEmpty && effectiveKey != rawIncomingKey)
+        effectiveKey,
+    ]) {
+      final matches = _byAliasKey[key];
+      if (matches == null) continue;
+      for (final song in matches) {
+        if (!song.isNetworkSource) return song;
+        remoteAlias ??= song;
+      }
+    }
+
+    final parts = effectiveKey.split('|');
+    final duration = parts.isNotEmpty
+        ? double.tryParse(parts.removeLast()) ?? 0
+        : 0;
+    final title = parts.isNotEmpty ? parts.removeLast() : '';
+    final artist = parts.join('|');
+    final remoteAlbum = _normalize(track['album']?.toString().trim() ?? '');
+
+    Song? pick(List<({Song song, String normAlbum})>? bucket) {
+      if (bucket == null) return null;
+      for (final entry in bucket) {
+        if (entry.normAlbum.isNotEmpty &&
+            remoteAlbum.isNotEmpty &&
+            entry.normAlbum != remoteAlbum) {
+          continue;
+        }
+        if ((entry.song.duration.inMilliseconds / 1000 - duration).abs() > 2) {
+          continue;
+        }
+        return entry.song;
+      }
+      return null;
+    }
+
+    final rawHit = pick(_byRawPair['$artist\u0000$title']);
+    if (rawHit != null && !rawHit.isNetworkSource) return rawHit;
+    final cleanedTarget = cleanTransferMetadata(title: title, artist: artist);
+    final cleanHit = pick(
+      _byCleanPair['${_normalize(cleanedTarget.artist)}\u0000${_normalize(cleanedTarget.title)}'],
+    );
+    if (cleanHit != null && !cleanHit.isNetworkSource) return cleanHit;
+    return rawHit ?? cleanHit ?? remoteAlias;
+  }
+}
+
