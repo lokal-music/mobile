@@ -95,15 +95,15 @@ void main() {
       );
       expect(
         source,
-        containsCode(r"queryParameters: {'offset': '$offset', 'limit': '250'}"),
+        containsCode(r"queryParameters: {'offset': '$offset', 'limit': '1000'}"),
       );
       expect(
         source,
         containsCode(
-          'final matchCandidates = await SongRepository().getAllSongs();',
+          'final matchIndex = await LinkJournal.instance.createMatchIndex(',
         ),
       );
-      expect(source, containsCode('candidates: matchCandidates'));
+      expect(source, containsCode('matchIndex.match({'));
       expect(source, containsCode('final local = entity == null'));
     },
   );
