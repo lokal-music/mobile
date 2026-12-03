@@ -203,7 +203,7 @@ class _YoutubePlaylistArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) => url.startsWith('https://')
       ? ClipRRect(borderRadius: BorderRadius.circular(5),
-          child: Image.network(url, width: 48, height: 48, fit: BoxFit.cover,
+          child: Image.network(url, width: 48, height: 48, cacheWidth: 144, cacheHeight: 144, fit: BoxFit.cover,
             errorBuilder: (_, _, _) => const SizedBox(width: 48, height: 48,
               child: Icon(Icons.library_music_rounded))))
       : const SizedBox(width: 48, height: 48,

@@ -79,6 +79,7 @@ class LokalPlaylistArtwork extends ConsumerWidget {
     if (serverId == null) {
       return Image.file(
         File(coverId),
+        cacheWidth: 512,
         fit: BoxFit.cover,
         gaplessPlayback: true,
         errorBuilder: (context, error, stackTrace) => fallback,
@@ -95,6 +96,7 @@ class LokalPlaylistArtwork extends ConsumerWidget {
     if (cover == null) return fallback;
     return Image.memory(
       cover,
+      cacheWidth: 512,
       fit: BoxFit.cover,
       gaplessPlayback: true,
       errorBuilder: (context, error, stackTrace) => fallback,

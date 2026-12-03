@@ -790,6 +790,8 @@ class _YouProfileEditorState extends State<_YouProfileEditor> {
         _pickedPhoto!,
         width: 86,
         height: 86,
+        cacheWidth: 258,
+        cacheHeight: 258,
         fit: BoxFit.cover,
       );
     } else if (path != null) {
@@ -797,6 +799,8 @@ class _YouProfileEditorState extends State<_YouProfileEditor> {
         File(path),
         width: 86,
         height: 86,
+        cacheWidth: 258,
+        cacheHeight: 258,
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => Center(
           child: Text(initial, style: TextStyle(fontSize: 34, color: t.bg)),

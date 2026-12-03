@@ -583,7 +583,13 @@ class _LokalSongBrowserState extends ConsumerState<LokalSongBrowser> {
             ),
           )
         else
-          SliverList.builder(
+          SliverPrototypeExtentList.builder(
+            prototypeItem: LokalTrackRow(
+              song: songs.first,
+              subtitle: widget.subtitleOf?.call(songs.first),
+              onTap: () {},
+              onRemove: widget.onRemove == null ? null : () {},
+            ),
             itemCount: songs.length,
             itemBuilder: (context, index) {
               final song = songs[index];

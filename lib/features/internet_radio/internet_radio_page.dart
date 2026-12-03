@@ -523,7 +523,7 @@ class _StationRowState extends ConsumerState<_StationRow> {
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(4),
                           child: Image.network(station.icon!, width: 17,
-                            height: 17, fit: BoxFit.cover,
+                            height: 17, cacheWidth: 51, cacheHeight: 51, fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => const SizedBox.shrink()),
                         ),
                       ),
@@ -598,6 +598,7 @@ class _NowPlayingStation extends ConsumerWidget {
             if (activeArt != null)
               ClipRRect(borderRadius: BorderRadius.circular(8),
                 child: Image.network(activeArt, width: 44, height: 44,
+                  cacheWidth: 132, cacheHeight: 132,
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => Icon(Icons.graphic_eq_rounded,
                     color: t.accent)))

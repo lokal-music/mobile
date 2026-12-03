@@ -1191,12 +1191,27 @@ final playerProvider = NotifierProvider<PlayerNotifier, PlayerState>(
 
 /// Current song selector.
 ///
-/// Watches `playerProvider` without `.select` so in-place updates that don't
-/// change `Song.id` (e.g. album-art rewrites via `syncAlbumArtPaths`) still
-/// re-emit. `Song.==` is by id, so `.select((s) => s.currentSong)` would mask
-/// those changes.
+/// Selects a structural tuple of identity and display fields instead of
+/// watching all of `playerProvider`, so playback position ticks never trigger
+/// rebuild cascades while in-place updates (such as album-art rewrites via
+/// `syncAlbumArtPaths` or tag edits) still re-emit.
 final currentSongProvider = Provider<Song?>((ref) {
-  return ref.watch(playerProvider).currentSong;
+  final key = ref.watch(
+    playerProvider.select((state) {
+      final song = state.currentSong;
+      if (song == null) return null;
+      return (
+        song.id,
+        song.albumArt,
+        song.title,
+        song.artist,
+        song.album,
+        song.filePath,
+      );
+    }),
+  );
+  if (key == null) return null;
+  return ref.read(playerProvider).currentSong;
 });
 
 /// Is playing selector.

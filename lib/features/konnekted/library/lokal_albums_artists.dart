@@ -556,10 +556,13 @@ class _LokalArtistsPageState extends ConsumerState<LokalArtistsPage> {
         ),
       },
       controls: _controls(context),
-      builder: (artists) => SliverList.builder(
-        itemCount: artists.length,
-        itemBuilder: (context, index) => _ArtistRow(artist: artists[index]),
-      ),
+      builder: (artists) => artists.isEmpty
+          ? const SliverToBoxAdapter(child: SizedBox.shrink())
+          : SliverPrototypeExtentList.builder(
+              prototypeItem: _ArtistRow(artist: artists.first),
+              itemCount: artists.length,
+              itemBuilder: (context, index) => _ArtistRow(artist: artists[index]),
+            ),
     );
   }
 }

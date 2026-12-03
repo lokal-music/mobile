@@ -24,6 +24,111 @@ Uint8List? _sampleArtworkRgba(Uint8List encoded) {
       .getBytes(order: image.ChannelOrder.rgba);
 }
 
+/// Runs deterministic k-means clustering over 32x32 RGBA bytes using flat typed
+/// arrays inside a worker isolate, avoiding per-pixel List allocations on the
+/// UI thread.
+Int32List _clusterPaletteArgb(({Uint8List rgba, int colorCount}) request) {
+  final rgba = request.rgba;
+  final maxPixels = rgba.lengthInBytes ~/ 4;
+  final rBuf = Float64List(maxPixels);
+  final gBuf = Float64List(maxPixels);
+  final bBuf = Float64List(maxPixels);
+  var count = 0;
+  for (var i = 0; i + 3 < rgba.lengthInBytes; i += 4) {
+    if (rgba[i + 3] < 32) continue;
+    rBuf[count] = rgba[i].toDouble();
+    gBuf[count] = rgba[i + 1].toDouble();
+    bBuf[count] = rgba[i + 2].toDouble();
+    count++;
+  }
+  if (count == 0) return Int32List(0);
+
+  final k = math.min(request.colorCount.clamp(2, 8).toInt(), count);
+  final cR = Float64List(k);
+  final cG = Float64List(k);
+  final cB = Float64List(k);
+  final mid = count ~/ 2;
+  cR[0] = rBuf[mid];
+  cG[0] = gBuf[mid];
+  cB[0] = bBuf[mid];
+
+  var centersCount = 1;
+  while (centersCount < k) {
+    var bestIdx = 0;
+    var bestDistance = -1.0;
+    for (var p = 0; p < count; p++) {
+      final pr = rBuf[p];
+      final pg = gBuf[p];
+      final pb = bBuf[p];
+      var nearest = double.infinity;
+      for (var c = 0; c < centersCount; c++) {
+        final dr = pr - cR[c];
+        final dg = pg - cG[c];
+        final db = pb - cB[c];
+        final d = dr * dr + dg * dg + db * db;
+        if (d < nearest) nearest = d;
+      }
+      if (nearest > bestDistance) {
+        bestDistance = nearest;
+        bestIdx = p;
+      }
+    }
+    cR[centersCount] = rBuf[bestIdx];
+    cG[centersCount] = gBuf[bestIdx];
+    cB[centersCount] = bBuf[bestIdx];
+    centersCount++;
+  }
+
+  final sumR = Float64List(k);
+  final sumG = Float64List(k);
+  final sumB = Float64List(k);
+  final counts = Int32List(k);
+
+  for (var iteration = 0; iteration < 8; iteration++) {
+    sumR.fillRange(0, k, 0);
+    sumG.fillRange(0, k, 0);
+    sumB.fillRange(0, k, 0);
+    counts.fillRange(0, k, 0);
+    for (var p = 0; p < count; p++) {
+      final pr = rBuf[p];
+      final pg = gBuf[p];
+      final pb = bBuf[p];
+      var nearestIndex = 0;
+      var nearestDistance = double.infinity;
+      for (var c = 0; c < k; c++) {
+        final dr = pr - cR[c];
+        final dg = pg - cG[c];
+        final db = pb - cB[c];
+        final d = dr * dr + dg * dg + db * db;
+        if (d < nearestDistance) {
+          nearestDistance = d;
+          nearestIndex = c;
+        }
+      }
+      sumR[nearestIndex] += pr;
+      sumG[nearestIndex] += pg;
+      sumB[nearestIndex] += pb;
+      counts[nearestIndex]++;
+    }
+    for (var c = 0; c < k; c++) {
+      if (counts[c] == 0) continue;
+      final inv = 1.0 / counts[c];
+      cR[c] = sumR[c] * inv;
+      cG[c] = sumG[c] * inv;
+      cB[c] = sumB[c] * inv;
+    }
+  }
+
+  final result = Int32List(k);
+  for (var c = 0; c < k; c++) {
+    final r = cR[c].round().clamp(0, 255);
+    final g = cG[c].round().clamp(0, 255);
+    final b = cB[c].round().clamp(0, 255);
+    result[c] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+  }
+  return result;
+}
+
 /// Service to extract dominant colors from images for adaptive theming.
 ///
 /// Uses palette extraction to determine the primary colors from album art,
@@ -103,9 +208,8 @@ class ColorExtractionService {
   }
 
   /// Extracts a small, deterministic palette using k-means over a 32x32
-  /// sample. Keeping several colors is important for album art with distinct
-  /// regions (for example blue, violet, and red); a single average color
-  /// produces the muddy player backgrounds we explicitly want to avoid.
+  /// sample. Runs clustering in a worker isolate with flat typed arrays so
+  /// track switches never stall the UI thread.
   Future<List<Color>> extractPalette(
     String? imagePath, {
     int colorCount = 5,
@@ -119,84 +223,24 @@ class ColorExtractionService {
       final byteData = await _sample(imagePath);
       if (byteData == null) return const [];
 
-      final points = <List<double>>[];
-      for (var i = 0; i + 3 < byteData.lengthInBytes; i += 4) {
-        if (byteData.getUint8(i + 3) < 32) continue;
-        points.add([
-          byteData.getUint8(i).toDouble(),
-          byteData.getUint8(i + 1).toDouble(),
-          byteData.getUint8(i + 2).toDouble(),
-        ]);
-      }
-      if (points.isEmpty) return const [];
+      final rgba = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+      final argb = await compute(_clusterPaletteArgb, (
+        rgba: rgba,
+        colorCount: colorCount,
+      ));
+      if (argb.isEmpty) return const [];
 
-      final k = math.min(colorCount.clamp(2, 8).toInt(), points.length);
-      final centers = <List<double>>[
-        List<double>.from(points[points.length ~/ 2]),
-      ];
-      while (centers.length < k) {
-        var bestPoint = points.first;
-        var bestDistance = -1.0;
-        for (final point in points) {
-          var nearest = double.infinity;
-          for (final center in centers) {
-            nearest = math.min(nearest, _colorDistance(point, center));
-          }
-          if (nearest > bestDistance) {
-            bestDistance = nearest;
-            bestPoint = point;
-          }
-        }
-        centers.add(List<double>.from(bestPoint));
-      }
-
-      for (var iteration = 0; iteration < 8; iteration++) {
-        final sums = List.generate(k, (_) => <double>[0, 0, 0]);
-        final counts = List<int>.filled(k, 0);
-        for (final point in points) {
-          var nearestIndex = 0;
-          var nearestDistance = double.infinity;
-          for (var index = 0; index < centers.length; index++) {
-            final distance = _colorDistance(point, centers[index]);
-            if (distance < nearestDistance) {
-              nearestDistance = distance;
-              nearestIndex = index;
-            }
-          }
-          final sum = sums[nearestIndex];
-          sum[0] += point[0];
-          sum[1] += point[1];
-          sum[2] += point[2];
-          counts[nearestIndex]++;
-        }
-        for (var index = 0; index < centers.length; index++) {
-          if (counts[index] == 0) continue;
-          centers[index] = [
-            sums[index][0] / counts[index],
-            sums[index][1] / counts[index],
-            sums[index][2] / counts[index],
-          ];
-        }
-      }
-
-      final palette =
-          centers
-              .map(
-                (color) => Color.fromARGB(
-                  255,
-                  color[0].round().clamp(0, 255),
-                  color[1].round().clamp(0, 255),
-                  color[2].round().clamp(0, 255),
-                ),
-              )
-              .toList()
-            ..sort((a, b) {
-              final aHsl = HSLColor.fromColor(a);
-              final bHsl = HSLColor.fromColor(b);
-              return (bHsl.saturation * 0.75 + bHsl.lightness * 0.25).compareTo(
-                aHsl.saturation * 0.75 + aHsl.lightness * 0.25,
-              );
-            });
+      final palette = List<Color>.generate(argb.length, (i) => Color(argb[i]))
+        ..sort((a, b) {
+          final aHsl = HSLColor.fromColor(a);
+          final bHsl = HSLColor.fromColor(b);
+          return (bHsl.saturation * 0.75 + bHsl.lightness * 0.25).compareTo(
+            aHsl.saturation * 0.75 + aHsl.lightness * 0.25,
+          );
+        });
 
       if (_paletteCache.length >= 128) {
         _paletteCache.remove(_paletteCache.keys.first);
@@ -207,13 +251,6 @@ class ColorExtractionService {
       devLog('ColorExtractionService: Failed to extract palette: $e');
       return const [];
     }
-  }
-
-  double _colorDistance(List<double> a, List<double> b) {
-    final dr = a[0] - b[0];
-    final dg = a[1] - b[1];
-    final db = a[2] - b[2];
-    return dr * dr + dg * dg + db * db;
   }
 
   /// Calculates the average color from pixel data, with brightness adjustment.
