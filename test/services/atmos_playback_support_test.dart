@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flick/services/atmos_playback_support.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,6 +116,15 @@ void main() {
     expect(AtmosPlaybackSupport.isJocProfile({
       'codec_name': 'flac', 'profile': 'Dolby Atmos',
     }), isFalse);
+  });
+
+  test('iOS AppDelegate registers lokal/atmos with native E-AC-3 decoder probe', () {
+    final source = File('ios/Runner/AppDelegate.swift').readAsStringSync();
+    expect(source, contains('name: "lokal/atmos"'));
+    expect(source, contains('kAudioFormatEnhancedAC3'));
+    expect(source, contains('setSupportsMultichannelContent(true)'));
+    expect(source, contains('"jocDecoder": hasEac3'));
+    expect(source, contains('"ac4Decoder": false'));
   });
 
 }

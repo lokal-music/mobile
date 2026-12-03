@@ -1,3 +1,5 @@
+import AudioToolbox
+import AVFoundation
 import Flutter
 import UIKit
 import UserNotifications
@@ -99,8 +101,46 @@ import UserNotifications
       messenger: engineBridge.applicationRegistrar.messenger())
     #endif
     registerDownloadNotifications(engineBridge.applicationRegistrar.messenger())
+    registerAtmosChannel(engineBridge.applicationRegistrar.messenger())
     lokalPlatform?.openDocuments(pendingDocuments)
     pendingDocuments = []
+  }
+
+  private static func hasCoreAudioDecoder(for formatID: AudioFormatID) -> Bool {
+    var id = formatID
+    var size: UInt32 = 0
+    let status = AudioFormatGetPropertyInfo(
+      kAudioFormatProperty_Decoders,
+      UInt32(MemoryLayout<AudioFormatID>.size),
+      &id,
+      &size
+    )
+    return status == noErr && size >= UInt32(MemoryLayout<AudioClassDescription>.size)
+  }
+
+  private func registerAtmosChannel(_ messenger: FlutterBinaryMessenger) {
+    FlutterMethodChannel(name: "lokal/atmos", binaryMessenger: messenger)
+      .setMethodCallHandler { call, result in
+        switch call.method {
+        case "capabilities":
+          let hasEac3 = AppDelegate.hasCoreAudioDecoder(for: kAudioFormatEnhancedAC3)
+          if hasEac3, #available(iOS 15.0, *) {
+            try? AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
+          }
+          result([
+            "available": hasEac3,
+            "jocDecoder": hasEac3,
+            "passthrough": false,
+            "ac4Decoder": false,
+            "ac4Passthrough": false,
+          ])
+        case "inspect", "inspectAc4":
+          // Defer file-level JOC/AC-4 verification to Dart's FFprobe + dec3 box probe.
+          result(false)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
   }
   private func registerDownloadNotifications(_ messenger: FlutterBinaryMessenger) {
     FlutterMethodChannel(name: "lokal/library_sync_notification", binaryMessenger: messenger)
