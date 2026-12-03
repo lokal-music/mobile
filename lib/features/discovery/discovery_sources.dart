@@ -439,6 +439,7 @@ class ResolvedDiscoveryAudio {
     this.hybridPlan,
     this.dashMedia,
     this.requiresStaging = false,
+    this.clientName,
   });
   final Uri url;
 
@@ -450,6 +451,9 @@ class ResolvedDiscoveryAudio {
 
   /// Unclassified signed media must pass the native file probe before playback.
   final bool requiresStaging;
+
+  /// Resolver client name (e.g. YouTube InnerTube client) that minted [url].
+  final String? clientName;
 
   /// CENC content key and CDN range metadata are memory-only and never
   /// serialized into the playback queue or forwarded to an audio URL.

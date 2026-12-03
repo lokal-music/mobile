@@ -38,6 +38,7 @@ Map<String, dynamic> _format(
 
 void main() {
   final client = YoutubeAudio.clients.first;
+  setUp(YoutubeAudio.resetClientHealth);
 
   test('picks the best plain AAC audio', () {
     final audio = YoutubeAudio.pick(
@@ -540,4 +541,102 @@ void main() {
       throwsA(isA<DiscoveryException>()),
     );
   });
+
+  test(
+    'iOS prepare recovers past 3+ HTTP 403 clients even without matching c= param and promotes the working client',
+    () async {
+      final askedFirstSong = <String>[];
+      final askedSecondSong = <String>[];
+      var currentAsked = askedFirstSong;
+
+      final fake = MockClient((request) async {
+        if (request.method == 'GET') {
+          // Only TVHTML5_SIMPLY_EMBEDDED_PLAYER's media host succeeds; the
+          // first 4 clients (IOS, VISIONOS, ANDROID_VR, ANDROID) all 403.
+          if (request.url.host != 'rr-ok.googlevideo.com') {
+            return http.Response('', 403);
+          }
+          return http.Response.bytes(
+            [0, 0, 0, 16, 102, 116, 121, 112, 77, 52, 65, 32, 0, 0, 0, 0],
+            206,
+            headers: {
+              'content-range': 'bytes 0-15/16',
+              'content-type': 'audio/mp4',
+            },
+          );
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final name = body['context']['client']['clientName'] as String;
+        currentAsked.add(name);
+        final host = name == 'TVHTML5_SIMPLY_EMBEDDED_PLAYER'
+            ? 'rr-ok.googlevideo.com'
+            : 'rr-403.googlevideo.com';
+        // Intentionally omit `c=` (or send a mismatched one) on 403 URLs to
+        // verify blacklisting uses ResolvedDiscoveryAudio.clientName.
+        return http.Response(
+          jsonEncode({
+            'playabilityStatus': {'status': 'OK'},
+            'streamingData': {
+              'adaptiveFormats': [
+                {
+                  'itag': 140,
+                  'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                  'bitrate': 130000,
+                  'contentLength': '16',
+                  'url': 'https://$host/videoplayback?itag=140&c=WEB',
+                },
+              ],
+            },
+          }),
+          200,
+        );
+      });
+      addTearDown(fake.close);
+
+      final directory = await Directory.systemTemp.createTemp(
+        'youtube_ios_403_test_',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final httpClient = DiscoveryHttp(fake);
+      final cache = DiscoveryPlaybackCache(
+        http: httpClient,
+        directory: () async => directory,
+        probe: (_) async => const AudioProbeFormat(sampleRate: 44100, channels: 2),
+      );
+
+      await YoutubeAudio(httpClient, isIOS: true).prepare(
+        const DiscoveryTrack(
+          id: 'dQw4w9WgXcQ',
+          title: 'Track 1',
+          artist: 'Artist',
+          source: DiscoverySource.youtubeMusic,
+        ),
+        cache,
+      );
+
+      expect(askedFirstSong, [
+        'IOS',
+        'VISIONOS',
+        'ANDROID_VR',
+        'ANDROID',
+        'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      ]);
+
+      // Next song creates a brand-new YoutubeAudio instance (just like
+      // konnekted_discovery.dart) and should start straight on the working
+      // client with zero 403 retries.
+      currentAsked = askedSecondSong;
+      await YoutubeAudio(httpClient, isIOS: true).prepare(
+        const DiscoveryTrack(
+          id: '9bZkp7q19f0',
+          title: 'Track 2',
+          artist: 'Artist',
+          source: DiscoverySource.youtubeMusic,
+        ),
+        cache,
+      );
+
+      expect(askedSecondSong, ['TVHTML5_SIMPLY_EMBEDDED_PLAYER']);
+    },
+  );
 }

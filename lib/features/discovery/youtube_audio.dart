@@ -56,6 +56,73 @@ class YoutubeAudio {
   static int _requestSerial = 0;
   final _refusedClients = <String>{};
 
+  // Process-wide client health memory so every new YoutubeAudio instance on
+  // iOS/Android doesn't keep hitting a 403'ing client on every song switch.
+  static const Duration _refusedClientTtl = Duration(minutes: 15);
+  static const Duration _workingClientTtl = Duration(minutes: 30);
+  static final Map<String, DateTime> _recentlyRefusedClients = {};
+  static String? _lastWorkingClient;
+  static DateTime? _lastWorkingAt;
+
+  /// Clears process-wide client health memory (used in tests and on session changes).
+  static void resetClientHealth() {
+    _recentlyRefusedClients.clear();
+    _lastWorkingClient = null;
+    _lastWorkingAt = null;
+  }
+
+  static void _markClientRefused(String? name) {
+    if (name == null || name.isEmpty) return;
+    final key = name.toUpperCase();
+    _recentlyRefusedClients[key] = DateTime.now();
+    if (_lastWorkingClient == key) {
+      _lastWorkingClient = null;
+      _lastWorkingAt = null;
+    }
+  }
+
+  static void _markClientWorking(String? name) {
+    if (name == null || name.isEmpty) return;
+    final key = name.toUpperCase();
+    _recentlyRefusedClients.remove(key);
+    _lastWorkingClient = key;
+    _lastWorkingAt = DateTime.now();
+  }
+
+  List<YoutubeClient> _orderedDirectClients() {
+    final now = DateTime.now();
+    _recentlyRefusedClients.removeWhere(
+      (_, at) => now.difference(at) > _refusedClientTtl,
+    );
+    if (_lastWorkingAt != null &&
+        now.difference(_lastWorkingAt!) > _workingClientTtl) {
+      _lastWorkingClient = null;
+      _lastWorkingAt = null;
+    }
+
+    final base = _isIOS
+        ? [
+            clients.firstWhere((client) => client.name == 'IOS'),
+            ...clients.where((client) => client.name != 'IOS'),
+          ]
+        : List<YoutubeClient>.of(clients);
+
+    final preferred = <YoutubeClient>[];
+    final fresh = <YoutubeClient>[];
+    final demoted = <YoutubeClient>[];
+    for (final client in base) {
+      if (client.name == _lastWorkingClient &&
+          !_recentlyRefusedClients.containsKey(client.name)) {
+        preferred.add(client);
+      } else if (_recentlyRefusedClients.containsKey(client.name)) {
+        demoted.add(client);
+      } else {
+        fresh.add(client);
+      }
+    }
+    return [...preferred, ...fresh, ...demoted];
+  }
+
   /// Retry a media refusal through a different client, rather than reusing an
   /// URL whose tiny probe succeeded but whose actual audio download failed.
   Future<Song> prepare(
@@ -64,37 +131,51 @@ class YoutubeAudio {
     Future<void>? cancel,
     void Function(int received, int? total)? onProgress,
   }) async {
+    final maxAttempts =
+        clients.length + (io.Platform.isAndroid || nativeFallback != null ? 1 : 0);
     for (var attempt = 0; ; attempt++) {
       // The full media transfer immediately below verifies this URL too. A
       // separate first-byte probe adds another request/round trip to startup.
       final audio = await resolve(track.id, cancel: cancel, verifyMedia: false);
       try {
-        return await cache.prepare(
+        final song = await cache.prepare(
           track, audio, cancel: cancel,
           onProgress: onProgress == null ? null :
               (received) => onProgress(received, audio.length),
         );
+        _markClientWorking(audio.clientName);
+        return song;
       } on DiscoveryException catch (error) {
-        if (error.message == 'Request cancelled.' || attempt >= 2) rethrow;
+        if (error.message == 'Request cancelled.') rethrow;
         final reason = error.message.toLowerCase();
-        if (!reason.contains('refused') &&
-            !reason.contains('incomplete') &&
-            !reason.contains('non-audio') &&
-            !reason.contains('http 403') &&
-            !reason.contains('http 401') &&
-            !reason.contains('http 404') &&
-            !reason.contains('http 429') &&
-            !RegExp(r'http 5\d\d').hasMatch(reason) &&
-            !reason.contains('invalid media range') &&
-            !reason.contains('download size limit') &&
-            !reason.contains('could not verify this audio file') &&
-            !reason.contains('not a supported progressive audio file') &&
-            !reason.contains('could not reach the source securely') &&
-            !reason.contains('source timed out')) {
-          rethrow;
+        final retryable =
+            reason.contains('refused') ||
+            reason.contains('incomplete') ||
+            reason.contains('non-audio') ||
+            reason.contains('http 403') ||
+            reason.contains('http 401') ||
+            reason.contains('http 404') ||
+            reason.contains('http 429') ||
+            RegExp(r'http 5\d\d').hasMatch(reason) ||
+            reason.contains('invalid media range') ||
+            reason.contains('download size limit') ||
+            reason.contains('could not verify this audio file') ||
+            reason.contains('not a supported progressive audio file') ||
+            reason.contains('could not reach the source securely') ||
+            reason.contains('source timed out');
+        if (!retryable) rethrow;
+
+        final failedClient =
+            audio.clientName?.toUpperCase() ??
+            audio.url.queryParameters['c']?.toUpperCase();
+        _logFailure(failedClient ?? 'media', error);
+        if (failedClient != null) {
+          _refusedClients.add(failedClient);
+          _markClientRefused(failedClient);
         }
-        final client = audio.url.queryParameters['c'];
-        if (client != null) _refusedClients.add(client.toUpperCase());
+        final urlClient = audio.url.queryParameters['c']?.toUpperCase();
+        if (urlClient != null) _refusedClients.add(urlClient);
+
         if (io.Platform.isAndroid) {
           try {
             await _nativeChannel.invokeMethod<void>('streamRefused', {
@@ -105,6 +186,10 @@ class YoutubeAudio {
           } on MissingPluginException {
             /* Other hosts and tests. */
           }
+        }
+        if (attempt >= maxAttempts - 1 ||
+            _refusedClients.length >= clients.length) {
+          rethrow;
         }
       }
     }
@@ -205,6 +290,13 @@ class YoutubeAudio {
       },
     ),
     YoutubeClient(
+      name: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      id: 85,
+      version: '2.0',
+      userAgent: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version,gzip(gfe)',
+      embedUrl: 'https://www.youtube.com/',
+    ),
+    YoutubeClient(
       name: 'WEB_EMBEDDED_PLAYER',
       id: 56,
       version: '1.20260115.01.00',
@@ -266,12 +358,7 @@ class YoutubeAudio {
         // the same failed native walk again at the end.
       }
     }
-    final directClients = _isIOS
-        ? [
-            clients.firstWhere((client) => client.name == 'IOS'),
-            ...clients.where((client) => client.name != 'IOS'),
-          ]
-        : clients;
+    final directClients = _orderedDirectClients();
     for (final client in directClients) {
       if (_refusedClients.contains(client.name)) continue;
       try {
@@ -285,7 +372,10 @@ class YoutubeAudio {
             (useSignedInMusicClient ? signedInSession!.clientVersion : null) ??
             client.version;
         final signatureTimestamp =
-            client.name == 'WEB_REMIX' || client.name == 'TVHTML5'
+            client.name == 'WEB_REMIX' ||
+                client.name == 'TVHTML5' ||
+                client.name == 'WEB_EMBEDDED_PLAYER' ||
+                client.name == 'TVHTML5_SIMPLY_EMBEDDED_PLAYER'
             ? await cipher?.signatureTimestamp(cancel: cancel)
             : null;
         final requestClient = useSignedInMusicClient
@@ -351,11 +441,18 @@ class YoutubeAudio {
         // bound to a different client identity. Verify actual media access
         // before handing the link to the downloader; a 403 from one client
         // must not prevent the next client from being tried.
-        if (verifyMedia) await _probeMedia(audio, cancel: cancel);
+        if (verifyMedia) {
+          await _probeMedia(audio, cancel: cancel);
+          _markClientWorking(client.name);
+        }
         return audio;
       } on DiscoveryException catch (error) {
         if (error.message == 'Request cancelled.') rethrow;
         failure = error;
+        final kind = youtubeFailureKind(error);
+        if (kind == 'http_403' || kind == 'http_401' || kind == 'invalid_media') {
+          _markClientRefused(client.name);
+        }
         _logFailure(client.name, error);
       }
     }
@@ -626,13 +723,18 @@ class YoutubeAudio {
       length: best.length,
       bitrate: best.bitrate > 0 ? best.bitrate : null,
       codec: best.codec,
+      clientName: client.name,
       headers: {
         'User-Agent': client.userAgent,
-        // Web playback URLs are tied to the requesting origin as well as
-        // the client version; mirror BitChord's media headers.
-        if (client.name == 'WEB_REMIX' || client.name == 'WEB_EMBEDDED_PLAYER')
+        // Web and embedded playback URLs are tied to the requesting origin as
+        // well as the client version; mirror BitChord's media headers.
+        if (client.name == 'WEB_REMIX' ||
+            client.name == 'WEB_EMBEDDED_PLAYER' ||
+            client.name == 'TVHTML5_SIMPLY_EMBEDDED_PLAYER')
           'Origin': 'https://${client.host}',
-        if (client.name == 'WEB_REMIX' || client.name == 'WEB_EMBEDDED_PLAYER')
+        if (client.name == 'WEB_REMIX' ||
+            client.name == 'WEB_EMBEDDED_PLAYER' ||
+            client.name == 'TVHTML5_SIMPLY_EMBEDDED_PLAYER')
           'Referer': client.embedUrl ?? 'https://${client.host}/',
       },
     );
