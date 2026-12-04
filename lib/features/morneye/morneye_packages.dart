@@ -1118,8 +1118,12 @@ class MorneyePackages {
     }
   }
 
-  /// Refreshes repositories not refreshed within [maxAge].
-  Future<void> refreshDue({Duration maxAge = const Duration(hours: 6)}) async {
+  /// Refreshes repositories not refreshed within [maxAge] and optionally
+  /// auto-updates installed addons from their own origin repository.
+  Future<void> refreshDue({
+    Duration maxAge = const Duration(hours: 6),
+    bool autoUpdate = true,
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await Future.wait([
       for (final repo in _repos)
@@ -1127,6 +1131,35 @@ class MorneyePackages {
             now - repo.refreshedAt! > maxAge.inMilliseconds)
           refreshRepo(repo.id).then((_) {}, onError: (_) {}),
     ]);
+    if (autoUpdate) {
+      try {
+        await autoUpdateInstalled();
+      } catch (_) {}
+    }
+  }
+
+  /// Automatically updates installed addons from their own origin repository
+  /// when a newer compatible version is published (preserving SHA-256 and
+  /// identity checks inside [install]).
+  Future<List<String>> autoUpdateInstalled() async {
+    final updated = <String>[];
+    for (final entry in catalogue()) {
+      final installed = entry.installed;
+      if (installed == null || !entry.updateAvailable || !entry.compatible) {
+        continue;
+      }
+      if (installed.repositoryId == null ||
+          installed.repositoryId != entry.repositoryId) {
+        continue;
+      }
+      try {
+        await install(repositoryId: entry.repositoryId, id: entry.id);
+        updated.add(entry.id);
+      } catch (_) {
+        // One failed addon update must not block other installed addons.
+      }
+    }
+    return updated;
   }
 
   Future<MorneyeRepository> addRepo(String raw) async {

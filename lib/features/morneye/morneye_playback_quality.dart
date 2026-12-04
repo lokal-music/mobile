@@ -112,6 +112,36 @@ String? explicitMorneyePlaybackTier({
           ? (atmosCodec == 'eac3-joc' ? 'eac3' : 'ac4')
           : 'DOLBY_ATMOS');
 
+/// Chooses the playable Amazon spatial tier for the current device route.
+/// iOS and many Android devices decode E-AC-3 JOC (`eac3`) natively without an
+/// AC-4 decoder; route Amazon Atmos requests to `eac3` when `ac4` is
+/// unavailable rather than rejecting playback, and never substitute stereo.
+String? selectAmazonSpatialPlaybackTier({
+  required String? requestedTier,
+  required List<dynamic> options,
+  required bool ac4Supported,
+  required bool jocSupported,
+}) {
+  final hasAc4 = options.any(
+    (option) =>
+        option is Map &&
+        option['id']?.toString().trim().toLowerCase().replaceAll('-', '') ==
+            'ac4',
+  );
+  final hasEac3 = options.any(
+    (option) =>
+        option is Map &&
+        option['id']?.toString().trim().toLowerCase() == 'eac3',
+  );
+  final normalized = requestedTier?.trim().toLowerCase().replaceAll('-', '');
+  if (normalized == 'ac4') {
+    if (ac4Supported) return 'ac4';
+    if (jocSupported && hasEac3) return 'eac3';
+    return 'ac4';
+  }
+  return requestedTier;
+}
+
 /// Amazon's search rows usually omit per-track codec and available audio
 /// modes. Show the *normal playback tier we will request*, never a fabricated
 /// per-track FLAC/AC-4 guarantee. A spatial selection is not a search tag.

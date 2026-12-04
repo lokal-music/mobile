@@ -988,14 +988,14 @@ Future<List<_PlaybackSource>> _morneyeSources(
                     artwork: song.thumbnail,
                     atmosAvailable: song.atmosAvailable,
                     atmosCodec: song.atmosCodec,
-                    // Manifest AC-4 is merely requestable, never a catalogue tag.
+                    // Manifest AC-4/E-AC-3 is merely requestable, never a catalogue tag.
                     atmosRequestable:
                         amazon &&
-                        addon.qualityOptions.any(
-                          (option) =>
-                              option is Map &&
-                              option['id']?.toString().toLowerCase() == 'ac4',
-                        ),
+                        addon.qualityOptions.any((option) {
+                          if (option is! Map) return false;
+                          final id = option['id']?.toString().toLowerCase() ?? '';
+                          return id == 'ac4' || id == 'eac3';
+                        }),
                     // Tidal's search metadata describes catalogue availability,
                     // while requestedQuality describes the user's download option.
                     // Both must survive to the badge formatter so it can distinguish
@@ -1075,7 +1075,7 @@ Future<List<_PlaybackSource>> _morneyeSources(
               );
             }
             final tryAtmos = found.atmosRequested || configuredAtmos;
-            final explicitTier = forDownload && downloadQuality != null
+            final initialTier = forDownload && downloadQuality != null
                 ? downloadQuality
                 : found.atmosRequested
                 ? explicitMorneyePlaybackTier(
@@ -1086,6 +1086,63 @@ Future<List<_PlaybackSource>> _morneyeSources(
                 : configuredAtmos
                 ? configured
                 : null;
+            final needsSpatialOutput = morneyeNeedsSpatialPlaybackOutput(
+              spatialRequested: tryAtmos,
+              forDownload: forDownload,
+              atmosDownload: found.atmosDownload,
+            );
+            final amazonAddon =
+                provider == 'amazon' || provider == 'amazon-new';
+            final hasAmazonEac3 = amazonAddon &&
+                addon.qualityOptions.any(
+                  (option) =>
+                      option is Map &&
+                      option['id']?.toString().trim().toLowerCase() == 'eac3',
+                );
+            var explicitTier = initialTier;
+            var amazonEac3Fallback = false;
+            if (needsSpatialOutput) {
+              final initialIsAc4 =
+                  initialTier?.trim().toLowerCase().replaceAll('-', '') ==
+                  'ac4';
+              if (amazonAddon && initialIsAc4) {
+                final ac4Supported = await AtmosPlaybackSupport.availableFor(
+                  'ac4',
+                );
+                final jocSupported = hasAmazonEac3
+                    ? await AtmosPlaybackSupport.availableFor('eac3-joc')
+                    : false;
+                explicitTier = selectAmazonSpatialPlaybackTier(
+                  requestedTier: initialTier,
+                  options: addon.qualityOptions,
+                  ac4Supported: ac4Supported,
+                  jocSupported: jocSupported,
+                );
+                final selectedAc4 =
+                    explicitTier?.trim().toLowerCase().replaceAll('-', '') ==
+                    'ac4';
+                amazonEac3Fallback =
+                    selectedAc4 && hasAmazonEac3 && jocSupported;
+                final supported = selectedAc4 ? ac4Supported : jocSupported;
+                if (!supported) {
+                  AtmosDiagnostics.record('request_rejected', {
+                    'reason': 'decoder_unavailable',
+                  });
+                  throw const DiscoveryException(
+                    'This device does not support the selected encoded spatial-audio output on its current native route. No stereo track was substituted; change the addon quality or download the original file.',
+                  );
+                }
+              } else if (!await AtmosPlaybackSupport.availableFor(
+                initialIsAc4 ? 'ac4' : 'eac3-joc',
+              )) {
+                AtmosDiagnostics.record('request_rejected', {
+                  'reason': 'decoder_unavailable',
+                });
+                throw const DiscoveryException(
+                  'This device does not support the selected encoded spatial-audio output on its current native route. No stereo track was substituted; change the addon quality or download the original file.',
+                );
+              }
+            }
             final requestedTier = explicitTier ?? '';
             final cacheKey = morneyePlaybackCacheKey(
               addonKey: addon.key,
@@ -1120,19 +1177,6 @@ Future<List<_PlaybackSource>> _morneyeSources(
                     morneyeCanPlayWhileDownloading(addon.name)
                 ? MorneyeLiveSession()
                 : null;
-            if (morneyeNeedsSpatialPlaybackOutput(
-                  spatialRequested: tryAtmos,
-                  forDownload: forDownload,
-                  atmosDownload: found.atmosDownload,
-                ) &&
-                !await AtmosPlaybackSupport.availableFor(explicitTier?.trim().toLowerCase().replaceAll('-', '') == 'ac4' ? 'ac4' : 'eac3-joc')) {
-              AtmosDiagnostics.record('request_rejected', {
-                'reason': 'decoder_unavailable',
-              });
-              throw const DiscoveryException(
-                'This device does not support the selected encoded spatial-audio output on its current native route. No stereo track was substituted; change the addon quality or download the original file.',
-              );
-            }
             try {
               Future<MorneyeDownload> fetch({
                 String? quality,
@@ -1342,7 +1386,20 @@ Future<List<_PlaybackSource>> _morneyeSources(
                     isExternal: true,
                   );
                 }
-                download = await transfer;
+                try {
+                  download = await transfer;
+                } catch (error) {
+                  if (!amazonEac3Fallback ||
+                      error is MorneyeRateLimitException ||
+                      tidalAtmosTransportFailure(error.toString())) {
+                    rethrow;
+                  }
+                  AtmosDiagnostics.record('download_fallback', {
+                    'from': 'ac4',
+                    'to': 'eac3',
+                  });
+                  download = await fetch(quality: 'eac3');
+                }
                 if (tryAtmos) {
                   AtmosDiagnostics.record('download_complete', {
                     'quality': 'DOLBY_ATMOS',

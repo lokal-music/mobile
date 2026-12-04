@@ -11,6 +11,7 @@ import 'package:flick/services/queue_pre_resolver.dart';
 import 'package:flick/services/local_metadata_repair.dart';
 import 'package:flick/services/lokal_launcher_icon.dart';
 import 'package:flick/features/library_jobs/artist_metadata.dart';
+import 'package:flick/features/morneye/morneye_service.dart';
 
 import 'konnekted_data.dart';
 import 'konnekted_discovery.dart';
@@ -66,7 +67,19 @@ class _KonnektedRuntimeState extends ConsumerState<KonnektedRuntime>
   WidgetIntentHandler? _widgetIntents;
   IosWidgetIntegration? _iosWidgets;
   ProviderSubscription<PlayerState>? _widgetSync;
+  Timer? _mornyeAutoUpdateTimer;
   late final _jobProgress = LokalStatusSnack(() => mounted ? context : null);
+
+  Future<void> _autoUpdateMornyeAddons() async {
+    try {
+      final packages = await MorneyeService.instance.packages;
+      if (packages.list().isEmpty && packages.repos().length <= 1) return;
+      await packages.refreshDue(autoUpdate: true);
+      MorneyeService.instance.changed();
+    } catch (_) {
+      // Background addon updates are best-effort and never surface errors.
+    }
+  }
   late final _playbackProgress = LokalStatusSnack(
     () => mounted ? context : null,
   );
@@ -228,6 +241,9 @@ class _KonnektedRuntimeState extends ConsumerState<KonnektedRuntime>
     _player.playbackDesyncedNotifier.addListener(_onPlaybackDesync);
     _player.onlinePlaybackError.addListener(_onOnlinePlaybackError);
     QueuePreResolver.shared.status.addListener(_onPreparationStatus);
+    _mornyeAutoUpdateTimer = Timer(const Duration(seconds: 8), () {
+      unawaited(_autoUpdateMornyeAddons());
+    });
 
     ref.listenManual(appPreferencesProvider, (_, _) => _maybeShowWhatsNew());
     ref.listenManual(appBuildInfoProvider, (_, _) => _maybeShowWhatsNew());
@@ -467,6 +483,7 @@ class _KonnektedRuntimeState extends ConsumerState<KonnektedRuntime>
     _player.onlinePreparationTitleNotifier.removeListener(_onPreparationStatus);
     _player.bufferedPositionNotifier.removeListener(_onPreparationStatus);
     _player.durationNotifier.removeListener(_onPreparationStatus);
+    _mornyeAutoUpdateTimer?.cancel();
     _jobProgress.dispose();
     _jobNotification.dispose();
     _widgetSync?.close();
