@@ -223,7 +223,11 @@ void main() {
         return http.Response('$url\n', 201);
       }),
     );
-    expect(shares.single.arguments, {'text': url, 'subject': 'Lokal logs'});
+    final args = shares.single.arguments as Map;
+    expect(args['text'], url);
+    expect(args['subject'], 'Lokal logs');
+    expect((args['originWidth'] as num?) ?? 0, greaterThan(0));
+    expect((args['originHeight'] as num?) ?? 0, greaterThan(0));
   });
 
   testWidgets('song share closes sheet and keeps the original audio path', (
@@ -250,6 +254,36 @@ void main() {
     expect(args['paths'], [path]);
     expect(args['text'], isNull);
     expect(args['subject'], isNull);
+    expect((args['originWidth'] as num?) ?? 0, greaterThan(0));
+    expect((args['originHeight'] as num?) ?? 0, greaterThan(0));
+  });
+
+  testWidgets('song share failure shows error toast after closing sheet', (
+    tester,
+  ) async {
+    shareError = PlatformException(
+      code: 'share_failed',
+      message: 'ios share error',
+    );
+    final path = p.join(temp.path, '夜曲.flac');
+    final song = _song.copyWith(filePath: path);
+    await tester.pumpWidget(
+      _host(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => SongActionsBottomSheet.show(context, song),
+            child: const Text('Open actions'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open actions'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(l10n.share));
+    await tapAndShare(tester, find.text(l10n.share));
+    expect(find.text(l10n.shareFailed(shareError!)), findsOneWidget);
+    LokalToast.dismiss();
+    await tester.pumpAndSettle();
   });
 
   for (final fail in [false, true]) {

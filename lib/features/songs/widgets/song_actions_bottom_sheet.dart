@@ -38,7 +38,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart'
     show ValueListenable, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart' show XFile;
+import 'package:flick/services/share_service.dart';
 
 /// Records a manual local song deletion in Link:
 /// - If another local non-network song matches the same canonical recording
@@ -635,11 +636,23 @@ class SongActionsBottomSheet extends ConsumerWidget {
         _MenuRow(
           icon: Icons.ios_share_rounded,
           label: lokalText('Share'),
-          onTap: close(
-            () => SharePlus.instance.share(
-              ShareParams(files: [XFile(song.filePath!)]),
-            ),
-          ),
+          onTap: () {
+            final origin =
+                sharePositionOriginForContext(context) ??
+                sharePositionOriginForContext(rootContext);
+            Navigator.of(context).pop();
+            unawaited(() async {
+              try {
+                await shareWithContext(
+                  rootContext,
+                  files: [XFile(song.filePath!)],
+                  origin: origin,
+                );
+              } catch (error) {
+                _say(l10n.shareFailed(error));
+              }
+            }());
+          },
         ),
       if (!nowPlaying)
         _MenuRow(

@@ -11,7 +11,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:http/http.dart' as http;
 import 'package:isar_community/isar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:flick/services/share_service.dart';
 
 import 'package:flick/core/theme/lokal_tokens.dart';
 import 'package:flick/core/theme/lokal_appearance.dart';
@@ -674,15 +674,10 @@ class _LokalMusicDetailPageState extends ConsumerState<LokalMusicDetailPage> {
 
   Future<void> _share() async {
     try {
-      final box = context.findRenderObject();
-      await SharePlus.instance.share(
-        ShareParams(
-          text:
-              '${widget.title}${widget.isArtist ? '' : ' — ${widget.artist}'}\n${_online && _page?.url.isNotEmpty == true ? _page!.url : 'Konnekted'}',
-          sharePositionOrigin: box is RenderBox && box.hasSize
-              ? box.localToGlobal(Offset.zero) & box.size
-              : null,
-        ),
+      await shareWithContext(
+        context,
+        text:
+            '${widget.title}${widget.isArtist ? '' : ' — ${widget.artist}'}\n${_online && _page?.url.isNotEmpty == true ? _page!.url : 'Konnekted'}',
       );
     } catch (error) {
       if (mounted) _progress.fail(lokalText('Could not share this page.'));

@@ -9,7 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart' show XFile;
+import 'package:flick/services/share_service.dart';
 import 'package:flick/core/theme/app_theme.dart';
 import 'package:flick/core/utils/app_haptics.dart';
 import 'package:flick/core/utils/app_log.dart';
@@ -114,8 +115,10 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
       final file = File(p.join(directory.path, 'lokal_logs_$stamp.txt'));
       await file.writeAsString(entries.map(_format).join('\n'), flush: true);
       if (!mounted) return;
-      await SharePlus.instance.share(
-        ShareParams(files: [XFile(file.path)], subject: _subject),
+      await shareWithContext(
+        context,
+        files: [XFile(file.path)],
+        subject: _subject,
       );
     } catch (e) {
       _snack(l10n.shareFailed(e));
@@ -206,10 +209,22 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
                   label: l10n.share,
                   expand: true,
                   onPressed: () {
+                    final origin =
+                        sharePositionOriginForContext(ctx) ??
+                        sharePositionOriginForContext(context);
                     Navigator.pop(ctx);
-                    SharePlus.instance.share(
-                      ShareParams(text: url, subject: _subject),
-                    );
+                    () async {
+                      try {
+                        await shareWithContext(
+                          context,
+                          text: url,
+                          subject: _subject,
+                          origin: origin,
+                        );
+                      } catch (e) {
+                        _snack(l10n.shareFailed(e));
+                      }
+                    }();
                   },
                 ),
               ),
@@ -252,15 +267,18 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
       // with NO URI scheme. That is a document identifier, not a readable
       // filesystem path. Re-share the exported bytes in every case instead
       // of guessing whether XFile can access the returned path.
-      await SharePlus.instance.share(
-        ShareParams(
+      try {
+        await shareWithContext(
+          context,
           files: [
             XFile.fromData(bytes, mimeType: 'text/plain'),
           ],
           fileNameOverrides: [fileName],
           subject: _subject,
-        ),
-      );
+        );
+      } catch (e) {
+        _snack(l10n.shareFailed(e));
+      }
     }
   }
 

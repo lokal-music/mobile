@@ -35,7 +35,7 @@ import 'package:flick/widgets/lokal/lokal_queue_reveal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:flick/services/share_service.dart';
 
 String _radioIdentity(String value) =>
     value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -311,13 +311,19 @@ class _RadioNowPlayingPageState extends ConsumerState<RadioNowPlayingPage>
     LokalToast.show(context, 'Copied to clipboard');
   }
 
-  Future<void> _shareStation(RadioStation station) async {
-    await SharePlus.instance.share(
-      ShareParams(
-        text: station.title + '\n' + station.url,
-        subject: station.title + ' · Stations',
-      ),
-    );
+  Future<void> _shareStation(RadioStation station, {Rect? origin}) async {
+    try {
+      await shareWithContext(
+        context,
+        text: '${station.title}\n${station.url}',
+        subject: '${station.title} · Stations',
+        origin: origin,
+      );
+    } catch (error) {
+      if (mounted) {
+        LokalToast.show(context, 'Could not share station: $error');
+      }
+    }
   }
 
   void _showMore(RadioStation station, String? artist, String? title) {
@@ -377,7 +383,10 @@ class _RadioNowPlayingPageState extends ConsumerState<RadioNowPlayingPage>
           _RadioMenuRow(
             icon: Icons.ios_share_rounded,
             label: 'Share station',
-            onTap: () => execute(() => unawaited(_shareStation(station))),
+            onTap: () {
+              final origin = sharePositionOriginForContext(sheetContext);
+              execute(() => unawaited(_shareStation(station, origin: origin)));
+            },
           ),
           if (songName.isNotEmpty)
             _RadioMenuRow(

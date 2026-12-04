@@ -4,7 +4,7 @@ import 'package:path/path.dart' as path;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:flick/services/share_service.dart';
 import 'package:flick/features/internet_radio/radio_now_playing_page.dart'
     show openRadioCurrentAlbum;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -228,15 +228,16 @@ class _KonnektedTabletPlayerSidebarState
       case 'url':
         await Clipboard.setData(ClipboardData(text: station.url));
       case 'share':
-        final box = context.findRenderObject() as RenderBox?;
-        await SharePlus.instance.share(
-          ShareParams(
+        try {
+          await shareWithContext(
+            context,
             text: '${station.title}\n${station.url}',
-            sharePositionOrigin: box == null
-                ? null
-                : box.localToGlobal(Offset.zero) & box.size,
-          ),
-        );
+          );
+        } catch (error) {
+          if (mounted) {
+            LokalToast.show(context, 'Could not share station: $error');
+          }
+        }
     }
   }
 

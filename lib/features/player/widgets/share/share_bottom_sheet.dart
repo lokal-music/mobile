@@ -8,7 +8,8 @@ import 'package:flick/widgets/lokal/lokal_toast.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart' show XFile;
+import 'package:flick/services/share_service.dart';
 import 'package:flick/core/theme/lokal_tokens.dart';
 import 'package:flick/l10n/l10n.dart';
 import 'package:flick/models/song.dart';
@@ -193,16 +194,10 @@ class _ShareBottomSheetState extends State<ShareBottomSheet> {
         final file = await File('${output.path}/lokal-card.png')
             .writeAsBytes(bytes, flush: true);
         if (!mounted) return;
-        final box = context.findRenderObject();
-        final origin = box is RenderBox && box.hasSize
-            ? box.localToGlobal(Offset.zero) & box.size
-            : null;
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(file.path, mimeType: 'image/png')],
-            text: '${widget.song.title} — ${widget.song.artist}\nLokal',
-            sharePositionOrigin: origin,
-          ),
+        await shareWithContext(
+          context,
+          files: [XFile(file.path, mimeType: 'image/png')],
+          text: '${widget.song.title} — ${widget.song.artist}\nLokal',
         );
       }
     } catch (error) {

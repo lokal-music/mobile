@@ -9,7 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:flick/services/automatic_backup_service.dart';
 import 'package:flick/widgets/lokal/lokal_toast.dart';
 import 'package:flick/widgets/lokal/settings/lokal_settings_kit.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart' show XFile;
+import 'package:flick/services/share_service.dart';
 
 /// Opt-in, app-open daily/weekly exports. Backups remain private in the app
 /// until the user chooses to share a copy to Files/Drive/etc.
@@ -93,10 +94,11 @@ class _AutomaticBackupSettingsTileState extends State<AutomaticBackupSettingsTil
   Future<void> _share() => _perform(() async {
     final file = await _service.latestBackup();
     if (file == null) throw StateError('No backup yet. Choose Back up now first.');
-    await SharePlus.instance.share(ShareParams(
+    await shareWithContext(
+      context,
       files: [XFile(file.path, mimeType: 'application/gzip')],
       subject: 'Lokal mobile backup',
-    ));
+    );
   });
 
   Future<void> _restore() async {

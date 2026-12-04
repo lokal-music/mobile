@@ -104,6 +104,9 @@ final class LokalPlatform: NSObject, UIDocumentPickerDelegate {
     register("com.mossapps.flick/storage", messenger) { [weak self] call, result in
       self?.storage(call, result)
     }
+    register("dev.fluttercommunity.plus/share", messenger) { [weak self] call, result in
+      self?.share(call, result)
+    }
     register("lokal/ios", messenger) { [weak self] call, result in
       switch call.method {
       case "canStartWebVideo":
@@ -370,6 +373,205 @@ final class LokalPlatform: NSObject, UIDocumentPickerDelegate {
     return controller
   }
 
+  private var sharePresenter: UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let orderedScenes =
+      scenes.filter { $0.activationState == .foregroundActive } +
+      scenes.filter { $0.activationState == .foregroundInactive } +
+      scenes.filter { $0.activationState != .foregroundActive && $0.activationState != .foregroundInactive }
+    var root: UIViewController?
+    for scene in orderedScenes {
+      if let controller = scene.windows.first(where: { $0.isKeyWindow && $0.rootViewController != nil })?.rootViewController
+        ?? scene.windows.first(where: { !$0.isHidden && $0.windowLevel == .normal && $0.rootViewController != nil })?.rootViewController
+        ?? scene.windows.first(where: { $0.rootViewController != nil })?.rootViewController {
+        root = controller
+        break
+      }
+    }
+    var controller = root
+    while let presented = controller?.presentedViewController, !presented.isBeingDismissed {
+      controller = presented
+    }
+    if let nav = controller as? UINavigationController, let visible = nav.visibleViewController {
+      controller = visible
+    } else if let tab = controller as? UITabBarController, let selected = tab.selectedViewController {
+      controller = selected
+    }
+    return controller
+  }
+
+  private func share(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    guard call.method == "share" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    let args = call.arguments as? [String: Any] ?? [:]
+    let shareText = args["text"] as? String
+    let paths = args["paths"] as? [String]
+    let mimeTypes = args["mimeTypes"] as? [String]
+    let uri = args["uri"] as? String
+    let shareTitle = (args["title"] as? String) ?? (args["subject"] as? String)
+
+    if let text = shareText, text.isEmpty {
+      result(FlutterError(code: "error", message: "Non-empty text expected", details: nil))
+      return
+    }
+    if let title = shareTitle, title.isEmpty {
+      result(FlutterError(code: "error", message: "Non-empty title expected", details: nil))
+      return
+    }
+    if let uri, uri.isEmpty {
+      result(FlutterError(code: "error", message: "Non-empty uri expected", details: nil))
+      return
+    }
+    if let paths {
+      if paths.isEmpty {
+        result(FlutterError(code: "error", message: "Non-empty paths expected", details: nil))
+        return
+      }
+      if paths.contains(where: { $0.isEmpty }) {
+        result(FlutterError(code: "error", message: "Each path must not be empty", details: nil))
+        return
+      }
+      if let mimeTypes, mimeTypes.count != paths.count {
+        result(FlutterError(code: "error", message: "Paths and mimeTypes should have same length", details: nil))
+        return
+      }
+    }
+
+    var items: [Any] = []
+    if let uri {
+      guard let url = URL(string: uri) else {
+        result(FlutterError(code: "error", message: "Invalid uri provided", details: nil))
+        return
+      }
+      items.append(url)
+    } else if let paths {
+      for path in paths {
+        guard FileManager.default.fileExists(atPath: path) else {
+          result(FlutterError(code: "SHARE_FILE_MISSING", message: "The file to share could not be found.", details: nil))
+          return
+        }
+        let fileURL = URL(fileURLWithPath: path)
+        if let subject = shareTitle {
+          items.append(LokalShareItemSource(item: fileURL, subject: subject))
+        } else {
+          items.append(fileURL)
+        }
+      }
+      if let shareText {
+        if let subject = shareTitle {
+          items.append(LokalShareItemSource(item: shareText, subject: subject))
+        } else {
+          items.append(shareText)
+        }
+      }
+    } else if let shareText {
+      if let subject = shareTitle {
+        items.append(LokalShareItemSource(item: shareText, subject: subject))
+      } else {
+        items.append(shareText)
+      }
+    } else {
+      result(FlutterError(code: "error", message: "No share content provided", details: nil))
+      return
+    }
+
+    var originRect = CGRect.zero
+    if let x = args["originX"] as? NSNumber,
+       let y = args["originY"] as? NSNumber,
+       let w = args["originWidth"] as? NSNumber,
+       let h = args["originHeight"] as? NSNumber {
+      let rect = CGRect(x: x.doubleValue, y: y.doubleValue, width: w.doubleValue, height: h.doubleValue)
+      if rect.origin.x.isFinite && rect.origin.y.isFinite &&
+         rect.size.width.isFinite && rect.size.height.isFinite &&
+         rect.size.width > 0 && rect.size.height > 0 {
+        originRect = rect
+      }
+    }
+
+    let excludedTypes = Self.excludedActivityTypes(from: args["excludedCupertinoActivities"] as? [String])
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let controller = self.sharePresenter else {
+        result(FlutterError(code: "error", message: "No root view controller found", details: nil))
+        return
+      }
+      let presentNow: () -> Void = { [weak self] in
+        guard let self, let host = self.sharePresenter, host.view.window != nil else {
+          result(FlutterError(code: "error", message: "No root view controller found", details: nil))
+          return
+        }
+        let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if !excludedTypes.isEmpty {
+          activity.excludedActivityTypes = excludedTypes
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           let popover = activity.popoverPresentationController {
+          popover.sourceView = host.view
+          var sourceRect = originRect
+          if !originRect.isEmpty {
+            sourceRect = host.view.convert(originRect, from: nil)
+          }
+          if sourceRect.isEmpty {
+            let bounds = host.view.bounds
+            sourceRect = CGRect(x: bounds.midX - 1.0, y: bounds.midY - 1.0, width: 2.0, height: 2.0)
+          }
+          popover.sourceRect = sourceRect
+        }
+        var finished = false
+        let complete: (Any?) -> Void = { value in
+          guard !finished else { return }
+          finished = true
+          result(value)
+        }
+        activity.completionWithItemsHandler = { activityType, completed, _, _ in
+          complete(completed ? (activityType?.rawValue ?? "") : "")
+        }
+        host.present(activity, animated: true)
+      }
+
+      if let dismissing = controller.presentedViewController, dismissing.isBeingDismissed {
+        if let coordinator = dismissing.transitionCoordinator {
+          coordinator.animate(alongsideTransition: nil) { _ in presentNow() }
+        } else {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: presentNow)
+        }
+      } else {
+        presentNow()
+      }
+    }
+  }
+
+  private static func excludedActivityTypes(from keys: [String]?) -> [UIActivity.ActivityType] {
+    guard let keys, !keys.isEmpty else { return [] }
+    var mapping: [String: UIActivity.ActivityType] = [
+      "postToFacebook": .postToFacebook,
+      "postToTwitter": .postToTwitter,
+      "postToWeibo": .postToWeibo,
+      "message": .message,
+      "mail": .mail,
+      "print": .print,
+      "copyToPasteboard": .copyToPasteboard,
+      "assignToContact": .assignToContact,
+      "saveToCameraRoll": .saveToCameraRoll,
+      "addToReadingList": .addToReadingList,
+      "postToFlickr": .postToFlickr,
+      "postToVimeo": .postToVimeo,
+      "postToTencentWeibo": .postToTencentWeibo,
+      "airDrop": .airDrop,
+      "openInIBooks": .openInIBooks,
+      "markupAsPDF": .markupAsPDF,
+      "sharePlay": .sharePlay,
+      "collaborationInviteWithLink": .collaborationInviteWithLink,
+      "collaborationCopyLink": .collaborationCopyLink,
+    ]
+    if #available(iOS 16.4, *) {
+      mapping["addToHomeScreen"] = .addToHomeScreen
+    }
+    return keys.compactMap { mapping[$0] }
+  }
+
   private func storage(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
     switch call.method {
@@ -506,5 +708,33 @@ final class LokalPlatform: NSObject, UIDocumentPickerDelegate {
   deinit {
     if let observer = audioCategoryObserver { NotificationCenter.default.removeObserver(observer) }
     for (command, target) in commandTargets { command.removeTarget(target) }
+  }
+}
+
+private final class LokalShareItemSource: NSObject, UIActivityItemSource {
+  private let item: Any
+  private let subject: String
+
+  init(item: Any, subject: String) {
+    self.item = item
+    self.subject = subject
+  }
+
+  func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
+    item
+  }
+
+  func activityViewController(
+    _ activityViewController: UIActivityViewController,
+    itemForActivityType activityType: UIActivity.ActivityType?
+  ) -> Any? {
+    item
+  }
+
+  func activityViewController(
+    _ activityViewController: UIActivityViewController,
+    subjectForActivityType activityType: UIActivity.ActivityType?
+  ) -> String {
+    subject
   }
 }
