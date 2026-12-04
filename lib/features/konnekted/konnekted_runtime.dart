@@ -73,7 +73,7 @@ class _KonnektedRuntimeState extends ConsumerState<KonnektedRuntime>
   Future<void> _autoUpdateMornyeAddons() async {
     try {
       final packages = await MorneyeService.instance.packages;
-      if (packages.list().isEmpty && packages.repos().length <= 1) return;
+      if (packages.addons.isEmpty && packages.repositories.length <= 1) return;
       await packages.refreshDue(autoUpdate: true);
       MorneyeService.instance.changed();
     } catch (_) {
