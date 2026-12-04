@@ -599,8 +599,9 @@ class _PlayerActionButtonRowState extends ConsumerState<PlayerActionButtonRow> {
       message: l10n.share,
       child: GestureDetector(
         onTap: () {
-          showModalBottomSheet(
+          showModalBottomSheet<void>(
             useRootNavigator: true,
+            useSafeArea: true,
             context: context,
             backgroundColor: Colors.transparent,
             isScrollControlled: true,

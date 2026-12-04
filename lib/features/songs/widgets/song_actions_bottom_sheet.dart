@@ -654,20 +654,20 @@ class SongActionsBottomSheet extends ConsumerWidget {
             }());
           },
         ),
-      if (!nowPlaying)
-        _MenuRow(
-          icon: Icons.style_rounded,
-          label: lokalText('Share as card'),
-          onTap: close(
-            () => showModalBottomSheet<void>(
-              useRootNavigator: true,
-              context: rootContext,
-              backgroundColor: Colors.transparent,
-              isScrollControlled: true,
-              builder: (_) => ShareBottomSheet(song: song),
-            ),
+      _MenuRow(
+        icon: Icons.style_rounded,
+        label: lokalText('Share as card'),
+        onTap: close(
+          () => showModalBottomSheet<void>(
+            useRootNavigator: true,
+            useSafeArea: true,
+            context: rootContext,
+            backgroundColor: Colors.transparent,
+            isScrollControlled: true,
+            builder: (_) => ShareBottomSheet(song: song),
           ),
         ),
+      ),
       for (final extra in extras)
         _MenuRow(
           icon: extra.icon,

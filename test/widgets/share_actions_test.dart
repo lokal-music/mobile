@@ -334,6 +334,71 @@ void main() {
       },
     );
   }
+
+  testWidgets('full player 3-dots menu includes Share as card', (tester) async {
+    final playback = ValueNotifier<Song?>(_song);
+    addTearDown(playback.dispose);
+    await tester.pumpWidget(
+      _host(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => SongActionsBottomSheet.show(
+              context,
+              _song,
+              nowPlaying: true,
+              playbackSong: playback,
+            ),
+            child: const Text('Open now playing menu'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open now playing menu'));
+    await tester.pumpAndSettle();
+    final shareAsCard = find.text('Share as card');
+    expect(shareAsCard, findsOneWidget);
+    await tester.ensureVisible(shareAsCard);
+    await tester.tap(shareAsCard);
+    await tester.pumpAndSettle();
+    expect(find.byType(ShareBottomSheet), findsOneWidget);
+  });
+
+  testWidgets('lyric card uses selectable lyric lines instead of a text field', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        const DefaultTextStyle(
+          style: TextStyle(height: 1),
+          child: ShareBottomSheet(
+            song: _song,
+            initialLyricLines: [
+              'First lyric line',
+              'Second lyric line',
+              'Third lyric line',
+            ],
+          ),
+        ),
+      ),
+    );
+    await drainUntil(
+      tester,
+      () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ChoiceChip, l10n.lyric));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('1/4'), findsOneWidget);
+    expect(find.text('First lyric line'), findsWidgets);
+
+    await tester.tap(find.text('Second lyric line'));
+    await tester.pumpAndSettle();
+    expect(find.text('2/4'), findsOneWidget);
+    expect(find.text('First lyric line\nSecond lyric line'), findsOneWidget);
+  });
 }
 
 // Image encoding and file I/O use real async work; dialog results resume on
