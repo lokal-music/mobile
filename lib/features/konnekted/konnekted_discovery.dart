@@ -988,14 +988,9 @@ Future<List<_PlaybackSource>> _morneyeSources(
                     artwork: song.thumbnail,
                     atmosAvailable: song.atmosAvailable,
                     atmosCodec: song.atmosCodec,
-                    // Manifest AC-4/E-AC-3 is merely requestable, never a catalogue tag.
-                    atmosRequestable:
-                        amazon &&
-                        addon.qualityOptions.any((option) {
-                          if (option is! Map) return false;
-                          final id = option['id']?.toString().toLowerCase() ?? '';
-                          return id == 'ac4' || id == 'eac3';
-                        }),
+                    // Only show Atmos actions on tracks that actually advertise
+                    // track-level Atmos metadata (matching Tidal), never every song.
+                    atmosRequestable: false,
                     // Tidal's search metadata describes catalogue availability,
                     // while requestedQuality describes the user's download option.
                     // Both must survive to the badge formatter so it can distinguish
