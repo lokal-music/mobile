@@ -269,6 +269,7 @@ class MainActivity: FlutterActivity() {
         LokalSystemVolume.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
         LauncherIcon.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
         LokalAppUpdater.register(flutterEngine.dartExecutor.binaryMessenger, this)
+        LokalShare.register(flutterEngine.dartExecutor.binaryMessenger, this)
         LokalLibrarySyncNotification.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
         LokalHaptics.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
         LokalAtmos.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
