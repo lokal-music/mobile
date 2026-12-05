@@ -6,6 +6,7 @@ import 'package:flick/features/discovery/discovery_models.dart';
 import 'package:flick/features/discovery/discovery_progressive_streams.dart';
 import 'package:flick/features/morneye/morneye_live_playback.dart';
 import 'package:flick/features/konnekted/library/replayable_stream_songs.dart';
+import 'package:flick/services/online_preparation_tracker.dart';
 import 'package:flick/services/online_radio_recommendations.dart';
 import 'package:flick/services/automix_analysis_cache.dart';
 import 'package:flick/services/automix_stem_clip.dart';
@@ -936,22 +937,35 @@ class PlayerService {
     null,
   );
 
-  void _markOnlinePreparation(Song song) {
+  late final OnlinePreparationTracker _onlinePreparation =
+      OnlinePreparationTracker(
+        isLoading: isNetworkLoadingNotifier,
+        title: onlinePreparationTitleNotifier,
+        onTimeout: _onOnlinePreparationTimeout,
+      );
+
+  int _markOnlinePreparation(Song song) {
     if (song.isPending ||
         song.isNetworkSource ||
         song.sourcePackage == 'konnekted.progressive' ||
         song.sourcePackage == 'konnekted.morneye-live') {
-      onlinePreparationTitleNotifier.value = song.title;
-      isNetworkLoadingNotifier.value = true;
-    } else {
-      onlinePreparationTitleNotifier.value = null;
+      return _onlinePreparation.begin(song.title);
     }
+    return _onlinePreparation.cancel();
   }
 
-  // ponytail: monotonically increasing token; only the most-recent network
-  // play request is allowed to clear the loading flag. Upgrade path: a per-
-  // song Set<int> if multiple concurrent network loads ever need tracking.
-  int _networkLoadingGen = 0;
+  void _clearOnlinePreparation() => _onlinePreparation.clear();
+
+  void _onOnlinePreparationTimeout(String title) {
+    AppLog.instance.add(
+      '[Playback] Online preparation timed out for ${title.isEmpty ? 'track' : title}',
+    );
+    _cancelPendingPlayback();
+    onlinePlaybackError.value = title.isEmpty
+        ? 'Couldn’t prepare this song in time. Tap to try again.'
+        : 'Couldn’t prepare “$title” in time. Tap to try again.';
+  }
+
   final onlinePlaybackError = ValueNotifier<String?>(null);
 
   // ponytail: guards the engine's position write during interactive seek
@@ -1079,17 +1093,25 @@ class PlayerService {
   /// UI preflight must not start an old selection after a newer play/pause.
   int get playbackRequestRevision => _pendingPlaybackGeneration;
 
-  void _cancelPendingPlayback() {
+  void _cancelPendingPlayback({bool clearPreparation = true}) {
     _pendingPlaybackGeneration++;
-    if (_pendingPlaybackId == null) return;
-    // Cancelling an unresolved selection must also release the old engine
-    // presentation hold. A resolved-track handoff has no pending ID here.
-    if (_pendingPresentationTrackId == _pendingPlaybackId) {
+    if (_pendingPlaybackId != null) {
+      if (_pendingPresentationTrackId == _pendingPlaybackId) {
+        _pendingPresentationTrackId = null;
+      }
+      _pendingPlaybackId = null;
+      cancelPendingSongResolution?.call();
+    } else if (_pendingPresentationTrackId != null) {
+      // A resolved-track handoff from _playPendingSong clears
+      // _pendingPlaybackId before enqueueing _playInternal(resolved).
+      // Cancelling playback during that handoff must release the hold too.
       _pendingPresentationTrackId = null;
     }
-    _pendingPlaybackId = null;
-    cancelPendingSongResolution?.call();
-    isNetworkLoadingNotifier.value = false;
+    if (clearPreparation) {
+      _onlinePreparation.cancel();
+    } else {
+      _onlinePreparation.bump();
+    }
   }
 
   /// The placeholder being looked up to play now, if any.
@@ -1219,7 +1241,7 @@ class PlayerService {
       return;
     unawaited(() async {
       final result = await lookup;
-      final resolved = result.song == null
+      final resolved = !isPlayableResolvedSong(result.song)
           ? null
           : preservePendingArtwork(pending, result.song!);
       final failure = result.failure;
@@ -1234,21 +1256,29 @@ class PlayerService {
       if (resolved != null) {
         // Lookup completion is not playback readiness. Keep the preparation
         // toast visible while Media3 opens/buffers the resolved source.
-        onlinePreparationTitleNotifier.value = resolved.title;
-        isNetworkLoadingNotifier.value = true;
+        final handoffLoadingGen = _onlinePreparation.begin(resolved.title);
         // Shield the resolved source from the previous decoder's stop event.
         _pendingPresentationTrackId = resolved.id;
         _pendingFailures = 0;
         replacePendingSong(pending.id, resolved);
         final song = resolved;
         await _enqueuePlaybackRequest(() async {
-          if (_songAtCurrentIndex()?.id != song.id) return;
+          if (generation != _pendingPlaybackGeneration ||
+              _songAtCurrentIndex()?.id != song.id) {
+            if (_pendingPresentationTrackId == song.id) {
+              _pendingPresentationTrackId = null;
+            }
+            _onlinePreparation.clearIfCurrent(
+              handoffLoadingGen,
+              hasPendingLookup: _pendingPlaybackId != null,
+            );
+            return;
+          }
           await _playInternal(song);
         }, remoteOutput: _castingService.isActive);
         return;
       }
-      isNetworkLoadingNotifier.value = false;
-      onlinePreparationTitleNotifier.value = null;
+      _clearOnlinePreparation();
       onlinePlaybackError.value = failure is DiscoveryException
           ? failure.message
           : 'Couldn’t prepare this song for playback. Try another source or try again.';
@@ -2981,12 +3011,9 @@ class PlayerService {
           ? positionNotifier.value
           : Duration.zero;
       _cancelPendingPlayback();
-      _networkLoadingGen++;
       _positionSaveTimer?.cancel();
       _positionSaveTimer = null;
       _iosPositionSavingPaused = true;
-      isNetworkLoadingNotifier.value = false;
-      onlinePreparationTitleNotifier.value = null;
       isPlayingNotifier.value = false;
       if (selected != null) {
         _pendingPresentationTrackId = selected.id;
@@ -6798,14 +6825,20 @@ class PlayerService {
     if (context != null) setPlaybackContext(context);
     // Immediate UI feedback: surface the loading state synchronously so the
     // mini-player shows a spinner before the (possibly queued) playback
-    // request even starts running. Cleared by _playInternal's finally.
-    _markOnlinePreparation(song);
+    // request even starts running. Cleared by _playInternal's finally or if
+    // this queued request is superseded/aborted before _playInternal runs.
+    final queuedLoadingGen = _markOnlinePreparation(song);
     return _enqueuePlaybackRequest(() async {
       // A sleeping network source can take time to fail. Only the latest
       // tap should run when it clears, rather than loading every stale tap.
       if (selection != _selectionGeneration ||
-          (Platform.isIOS && pauseRevision != _iosPauseRevision))
+          (Platform.isIOS && pauseRevision != _iosPauseRevision)) {
+        _onlinePreparation.clearIfCurrent(
+          queuedLoadingGen,
+          hasPendingLookup: _pendingPlaybackId != null,
+        );
         return;
+      }
       await _playInternal(
         song,
         playlist: selectionIntent?.playlist ?? playlist,
@@ -6845,8 +6878,7 @@ class PlayerService {
       if (Platform.isIOS &&
           IosLocalAudioRequests.isRetired(e) &&
           selectedRevision == _selectionGeneration) {
-        isNetworkLoadingNotifier.value = false;
-        onlinePreparationTitleNotifier.value = null;
+        _clearOnlinePreparation();
       }
       _debugLog('[PlayerService] _enqueuePlaybackRequest queue error: $e');
     });
@@ -7029,6 +7061,7 @@ class PlayerService {
     _IosPlaySelection? selectionIntent,
   }) => _runForCurrentOutput(() async {
     final intent = _pendingPlaybackGeneration;
+    var loadingGen = _onlinePreparation.bump();
     final originalPlaylist = playlist;
     final requestedIndex =
         selectionIntent?.requestedIndex ??
@@ -7040,66 +7073,81 @@ class PlayerService {
                   identical(_playlist[_currentIndex], song)
             ? _currentIndex
             : null);
-    if (!_castingService.isActive) {
-      await IosLocalAudioRequests.wait(_externalPlaybackOwner.releaseCurrent());
-    }
-    if (intent != _pendingPlaybackGeneration) return;
-    if (Platform.isIOS) _iosPositionSavingPaused = false;
-    // Qobuz/Morneye and HTTP add-on handles are ephemeral. The Likes-page
-    // conversion alone cannot protect an ordinary queue left open longer
-    // than the media registration lifetime. Re-arm stale queue entries
-    // before a local player builds any future audio sources.
-    final recovered = replayableStreamSelection(song, playlist ?? _playlist);
-    if (!identical(song, recovered.selected) && recovered.selected.isPending) {
-      AppLog.instance.add(
-        '[Playback] Refreshing expired online stream for ' + song.title,
-      );
-    }
-    song = recovered.selected;
-    if (playlist != null) {
-      playlist = recovered.queue;
-    }
-    if (playlist == null || selectionIntent?.prepared == true) {
-      // A selection presented during recovery already has its canonical queue
-      // (including shuffle and manually inserted entries). Repair descriptors
-      // in place instead of selecting again and shuffling it a second time.
-      final currentQueue = playlist == null
-          ? recovered.queue
-          : replayableStreamSelection(song, _playlist).queue;
-      var changed = false;
-      for (var i = 0; i < _playlist.length; i++) {
-        if (identical(_playlist[i], currentQueue[i])) continue;
-        _playlist[i] = currentQueue[i];
-        changed = true;
-      }
-      // Shuffle restoration must not resurrect expired handles or an older
-      // recording of the explicitly selected song, even if the visible queue
-      // already contains the current version. Preserve the original ordering.
-      final replacements = {for (final entry in currentQueue) entry.id: entry};
-      for (var i = 0; i < _originalPlaylist.length; i++) {
-        final original = _originalPlaylist[i];
-        final replacement = replacements[original.id];
-        if (replacement != null &&
-            (original.id == song.id || needsStreamReResolution(original))) {
-          _originalPlaylist[i] = replacement;
-        }
-      }
-      if (changed) _notifyUpNextChanged();
-    }
-    if (selectionIntent != null) {
-      selectionIntent.song = song;
-      selectionIntent.playlist = playlist == null
-          ? null
-          : List<Song>.unmodifiable(playlist!);
-    }
-    if (!_castingService.isActive) {
-      await IosLocalAudioRequests.wait(initAudio());
-    }
-    final loadingGen = ++_networkLoadingGen;
-    _markOnlinePreparation(song);
-    onlinePlaybackError.value = null;
-    _cancelPendingPlayback();
     try {
+      if (!_castingService.isActive) {
+        await IosLocalAudioRequests.wait(
+          _externalPlaybackOwner.releaseCurrent(),
+        );
+      }
+      if (intent != _pendingPlaybackGeneration) {
+        if (_pendingPresentationTrackId == song.id) {
+          _pendingPresentationTrackId = null;
+        }
+        return;
+      }
+      if (Platform.isIOS) _iosPositionSavingPaused = false;
+      // Qobuz/Morneye and HTTP add-on handles are ephemeral. The Likes-page
+      // conversion alone cannot protect an ordinary queue left open longer
+      // than the media registration lifetime. Re-arm stale queue entries
+      // before a local player builds any future audio sources.
+      final recovered = replayableStreamSelection(song, playlist ?? _playlist);
+      if (!identical(song, recovered.selected) && recovered.selected.isPending) {
+        AppLog.instance.add(
+          '[Playback] Refreshing expired online stream for ' + song.title,
+        );
+      }
+      song = recovered.selected;
+      if (playlist != null) {
+        playlist = recovered.queue;
+      }
+      if (playlist == null || selectionIntent?.prepared == true) {
+        // A selection presented during recovery already has its canonical queue
+        // (including shuffle and manually inserted entries). Repair descriptors
+        // in place instead of selecting again and shuffling it a second time.
+        final currentQueue = playlist == null
+            ? recovered.queue
+            : replayableStreamSelection(song, _playlist).queue;
+        var changed = false;
+        for (var i = 0; i < _playlist.length; i++) {
+          if (identical(_playlist[i], currentQueue[i])) continue;
+          _playlist[i] = currentQueue[i];
+          changed = true;
+        }
+        // Shuffle restoration must not resurrect expired handles or an older
+        // recording of the explicitly selected song, even if the visible queue
+        // already contains the current version. Preserve the original ordering.
+        final replacements = {
+          for (final entry in currentQueue) entry.id: entry,
+        };
+        for (var i = 0; i < _originalPlaylist.length; i++) {
+          final original = _originalPlaylist[i];
+          final replacement = replacements[original.id];
+          if (replacement != null &&
+              (original.id == song.id || needsStreamReResolution(original))) {
+            _originalPlaylist[i] = replacement;
+          }
+        }
+        if (changed) _notifyUpNextChanged();
+      }
+      if (selectionIntent != null) {
+        selectionIntent.song = song;
+        selectionIntent.playlist = playlist == null
+            ? null
+            : List<Song>.unmodifiable(playlist!);
+      }
+      if (!_castingService.isActive) {
+        await IosLocalAudioRequests.wait(initAudio());
+      }
+      if (intent != _pendingPlaybackGeneration) {
+        if (_pendingPresentationTrackId == song.id) {
+          _pendingPresentationTrackId = null;
+        }
+        return;
+      }
+      _cancelPendingPlayback(clearPreparation: false);
+      loadingGen = _markOnlinePreparation(song);
+      onlinePlaybackError.value = null;
+      try {
       _debugLog(
         '[Playback] play() called for ${song.title} '
         '(selected mode: ${_sessionManager.selectedMode.logLabel})',
@@ -7252,15 +7300,16 @@ class PlayerService {
         }
       }
       rethrow;
+      }
     } finally {
       // Only the most-recent play request is allowed to clear the loading
       // flag. Superseded requests (user tapped another song while this one
       // was still queued/loading) leave it untouched so the spinner stays up
       // until the latest tap resolves.
-      if (loadingGen == _networkLoadingGen && _pendingPlaybackId == null) {
-        isNetworkLoadingNotifier.value = false;
-        onlinePreparationTitleNotifier.value = null;
-      }
+      _onlinePreparation.clearIfCurrent(
+        loadingGen,
+        hasPendingLookup: _pendingPlaybackId != null,
+      );
     }
   });
 
@@ -7322,7 +7371,7 @@ class PlayerService {
         _offlineDesktopSkippedSlots.add(_currentIndex);
         if (_offlineDesktopSkippedSlots.length >= _playlist.length) {
           _offlineDesktopSkippedSlots.clear();
-          isNetworkLoadingNotifier.value = false;
+          _clearOnlinePreparation();
           onlinePlaybackError.value = 'Desktop files are unavailable. Reconnect to your PC or copy them for offline playback.';
           return;
         }
@@ -7454,7 +7503,7 @@ class PlayerService {
   /// Rust decoder instead of leaving playback stalled on the failed track.
   void _onAndroidTrackError(Song song) {
     _playbackManager.invalidateLoadedTrack();
-    isNetworkLoadingNotifier.value = false;
+    _clearOnlinePreparation();
     isPlayingNotifier.value = false;
     AppLog.instance.add(
       '[Playback] Android source failed: title=${song.title} type=${song.fileType} network=${song.isNetworkSource}',
@@ -9632,6 +9681,7 @@ class PlayerService {
     positionNotifier.dispose();
     durationNotifier.dispose();
     bufferedPositionNotifier.dispose();
+    _onlinePreparation.dispose();
     isNetworkLoadingNotifier.dispose();
     onlinePreparationTitleNotifier.dispose();
     playbackSpeedNotifier.dispose();
