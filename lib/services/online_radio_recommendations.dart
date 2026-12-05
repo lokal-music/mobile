@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../features/discovery/lastfm_discovery.dart';
+import '../features/discovery/recommendation_match.dart'
+    show leadArtist, recommendationKey, titleKey;
 import '../features/discovery/youtube_music_account.dart';
 import '../features/discovery/youtube_music_store.dart';
 import '../features/konnekted/konnekted_discovery.dart' show discoveryPendingSong;
@@ -315,11 +317,12 @@ String _radioNormalize(String text) => text
     .trim();
 
 /// The same recording has different local/YouTube IDs. Preserve live and
-/// remix variants but collapse official-video and catalogue-audio duplicates.
-String radioRecordingKey(String artist, String title) {
-  final lead = artist.split(RegExp(r',|&| feat\.? | ft\.? ', caseSensitive: false)).first;
-  return _radioNormalize(lead) + '\u001f' + _radioNormalize(title);
-}
+/// remix variants but collapse official-video and catalogue-audio duplicates,
+/// and credit spellings: a local "Lil Wayne, JAY-Z" / "Mr. Carter" and the
+/// catalogue's "Lil Wayne" / "Mr. Carter (feat. JAY-Z)" are one recording.
+/// Uses the library's own identity (`leadArtist` + `titleKey`).
+String radioRecordingKey(String artist, String title) =>
+    '${recommendationKey(leadArtist(artist))}\u001f${titleKey(title)}';
 
 /// Bounded, de-duplicated online suggestions with per-artist diversity caps.
 List<LokalDiscoveryTrack> pickOnlineRadio({

@@ -59,4 +59,36 @@ void main() {
     );
     expect(result.single.title, 'New');
   });
+
+  test('featured-artist credit spellings are one recording', () {
+    // The seed is a local file credited to both artists; YouTube Music radio
+    // returns the same song with the guest in the title instead.
+    final result = pickOnlineRadio(
+      seed: sample('Mr. Carter', 'Lil Wayne, JAŸ-Z'),
+      existing: [sample('I Deserve', 'Smino, NOS.', id: 'queued')],
+      candidates: [
+        candidate('Mr. Carter (feat. JAŸ-Z)', 'Lil Wayne'),
+        candidate('I Deserve (feat. NOS.)', 'Smino'),
+        candidate('Shiva (with JID & EARTHGANG)', 'Spillage Village'),
+        candidate('Shiva', 'Spillage Village, JID, EARTHGANG'),
+        candidate('Next', 'Other'),
+      ],
+    );
+    expect(result.map((track) => track.title),
+        ['Shiva (with JID & EARTHGANG)', 'Next']);
+  });
+
+  test('live and remix versions stay distinct recordings', () {
+    final result = pickOnlineRadio(
+      seed: sample('Song', 'Artist'),
+      existing: const [],
+      candidates: [
+        candidate('Song (feat. Guest)', 'Artist'),
+        candidate('Song (Live)', 'Artist'),
+        candidate('Song (Guest Remix)', 'Artist'),
+      ],
+    );
+    expect(result.map((track) => track.title),
+        ['Song (Live)', 'Song (Guest Remix)']);
+  });
 }
