@@ -140,12 +140,46 @@ class FlacVorbisLyricsReader {
       }
     }
 
-    final seen = best.split(RegExp(r'\r?\n')).map((x) => x.trim()).toSet();
+    String bgKey(String raw) {
+      final body = raw
+          .replaceFirst(RegExp(r'^\s*\[bg\s*:', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'\]\s*$'), '');
+      final firstStamp = RegExp(
+        r'<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>',
+      ).firstMatch(body);
+      var bucket = -1;
+      if (firstStamp != null) {
+        final mins = int.tryParse(firstStamp.group(1) ?? '') ?? 0;
+        final secs = int.tryParse(firstStamp.group(2) ?? '') ?? 0;
+        final frac = firstStamp.group(3) ?? '';
+        final ms = frac.isEmpty
+            ? 0
+            : frac.length == 1
+            ? int.parse(frac) * 100
+            : frac.length == 2
+            ? int.parse(frac) * 10
+            : int.parse(frac.substring(0, 3));
+        bucket = ((mins * 60 + secs) * 1000 + ms) ~/ 100;
+      }
+      final text = body
+          .replaceAll(RegExp(r'<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>'), '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim()
+          .toLowerCase();
+      return '$bucket|$text';
+    }
+
+    final seen = best
+        .split(RegExp(r'\r?\n'))
+        .map((x) => x.trim())
+        .where((x) => _bg.hasMatch(x))
+        .map(bgKey)
+        .toSet();
     final extras = <String>[];
     for (final value in values) {
       for (final row in value.split(RegExp(r'\r?\n'))) {
         final line = row.trim();
-        if (_bg.hasMatch(line) && seen.add(line)) extras.add(line);
+        if (_bg.hasMatch(line) && seen.add(bgKey(line))) extras.add(line);
       }
     }
     return extras.isEmpty
