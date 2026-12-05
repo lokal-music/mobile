@@ -652,6 +652,7 @@ void main() {
             name: fileName,
           ));
           expect(File(sourcePath).existsSync(), isTrue);
+          expect(tags, [sourcePath]);
           return (uri: safDocUri, name: fileName, path: null);
         },
         saveViaMediaStore: ({

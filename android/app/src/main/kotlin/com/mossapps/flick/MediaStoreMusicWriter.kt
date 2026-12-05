@@ -105,30 +105,37 @@ object MediaStoreMusicWriter {
             val publish = ContentValues().apply {
                 put(MediaStore.Audio.Media.IS_PENDING, 0)
             }
-            contentResolver.update(itemUri, publish, null, null)
+            val publishedRows = contentResolver.update(itemUri, publish, null, null)
+            require(publishedRows > 0) {
+                "MediaStore failed to publish destination entry"
+            }
 
             var resolvedPath: String? = null
             var actualName = fileName
-            contentResolver.query(
-                itemUri,
-                arrayOf(
-                    MediaStore.Audio.Media.DATA,
-                    MediaStore.Audio.Media.DISPLAY_NAME,
-                ),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                    if (dataIdx >= 0) {
-                        resolvedPath = cursor.getString(dataIdx)?.takeIf { it.isNotBlank() }
-                    }
-                    val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
-                    if (nameIdx >= 0) {
-                        actualName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: actualName
+            try {
+                contentResolver.query(
+                    itemUri,
+                    arrayOf(
+                        MediaStore.Audio.Media.DATA,
+                        MediaStore.Audio.Media.DISPLAY_NAME,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                        if (dataIdx >= 0) {
+                            resolvedPath = cursor.getString(dataIdx)?.takeIf { it.isNotBlank() }
+                        }
+                        val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            actualName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: actualName
+                        }
                     }
                 }
+            } catch (_: Exception) {
+                // The file is already published; fall back to the content URI and requested name.
             }
 
             val result = mutableMapOf(
