@@ -202,6 +202,16 @@ class LyricsService {
           .length ??
       0;
 
+  static String _normalizeSupportingText(String text) {
+    var normalized = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    while (normalized.length >= 2 &&
+        ((normalized.startsWith('(') && normalized.endsWith(')')) ||
+            (normalized.startsWith('（') && normalized.endsWith('）')))) {
+      normalized = normalized.substring(1, normalized.length - 1).trim();
+    }
+    return normalized.toLowerCase();
+  }
+
   /// Merge backing vocals from different representations of this SAME song
   /// without replacing the chosen lead, translation, or word timings.
   /// Each voice is matched by its own onset rather than the previous LRC row.
@@ -211,17 +221,43 @@ class LyricsService {
   ) {
     if (preferred == null || preferred.lines.isEmpty) return preferred;
     final lines = preferred.lines.toList();
-    final seen = <String>{};
+    // Track seen supporting vocals by normalized text -> list of known onsets
+    // so centisecond LRC rounding vs millisecond JSON/desktop timestamps never
+    // append the same accompanying lyric twice or thrice.
+    final seenByText = <String, List<int>>{};
+    final targetTexts = <int, Set<String>>{};
 
-    String signature(String text, Duration time) =>
-        '${time.inMilliseconds}|${text.trim().replaceAll(RegExp(r'\s+'), ' ')}';
+    bool isDuplicate(String norm, int onsetMs, int targetIndex) {
+      if (targetTexts[targetIndex]?.contains(norm) == true) return true;
+      final existing = seenByText[norm];
+      if (existing == null) return false;
+      for (final ms in existing) {
+        if ((ms - onsetMs).abs() <= 250) return true;
+      }
+      return false;
+    }
 
-    for (final line in lines) {
-      if (line.backgroundText?.trim().isNotEmpty != true) continue;
-      final onset = line.backgroundWords?.isNotEmpty == true
-          ? line.backgroundWords!.first.start
-          : line.timestamp;
-      seen.add(signature(line.backgroundText!, onset));
+    void recordSeen(String norm, int onsetMs, int targetIndex) {
+      (seenByText[norm] ??= []).add(onsetMs);
+      (targetTexts[targetIndex] ??= {}).add(norm);
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.voice == 'bg' && line.text.trim().isNotEmpty) {
+        final norm = _normalizeSupportingText(line.text);
+        final onset = line.words?.isNotEmpty == true
+            ? line.words!.first.start
+            : line.timestamp;
+        if (norm.isNotEmpty) recordSeen(norm, onset.inMilliseconds, i);
+      }
+      if (line.backgroundText?.trim().isNotEmpty == true) {
+        final norm = _normalizeSupportingText(line.backgroundText!);
+        final onset = line.backgroundWords?.isNotEmpty == true
+            ? line.backgroundWords!.first.start
+            : line.timestamp;
+        if (norm.isNotEmpty) recordSeen(norm, onset.inMilliseconds, i);
+      }
     }
 
     var changed = false;
@@ -233,11 +269,12 @@ class LyricsService {
         final standalone = voice.voice == 'bg';
         final text = (standalone ? voice.text : voice.backgroundText)?.trim();
         if (text == null || text.isEmpty) continue;
+        final norm = _normalizeSupportingText(text);
+        if (norm.isEmpty) continue;
         final words = standalone ? voice.words : voice.backgroundWords;
         final onset = words?.isNotEmpty == true
             ? words!.first.start
             : voice.timestamp;
-        if (!seen.add(signature(text, onset))) continue;
         var target = 0;
         final limit = onset + const Duration(milliseconds: 20);
         for (var i = 0; i < lines.length; i++) {
@@ -247,6 +284,29 @@ class LyricsService {
             target = i;
           }
         }
+        // If target already has this exact accompanying vocal untimed, upgrade
+        // its word timings in place rather than appending a duplicate copy.
+        final existingBg = lines[target].backgroundText;
+        if (existingBg != null &&
+            lines[target].backgroundWords == null &&
+            words != null &&
+            words.isNotEmpty &&
+            _normalizeSupportingText(existingBg) == norm) {
+          lines[target] = LyricsLine(
+            timestamp: lines[target].timestamp,
+            text: lines[target].text,
+            words: lines[target].words,
+            translation: lines[target].translation,
+            voice: lines[target].voice,
+            backgroundText: text,
+            backgroundWords: words,
+          );
+          recordSeen(norm, onset.inMilliseconds, target);
+          changed = true;
+          continue;
+        }
+        if (isDuplicate(norm, onset.inMilliseconds, target)) continue;
+        recordSeen(norm, onset.inMilliseconds, target);
         lines[target] = lines[target].withBackground(text, words);
         changed = true;
       }
@@ -1668,7 +1728,13 @@ class LyricsService {
           } else if (previous.isNotEmpty) {
             // Untimed annotations can still follow their immediately
             // preceding lead; timed vocals never depend on textual ordering.
+            final normText = _normalizeSupportingText(text);
             for (final index in previous) {
+              final existing = parsedLines[index].backgroundText;
+              if (existing != null &&
+                  _normalizeSupportingText(existing) == normText) {
+                continue;
+              }
               parsedLines[index] = parsedLines[index].withBackground(
                 text,
                 null,
@@ -1679,10 +1745,22 @@ class LyricsService {
         continue;
       }
 
-      final matches = timestampPattern.allMatches(line).toList();
+      // Only consecutive leading [mm:ss.xx] stamps repeat a line (standard
+      // compressed LRC chorus syntax). Inline or trailing [mm:ss.xx] stamps
+      // inside the body must never duplicate the lyric row.
+      final trimmedLeft = line.trimLeft();
+      final matches = <RegExpMatch>[];
+      var cursor = 0;
+      for (final match in timestampPattern.allMatches(trimmedLeft)) {
+        if (match.start != cursor) break;
+        matches.add(match);
+        cursor = match.end;
+      }
       if (matches.isNotEmpty) {
         hasTimestamps = true;
-        final body = line.replaceAll(timestampPattern, '');
+        final body = trimmedLeft
+            .substring(cursor)
+            .replaceAll(timestampPattern, '');
         final rawWords = _extractWords(body, offsetMs);
         final rawText = body.replaceAll(_wordTimestampPattern, '').trim();
         final (lyricText, words, voice) = _stripVoicePrefix(rawText, rawWords);
@@ -1705,6 +1783,7 @@ class LyricsService {
             continue;
           }
         }
+        final seenLineTimes = <int>{};
         for (final match in matches) {
           final parsedTime = _parseTimestamp(match.group(1) ?? '');
           if (parsedTime == null) continue;
@@ -1713,6 +1792,7 @@ class LyricsService {
           final clamped = Duration(
             milliseconds: adjustedMs < 0 ? 0 : adjustedMs,
           );
+          if (!seenLineTimes.add(clamped.inMilliseconds)) continue;
           if (lyricText.isEmpty) continue;
           previous.add(parsedLines.length);
           parsedLines.add(
@@ -1745,7 +1825,15 @@ class LyricsService {
       if (parsedLines.isEmpty && backingRows.isNotEmpty) {
         // Some Vorbis tags contain ONLY [bg:] entries. Preserve them as
         // independently timed vocals; another source may supply the lead.
+        final seenStandalone = <String, List<int>>{};
         for (final (text, words, onset) in backingRows) {
+          final norm = _normalizeSupportingText(text);
+          final existing = seenStandalone[norm];
+          if (existing != null &&
+              existing.any((ms) => (ms - onset.inMilliseconds).abs() <= 250)) {
+            continue;
+          }
+          (seenStandalone[norm] ??= []).add(onset.inMilliseconds);
           parsedLines.add(
             LyricsLine(timestamp: onset, text: text, words: words, voice: 'bg'),
           );
@@ -1755,6 +1843,7 @@ class LyricsService {
       // Pair background vocals with the latest lead whose timestamp is at
       // or before the background onset. This also handles [bg:] rows that
       // appear before their lead in file order.
+      final seenAttached = <int, List<(String, int)>>{};
       for (final (text, words, onset) in backingRows) {
         if (parsedLines.isEmpty) break;
         var target = 0;
@@ -1767,6 +1856,17 @@ class LyricsService {
             target = i;
           }
         }
+        final norm = _normalizeSupportingText(text);
+        final attached = seenAttached[target];
+        if (attached != null &&
+            attached.any(
+              (entry) =>
+                  entry.$1 == norm &&
+                  (entry.$2 - onset.inMilliseconds).abs() <= 250,
+            )) {
+          continue;
+        }
+        (seenAttached[target] ??= []).add((norm, onset.inMilliseconds));
         parsedLines[target] = parsedLines[target].withBackground(text, words);
       }
       // A stray note isn't a translation: a translated file has one under at
@@ -1871,12 +1971,21 @@ class LyricsService {
         return node.children.map(leadText).join();
       }
 
+      String bgSpanText(XmlNode node) {
+        if (node is XmlText) return node.value;
+        if (node is! XmlElement) return '';
+        if (const {'x-translation', 'x-roman'}.contains(role(node))) {
+          return '';
+        }
+        return node.children.map(bgSpanText).join();
+      }
+
       String backingText(XmlElement paragraph) {
         final parts = <String>[];
         void walk(XmlNode node) {
           if (node is! XmlElement) return;
           if (role(node) == 'x-bg') {
-            final text = node.innerText.trim();
+            final text = bgSpanText(node).trim();
             if (text.isNotEmpty) parts.add(text);
             return;
           }
@@ -1888,7 +1997,13 @@ class LyricsService {
         return parts.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
       }
 
-      final paragraphs = document.descendants.whereType<XmlElement>().where(
+      final body =
+          document.descendants
+              .whereType<XmlElement>()
+              .where((e) => e.name.local == 'body')
+              .firstOrNull ??
+          document;
+      final paragraphs = body.descendants.whereType<XmlElement>().where(
         (e) => e.name.local == 'p',
       );
       final lines = <LyricsLine>[];

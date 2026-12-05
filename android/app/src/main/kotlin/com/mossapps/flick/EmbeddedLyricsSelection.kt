@@ -48,14 +48,46 @@ internal object EmbeddedLyricsSelection {
      * Choosing one entry discards the other voice. Merge only the missing
      * [bg:] rows from the *same file*, never duplicate already present rows.
      */
+    private val wordStampPattern = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
+
+    private fun backgroundSignature(raw: String): String {
+        val body = raw.trim()
+            .replaceFirst(Regex("""^\[bg\s*:""", RegexOption.IGNORE_CASE), "")
+            .replaceFirst(Regex("""]\s*$"""), "")
+        val first = wordStampPattern.find(body)
+        val bucket = if (first != null) {
+            val mins = first.groupValues[1].toIntOrNull() ?: 0
+            val secs = first.groupValues[2].toIntOrNull() ?: 0
+            val frac = first.groupValues[3]
+            val ms = when (frac.length) {
+                0 -> 0
+                1 -> (frac.toIntOrNull() ?: 0) * 100
+                2 -> (frac.toIntOrNull() ?: 0) * 10
+                else -> frac.substring(0, 3).toIntOrNull() ?: 0
+            }
+            ((mins * 60 + secs) * 1000 + ms) / 100
+        } else {
+            -1
+        }
+        val text = body.replace(wordStampPattern, "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .lowercase(java.util.Locale.ROOT)
+        return "$bucket|$text"
+    }
+
     fun combineVorbisLyrics(candidates: List<String>): String? {
         val primary = candidates.firstOrNull(::isLokalPrivate) ?: pick(candidates) ?: return null
         if (isLokalPrivate(primary)) return primary
-        val seen = primary.lineSequence().map { it.trim() }.toMutableSet()
+        val seen = primary.lineSequence()
+            .map { it.trim() }
+            .filter { backgroundPattern.containsMatchIn(it) }
+            .map(::backgroundSignature)
+            .toMutableSet()
         val extraBacking = candidates.asSequence()
             .flatMap { it.replace("\r\n", "\n").replace('\r', '\n').lineSequence() }
             .map { it.trim() }
-            .filter { backgroundPattern.containsMatchIn(it) && seen.add(it) }
+            .filter { backgroundPattern.containsMatchIn(it) && seen.add(backgroundSignature(it)) }
             .toList()
         return if (extraBacking.isEmpty()) primary
         else primary.trimEnd() + "\n" + extraBacking.joinToString("\n")

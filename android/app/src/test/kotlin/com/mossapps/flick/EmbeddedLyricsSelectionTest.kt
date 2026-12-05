@@ -152,4 +152,13 @@ class EmbeddedLyricsSelectionTest {
         )
     }
 
+    @Test
+    fun deduplicatesBackingVocalsAcrossVorbisTagsWithMinorFormattingDifferences() {
+        val tag1 = "[00:10.00]Lead\n[bg:<00:11.00>(oh yeah)<00:11.80>]"
+        val tag2 = "[00:10.00]Lead\n[bg: <00:11.005>(oh yeah)<00:11.805>]"
+        val tag3 = "[00:10.00]Lead\n[bg:<00:11.01>(Oh yeah)<00:11.81>]"
+        val combined = EmbeddedLyricsSelection.combineVorbisLyrics(listOf(tag1, tag2, tag3))
+        assertEquals(tag1, combined)
+    }
+
 }
