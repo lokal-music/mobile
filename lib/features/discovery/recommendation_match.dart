@@ -97,7 +97,7 @@ final _featSuffix = RegExp(
   caseSensitive: false,
 );
 final _videoLabel = RegExp(
-  r'\s*[(\[](?:official (?:music video|audio|video)|lyrics?|audio|hq|hd|album version|single version)[)\]]',
+  r'\s*[(\[](?:official (?:music video|lyric(?:s)? video|visualizer|audio|video)|lyric(?:s)? video|visualizer|lyrics?|audio|hq|hd|album version|single version)(?:\s+(?:hd|hq|4k))?[)\]]',
   caseSensitive: false,
 );
 final _featBracketStrict = RegExp(

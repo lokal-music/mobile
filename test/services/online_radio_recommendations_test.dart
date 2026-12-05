@@ -22,8 +22,11 @@ void main() {
       existing: [sample('Already played', 'Other', id: 'played')],
       candidates: [
         candidate('Seed (Official Audio)', 'Artist'),
+        candidate('Seed (Official Lyric Video)', 'Artist'),
+        candidate('Seed (Official Visualizer)', 'Artist'),
         candidate('Already played', 'Other'),
         candidate('Fresh (Official Video)', 'New artist'),
+        candidate('Fresh (Lyric Video)', 'New artist'),
         candidate('Fresh', 'New artist'),
         candidate('Fresh (Live)', 'New artist'),
       ],
@@ -48,12 +51,28 @@ void main() {
     expect(result.last.artist, 'Third artist');
   });
 
+  test('per-artist cap groups featured credits under the lead artist', () {
+    final result = pickOnlineRadio(
+      seed: sample('Seed', 'Seed Artist'),
+      existing: const [],
+      candidates: [
+        candidate('One', 'Guest Artist'),
+        candidate('Two', 'Guest Artist feat. Someone'),
+        candidate('Three', 'Guest Artist, Another'),
+        candidate('Four', 'Different Artist'),
+      ],
+      count: 10,
+    );
+    expect(result.map((track) => track.title), ['One', 'Two', 'Four']);
+  });
+
   test('does not suggest the same recording from another provider', () {
     final result = pickOnlineRadio(
       seed: sample('Seed', 'Artist'),
       existing: [sample('Song', 'Artist 2', id: 'offline-file')],
       candidates: [
         candidate('Song (Official Audio)', 'Artist 2'),
+        candidate('Song (Official Lyric Video)', 'Artist 2'),
         candidate('New', 'Artist 3'),
       ],
     );
@@ -85,10 +104,11 @@ void main() {
       candidates: [
         candidate('Song (feat. Guest)', 'Artist'),
         candidate('Song (Live)', 'Artist'),
+        candidate('Song (Official Live Video)', 'Artist'),
         candidate('Song (Guest Remix)', 'Artist'),
       ],
     );
     expect(result.map((track) => track.title),
-        ['Song (Live)', 'Song (Guest Remix)']);
+        ['Song (Live)', 'Song (Official Live Video)', 'Song (Guest Remix)']);
   });
 }

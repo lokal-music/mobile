@@ -97,7 +97,10 @@ void main() {
     expect(searchTitle('Song (with X Remix)'), 'Song (with X Remix)');
     expect(titleKey('Hey Jude - Remastered 2015'), 'hey jude');
     expect(titleKey('Hey Jude [Explicit]'), 'hey jude');
+    expect(titleKey('Hey Jude (Official Lyric Video)'), 'hey jude');
+    expect(titleKey('Hey Jude (Official Visualizer)'), 'hey jude');
     expect(titleKey('Hey Jude (Live)'), isNot('hey jude'));
+    expect(titleKey('Hey Jude (Official Live Video)'), isNot('hey jude'));
     expect(mainArtist('Estelle [feat. Joi]'), 'Estelle');
     expect(leadArtist('Tyler, The Creator, Kali Uchis'), 'Tyler, The Creator');
     expect(leadArtist('A; B'), 'A');

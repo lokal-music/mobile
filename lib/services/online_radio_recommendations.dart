@@ -204,9 +204,9 @@ class OnlineRadioRecommendations {
                   .request('search', {'query': artist})
                   .timeout(const Duration(seconds: 7))
               : await _guestRequest(client, 'search', {'query': artist});
-          final requested = _radioNormalize(artist);
+          final requested = recommendationKey(leadArtist(artist));
           candidates.addAll(parseYoutubeMusicTracks(root, limit: 50).where(
-            (track) => _radioNormalize(track.artist) == requested,
+            (track) => recommendationKey(leadArtist(track.artist)) == requested,
           ));
         } catch (_) {
           // The Last.fm suggestions remain usable without YouTube search.
@@ -310,12 +310,6 @@ String _lastFmArtist(Object? value) {
   return '';
 }
 
-String _radioNormalize(String text) => text
-    .toLowerCase()
-    .replaceAll(RegExp(r'\((?:official|audio|video|lyrics|lyric)[^)]*\)', caseSensitive: false), ' ')
-    .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
-    .trim();
-
 /// The same recording has different local/YouTube IDs. Preserve live and
 /// remix variants but collapse official-video and catalogue-audio duplicates,
 /// and credit spellings: a local "Lil Wayne, JAY-Z" / "Mr. Carter" and the
@@ -338,14 +332,14 @@ List<LokalDiscoveryTrack> pickOnlineRadio({
   };
   final perArtist = <String, int>{};
   final result = <LokalDiscoveryTrack>[];
-  final seedArtist = _radioNormalize(seed.artist.split(',').first);
+  final seedArtist = recommendationKey(leadArtist(seed.artist));
   for (final track in candidates) {
     if (result.length >= count) break;
     if (track.title.trim().isEmpty || track.artist.trim().isEmpty ||
         track.artist == 'Unknown Artist') continue;
     final recording = radioRecordingKey(track.artist, track.title);
     if (!seen.add(recording)) continue;
-    final artist = _radioNormalize(track.artist.split(',').first);
+    final artist = recommendationKey(leadArtist(track.artist));
     final cap = artist == seedArtist ? 4 : 2;
     if ((perArtist[artist] ?? 0) >= cap) continue;
     perArtist[artist] = (perArtist[artist] ?? 0) + 1;
