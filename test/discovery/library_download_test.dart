@@ -607,4 +607,165 @@ void main() {
       expect(covers, ['https://tracks.monochrome.st/cover.jpg']);
     },
   );
+
+  test(
+    'Android Scoped Storage falls back to SAF copyMusicToFolder after staging tags',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      // Simulate a read-only/blocked filesystem path paired with a SAF tree URI.
+      final blocker = File(p.join(root.path, 'blocked_music'))..createSync();
+      final safCalls =
+          <({String tree, String source, List<String> dirs, String name})>[];
+      const safDocUri =
+          'content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2FThe%20Artist%2FAlbum%2FThe%20Artist%20-%20Song%20One.m4a';
+
+      final saver = LibraryDownloader(
+        folders: () async => [
+          LibraryDownloadFolder(
+            uri: 'content://com.android.externalstorage.documents/tree/primary%3AMusic',
+            name: 'Music',
+            path: blocker.path,
+          ),
+        ],
+        fallbackRoot: blocker.path,
+        registerFolder: (path, name) async => registered.add(path),
+        upsert: (entity) async => upserts.add(entity),
+        tag: (path, song, lyrics) async {
+          tags.add(path);
+          expect(File(path).existsSync(), isTrue);
+          return true;
+        },
+        lyricsLookup: (_) async => null,
+        cover: (path, song, url) async => covers.add(url),
+        indexMedia: (paths) async => indexed.addAll(paths),
+        copyViaSaf: ({
+          required String folderTreeUri,
+          required String sourcePath,
+          required List<String> directories,
+          required String fileName,
+        }) async {
+          safCalls.add((
+            tree: folderTreeUri,
+            source: sourcePath,
+            dirs: directories,
+            name: fileName,
+          ));
+          expect(File(sourcePath).existsSync(), isTrue);
+          return (uri: safDocUri, name: fileName, path: null);
+        },
+        saveViaMediaStore: ({
+          required String sourcePath,
+          required List<String> directories,
+          required String fileName,
+          required String rootDirectory,
+        }) async => null,
+        now: () => DateTime(2026, 10, 20),
+      );
+
+      final result = await saver.save(
+        prepared(),
+        artwork: 'https://example.com/cover.jpg',
+      );
+
+      expect(result.fallback, isFalse);
+      expect(result.folderName, 'Music');
+      expect(result.path, safDocUri);
+      expect(safCalls, hasLength(1));
+      expect(safCalls.single.dirs, ['The Artist', 'Album']);
+      expect(safCalls.single.name, 'The Artist - Song One.m4a');
+      expect(
+        tags,
+        hasLength(1),
+        reason: 'Tags must be written into the staged file before SAF streaming',
+      );
+      expect(tags.single, isNot(cached.path));
+      expect(upserts.single.filePath, safDocUri);
+      expect(upserts.single.mediaStoreUri, safDocUri);
+      expect(upserts.single.fileSize, 64);
+      expect(upserts.single.hasLocalEdits, isFalse);
+      expect(upserts.single.relativeFolderPath, 'The Artist/Album');
+      expect(indexed, isEmpty, reason: 'content:// URIs are not passed to File MediaScanner');
+      expect(covers, ['https://example.com/cover.jpg']);
+    },
+  );
+
+  test(
+    'Android Scoped Storage falls back to MediaStore when no SAF folder is writable',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final mediaStoreCalls =
+          <({List<String> dirs, String name, String root})>[];
+      const secureFolderPath =
+          '/storage/emulated/150/Music/Lokal Downloads/The Artist/Album/The Artist - Song One.m4a';
+      const mediaStoreUri = 'content://media/external_primary/audio/media/42';
+
+      final saver = LibraryDownloader(
+        folders: () async => const [],
+        fallbackRoot: '/storage/emulated/0/Music',
+        registerFolder: (path, name) async => registered.add(path),
+        upsert: (entity) async => upserts.add(entity),
+        tag: (path, song, lyrics) async {
+          tags.add(path);
+          return true;
+        },
+        lyricsLookup: (_) async => null,
+        cover: (path, song, url) async => covers.add(url),
+        indexMedia: (paths) async => indexed.addAll(paths),
+        copyViaSaf: ({
+          required String folderTreeUri,
+          required String sourcePath,
+          required List<String> directories,
+          required String fileName,
+        }) async => null,
+        saveViaMediaStore: ({
+          required String sourcePath,
+          required List<String> directories,
+          required String fileName,
+          required String rootDirectory,
+        }) async {
+          mediaStoreCalls.add((
+            dirs: directories,
+            name: fileName,
+            root: rootDirectory,
+          ));
+          expect(File(sourcePath).existsSync(), isTrue);
+          return (
+            uri: mediaStoreUri,
+            name: fileName,
+            path: secureFolderPath,
+          );
+        },
+        now: () => DateTime(2026, 10, 20),
+      );
+
+      final result = await saver.save(prepared());
+
+      expect(result.fallback, isTrue);
+      expect(result.folderName, LibraryDownloader.folderName);
+      expect(result.path, secureFolderPath);
+      expect(mediaStoreCalls, hasLength(1));
+      expect(mediaStoreCalls.single.root, 'Music');
+      expect(mediaStoreCalls.single.dirs, [
+        LibraryDownloader.folderName,
+        'The Artist',
+        'Album',
+      ]);
+      expect(
+        registered,
+        ['/storage/emulated/150/Music/Lokal Downloads'],
+        reason: 'Must register the actual MediaStore volume root (e.g. OneUI Secure Folder)',
+      );
+      expect(upserts.single.filePath, secureFolderPath);
+      expect(upserts.single.mediaStoreUri, mediaStoreUri);
+      expect(
+        upserts.single.folderUri,
+        '/storage/emulated/150/Music/Lokal Downloads',
+      );
+      expect(upserts.single.fileSize, 64);
+      expect(indexed, [secureFolderPath]);
+    },
+  );
 }
+

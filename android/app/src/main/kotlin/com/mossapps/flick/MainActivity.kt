@@ -770,6 +770,35 @@ class MainActivity: FlutterActivity() {
                         }
                     }
                 }
+                "saveMusicToMediaStore" -> {
+                    val source = call.argument<String>("sourcePath")
+                    val directories = call.argument<List<String>>("directorySegments")
+                    val name = call.argument<String>("fileName")
+                    val rootDirectory = call.argument<String>("rootDirectory") ?: Environment.DIRECTORY_MUSIC
+                    if (source == null || directories == null || name == null) {
+                        result.error("INVALID_ARGUMENT", "File and destination details are required", null)
+                    } else mainScope.launch {
+                        try {
+                            val saved = withContext(Dispatchers.IO) {
+                                MediaStoreMusicWriter.save(
+                                    contentResolver = contentResolver,
+                                    sourcePath = source,
+                                    directories = directories,
+                                    fileName = name,
+                                    rootDirectory = rootDirectory,
+                                )
+                            }
+                            result.success(saved)
+                        } catch (e: Exception) {
+                            Log.w("MainActivity", "saveMusicToMediaStore failed: ${e.message}", e)
+                            result.error(
+                                "MEDIASTORE_SAVE_FAILED",
+                                e.message ?: "Cannot write to Music via MediaStore.",
+                                null,
+                            )
+                        }
+                    }
+                }
                 "removeCopiedMusicDocument" -> {
                     val uri = call.argument<String>("uri")
                     mainScope.launch {
