@@ -18,6 +18,7 @@ const discoveryShelfTitles = <String, String>{
 };
 
 const discoveryShelfDefaults = <String, List<String>>{
+  'listenbrainz': ['mixes', 'albums', 'fresh', 'artists'],
   'youtube': [
     'mixes',
     'community',

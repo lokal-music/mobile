@@ -17,6 +17,7 @@ import 'package:flick/features/konnekted/konnekted_discovery_view.dart';
 import 'package:flick/features/konnekted/konnekted_home.dart';
 import 'package:flick/features/settings/lokal/lokal_settings_group.dart';
 import 'package:flick/models/song.dart';
+import 'package:flick/services/lastfm/lastfm_api_client.dart';
 import 'package:flick/l10n/l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -140,36 +141,72 @@ class _QuietArtwork extends DiscoveryArtworkResolver {
   Future<String> resolve(DiscoveryArtworkRequest request) async => '';
 }
 
-Widget _app(Widget child, {String? account = 'me', double scale = 1}) =>
-    ProviderScope(
-      overrides: [
-        discoveryLocalArtworkProvider.overrideWithValue(
-          DiscoveryLocalArtwork.empty,
-        ),
-        discoveryArtworkResolverProvider.overrideWithValue(_QuietArtwork()),
-        konnektedDiscoverySnapshotCacheProvider.overrideWithValue(
-          const _NoDiskSnapshots(),
-        ),
-        konnektedLibraryProvider.overrideWithValue(AsyncData(_library)),
-        konnektedFavoritesProvider.overrideWithValue(const AsyncData([])),
-        konnektedRecentSongsProvider.overrideWith((ref) => Stream.value([])),
-        konnektedGreetingProvider.overrideWith(
-          (ref) =>
-              Stream.value(const LokalHomeMessages('Good morning', 'Hello.')),
-        ),
-        konnektedLastfmAccountProvider.overrideWith((ref) async => account),
-        konnektedLastfmCallProvider.overrideWithValue(_lastfm),
+const _listenBrainzData = LokalDiscovery(
+  account: 'me',
+  page: 0,
+  mixes: [
+    LokalDiscoveryMix(
+      id: 'mbid-daily-jams',
+      title: 'Daily Jams',
+      author: 'ListenBrainz · Daily Jams',
+      tracks: [
+        LokalDiscoveryTrack(title: 'American Boy', artist: 'Estelle'),
+        LokalDiscoveryTrack(title: 'Not Here', artist: 'Nobody'),
       ],
-      child: MaterialApp(
-        theme: LokalTheme.build(LokalTokens.resolve(LokalThemeId.dark)),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(scale)),
-          child: child!,
-        ),
-        home: Scaffold(body: child),
-      ),
-    );
+    ),
+  ],
+  albums: [LokalDiscoveryAlbum(title: 'Shine', artist: 'Estelle')],
+  artists: [LokalDiscoveryArtist(name: 'Estelle')],
+  freshFinds: [
+    LokalDiscoveryTrack(title: 'American Boy', artist: 'Estelle'),
+    LokalDiscoveryTrack(title: 'Not Here', artist: 'Nobody'),
+    LokalDiscoveryTrack(title: 'Elsewhere', artist: 'Somebody'),
+  ],
+);
+
+Widget _app(
+  Widget child, {
+  String? account = 'me',
+  ListenBrainzDiscoveryAccount? lbAccount = (username: 'me', token: 'lb-tok'),
+  double scale = 1,
+}) => ProviderScope(
+  overrides: [
+    discoveryLocalArtworkProvider.overrideWithValue(
+      DiscoveryLocalArtwork.empty,
+    ),
+    discoveryArtworkResolverProvider.overrideWithValue(_QuietArtwork()),
+    konnektedDiscoverySnapshotCacheProvider.overrideWithValue(
+      const _NoDiskSnapshots(),
+    ),
+    konnektedLibraryProvider.overrideWithValue(AsyncData(_library)),
+    konnektedFavoritesProvider.overrideWithValue(const AsyncData([])),
+    konnektedRecentSongsProvider.overrideWith((ref) => Stream.value([])),
+    konnektedGreetingProvider.overrideWith(
+      (ref) =>
+          Stream.value(const LokalHomeMessages('Good morning', 'Hello.')),
+    ),
+    konnektedListenBrainzAccountProvider.overrideWith((ref) async => lbAccount),
+    konnektedListenBrainzLoadProvider.overrideWithValue(
+      ({
+        required String username,
+        String? token,
+        int page = 0,
+        bool force = false,
+      }) async => _listenBrainzData,
+    ),
+    konnektedLastfmAccountProvider.overrideWith((ref) async => account),
+    konnektedLastfmCallProvider.overrideWithValue(_lastfm),
+  ],
+  child: MaterialApp(
+    theme: LokalTheme.build(LokalTokens.resolve(LokalThemeId.dark)),
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(scale)),
+      child: child!,
+    ),
+    home: Scaffold(body: child),
+  ),
+);
 
 class _ReadyYoutube extends KonnektedDiscoveryNotifier {
   @override
@@ -445,6 +482,7 @@ void main() {
   testWidgets('Discovery plays your copy with the shelf, else looks it up', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({'lokal_discovery_source': 'lastfm'});
     tester.view
       ..physicalSize = const Size(412, 2400)
       ..devicePixelRatio = 1;
@@ -496,8 +534,132 @@ void main() {
   });
 
   testWidgets(
+    'ListenBrainz is the default Discovery source with Daily & Weekly Playlists first and playable',
+    (tester) async {
+      tester.view
+        ..physicalSize = const Size(412, 2400)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final played = <(Song, List<Song>)>[];
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: KonnektedDiscoveryView(
+              onNavigate: (_) {},
+              onPlay: (song, queue) => played.add((song, queue)),
+              pendingSong: (track) =>
+                  _song('pending:${track.key}', track.artist, track.title),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('ListenBrainz'), findsOneWidget);
+      expect(find.text('Daily & Weekly Playlists'), findsOneWidget);
+      expect(find.text('Daily Jams'), findsOneWidget);
+      expect(find.text('Albums For You'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Daily & Weekly Playlists')).dy,
+        lessThan(tester.getTopLeft(find.text('Albums For You')).dy),
+      );
+      await tester.tap(find.text('Daily Jams'));
+      await tester.pumpAndSettle();
+      expect(played.single.$1.id, '1');
+      expect(played.single.$2.last.title, 'Not Here');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('without ListenBrainz, Discovery leads to Data Accounts', (
+    tester,
+  ) async {
+    final opened = <KonnektedDestination>[];
+    await tester.pumpWidget(
+      _app(
+        SingleChildScrollView(
+          child: KonnektedDiscoveryView(
+            onNavigate: opened.add,
+            onPlay: (_, _) {},
+          ),
+        ),
+        lbAccount: null,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Connect ListenBrainz for Discovery'), findsOneWidget);
+    await tester.tap(find.text('Open Accounts'));
+    expect(opened, [
+      const KonnektedDestination.settingsAt(
+        LokalSettingsGroup.data,
+        section: LokalDataSections.accounts,
+      ),
+    ]);
+  });
+
+  testWidgets(
+    'Last.fm Pro-required error shows notice with quick switch to ListenBrainz',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'lokal_discovery_source': 'lastfm'});
+      tester.view
+        ..physicalSize = const Size(412, 1800)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            discoveryLocalArtworkProvider.overrideWithValue(
+              DiscoveryLocalArtwork.empty,
+            ),
+            discoveryArtworkResolverProvider.overrideWithValue(_QuietArtwork()),
+            konnektedDiscoverySnapshotCacheProvider.overrideWithValue(
+              const _NoDiskSnapshots(),
+            ),
+            konnektedLibraryProvider.overrideWithValue(AsyncData(_library)),
+            konnektedListenBrainzAccountProvider.overrideWith(
+              (ref) async => (username: 'me', token: 'lb-tok'),
+            ),
+            konnektedListenBrainzLoadProvider.overrideWithValue(
+              ({
+                required String username,
+                String? token,
+                int page = 0,
+                bool force = false,
+              }) async => _listenBrainzData,
+            ),
+            konnektedLastfmAccountProvider.overrideWith((ref) async => 'me'),
+            konnektedLastfmCallProvider.overrideWithValue(
+              (method, params) async => throw const LastFmApiException(
+                33,
+                'API key must have an active Pro subscription to call this method',
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: LokalTheme.build(LokalTokens.resolve(LokalThemeId.dark)),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: KonnektedDiscoveryView(
+                  onNavigate: (_) {},
+                  onPlay: (_, _) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Switch to ListenBrainz'), findsOneWidget);
+      await tester.tap(find.text('Switch to ListenBrainz'));
+      await tester.pumpAndSettle();
+      expect(find.text('Daily & Weekly Playlists'), findsOneWidget);
+      expect(find.text('Switch to ListenBrainz'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'an online tap enters the queue immediately without a page download',
     (tester) async {
+      SharedPreferences.setMockInitialValues({'lokal_discovery_source': 'lastfm'});
       tester.view
         ..physicalSize = const Size(412, 2400)
         ..devicePixelRatio = 1;
@@ -579,6 +741,7 @@ void main() {
   testWidgets('without Last.fm, Discovery leads to Data Accounts', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({'lokal_discovery_source': 'lastfm'});
     final opened = <KonnektedDestination>[];
     await tester.pumpWidget(
       _app(
@@ -624,6 +787,7 @@ void main() {
   testWidgets('long-press provider opens persisted shelf customization', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({'lokal_discovery_source': 'lastfm'});
     tester.view
       ..physicalSize = const Size(412, 915)
       ..devicePixelRatio = 1;
@@ -687,7 +851,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final provider = find.bySemanticsLabel('Last.fm');
+      final provider = find.bySemanticsLabel('ListenBrainz');
       await tester.ensureVisible(provider);
       await tester.pumpAndSettle();
       await tester.longPress(provider);

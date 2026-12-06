@@ -18,6 +18,7 @@ import 'package:flick/features/settings/library_scan/library_scan_flow.dart';
 import 'package:flick/features/settings/lokal/lokal_settings_group.dart';
 import 'package:flick/features/settings/lokal/lokal_settings_page.dart';
 import 'package:flick/providers/lastfm_provider.dart';
+import 'package:flick/providers/listenbrainz_provider.dart';
 import 'package:flick/features/settings/widgets/youtube_music_settings_tile.dart';
 import 'package:flick/providers/onboarding_provider.dart';
 import 'package:flick/services/permission_service.dart';
@@ -659,6 +660,7 @@ class _OnlinePage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final listenBrainz = ref.watch(listenbrainzSessionProvider).value != null;
     final lastFm = ref.watch(lastFmSessionProvider).value != null;
     return ListView(
       padding: const EdgeInsets.only(top: 12, bottom: 24),
@@ -669,9 +671,12 @@ class _OnlinePage extends ConsumerWidget {
             eyebrow: 'Optional',
             title: lokalText('Connect Your Music Accounts'),
             body:
-                'Sign in to YouTube Music for your mixes, and connect Last.fm '
-                'for scrobbling and Discovery. Both stay off until you turn '
-                'them on, here or later in Data › Accounts.',
+                'Sign in to YouTube Music for your mixes, or connect '
+                'ListenBrainz for free, keyless scrobbling, Discovery, '
+                'recommendations, and Daily/Weekly playlists. Last.fm is also '
+                'supported (free scrobbling with existing keys; new keys and '
+                'Discovery require Last.fm Pro). Everything stays off until '
+                'you turn it on, here or later in Data › Accounts.',
           ),
         ),
         const SizedBox(height: 6),
@@ -680,10 +685,23 @@ class _OnlinePage extends ConsumerWidget {
           children: [
             const YoutubeMusicSettingsTile(),
             LokalSettingRow.toggle(
+              label: lokalText('ListenBrainz'),
+              description: listenBrainz
+                  ? lokalText('Connected')
+                  : lokalText(
+                      'Free, open scrobbling, Discovery and Daily/Weekly playlists',
+                    ),
+              icon: Icons.auto_awesome_rounded,
+              value: listenBrainz,
+              onChanged: (_) => _open(context, LokalDataSections.accounts),
+            ),
+            LokalSettingRow.toggle(
               label: lokalText('Last.fm'),
               description: lastFm
                   ? lokalText('Connected')
-                  : lokalText('Scrobble what you play and power Discovery'),
+                  : lokalText(
+                      'Free scrobbling with existing keys; new keys & Discovery require Last.fm Pro',
+                    ),
               icon: Icons.graphic_eq_rounded,
               value: lastFm,
               onChanged: (_) => _open(context, LokalDataSections.accounts),

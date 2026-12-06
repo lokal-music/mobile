@@ -245,4 +245,38 @@ void main() {
     expect(await unrelated.readAsString(), 'Preserve this unrelated file');
     expect(await cache.readLokal('lastfm', 'fixture'), isNotNull);
   });
+
+  test('ListenBrainz shelves and playlist tracks survive a fresh cache instance', () async {
+    const data = LokalDiscovery(
+      account: 'alice',
+      page: 0,
+      mixes: [
+        LokalDiscoveryMix(
+          id: 'mbid-daily',
+          title: 'Daily Jams',
+          author: 'ListenBrainz · Daily Jams',
+          artworkUrl: 'https://coverartarchive.org/release/caa-1/front-250',
+          tracks: [
+            LokalDiscoveryTrack(
+              title: 'Roygbiv',
+              artist: 'Boards of Canada',
+              album: 'MHTRTC',
+            ),
+          ],
+        ),
+      ],
+      freshFinds: [
+        LokalDiscoveryTrack(title: 'Windowlicker', artist: 'Aphex Twin'),
+      ],
+    );
+    await cache.writeLokal('listenbrainz', 'listenbrainz:alice', data);
+    final restored = await DiscoverySnapshotCache(directory: root)
+        .readLokal('listenbrainz', 'listenbrainz:alice');
+    expect(restored, isNotNull);
+    expect(restored!.isFresh(DiscoverySnapshotCache.listenbrainzTtl), isTrue);
+    expect(restored.data.mixes!.single.id, 'mbid-daily');
+    expect(restored.data.mixes!.single.tracks.single.title, 'Roygbiv');
+    expect(restored.data.freshFinds!.single.title, 'Windowlicker');
+    expect(await cache.readLokal('lastfm', 'listenbrainz:alice'), isNull);
+  });
 }

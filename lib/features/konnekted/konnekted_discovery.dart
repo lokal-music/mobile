@@ -29,6 +29,7 @@ import 'package:flick/features/discovery/soundcloud_source.dart';
 import 'package:flick/providers/opt_in_source_provider.dart';
 import 'package:flick/l10n/l10n.dart';
 import 'package:flick/features/discovery/lastfm_discovery.dart';
+import 'package:flick/features/discovery/listenbrainz_discovery.dart';
 import 'package:flick/features/discovery/recommendation_match.dart';
 import 'package:flick/features/discovery/spotify_discovery.dart';
 import 'package:flick/features/discovery/youtube_audio.dart';
@@ -48,6 +49,7 @@ import 'package:flick/models/song.dart';
 import 'package:flick/services/atmos_playback_support.dart';
 import 'package:flick/services/atmos_diagnostics.dart';
 import 'package:flick/providers/lastfm_provider.dart';
+import 'package:flick/providers/listenbrainz_provider.dart';
 import 'package:flick/services/player_service.dart';
 import 'package:flick/services/queue_pre_resolver.dart';
 import 'package:flick/services/playback_source_priority.dart';
@@ -60,7 +62,51 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Home's Discovery tab, with opt-in provider-native YouTube Music shelves.
 
-enum KonnektedDiscoverySource { lastfm, youtube, spotify }
+enum KonnektedDiscoverySource { listenbrainz, youtube, spotify, lastfm }
+
+typedef ListenBrainzDiscoveryAccount = ({String username, String? token});
+
+typedef ListenBrainzDiscoveryLoad = Future<LokalDiscovery> Function({
+  required String username,
+  String? token,
+  int page,
+  bool force,
+});
+
+final konnektedListenBrainzAccountProvider =
+    FutureProvider.autoDispose<ListenBrainzDiscoveryAccount?>((ref) async {
+      final session = await ref.watch(listenbrainzSessionProvider.future);
+      final sessionUser = session?.username.trim() ?? '';
+      if (sessionUser.isNotEmpty) {
+        final sessionToken = session?.token.trim();
+        return (
+          username: sessionUser,
+          token: (sessionToken?.isNotEmpty ?? false) ? sessionToken : null,
+        );
+      }
+      final creds = ref.watch(listenbrainzCredentialsProvider);
+      final username = (await creds.getUsername())?.trim() ?? '';
+      if (username.isEmpty) return null;
+      final token = (await creds.getUserToken())?.trim();
+      return (
+        username: username,
+        token: (token?.isNotEmpty ?? false) ? token : null,
+      );
+    });
+
+final konnektedListenBrainzLoadProvider = Provider<ListenBrainzDiscoveryLoad>(
+  (ref) => ({
+    required String username,
+    String? token,
+    int page = 0,
+    bool force = false,
+  }) => loadListenBrainzDiscovery(
+    username: username,
+    token: token,
+    page: page,
+    force: force,
+  ),
+);
 
 final konnektedLastfmAccountProvider = FutureProvider.autoDispose<String?>((
   ref,
@@ -319,14 +365,16 @@ class KonnektedDiscoveryState {
     this.data,
     this.loading = false,
     this.error,
+    this.proRequired = false,
     this.connected = true,
-    this.source = KonnektedDiscoverySource.lastfm,
+    this.source = KonnektedDiscoverySource.listenbrainz,
   });
 
   /// Shelves remain visible when a refresh fails.
   final LokalDiscovery? data;
   final bool loading;
   final String? error;
+  final bool proRequired;
   final bool connected;
   final KonnektedDiscoverySource source;
 }
@@ -380,7 +428,7 @@ class KonnektedDiscoveryNotifier extends Notifier<KonnektedDiscoveryState> {
         state = KonnektedDiscoveryState(source: saved);
       }
     } catch (_) {
-      // Last.fm remains the default.
+      // ListenBrainz remains the default.
     } finally {
       _sourceLoaded = true;
     }
@@ -422,6 +470,80 @@ class KonnektedDiscoveryNotifier extends Notifier<KonnektedDiscoveryState> {
       connected: state.connected,
       source: source,
     );
+
+    if (source == KonnektedDiscoverySource.listenbrainz) {
+      ListenBrainzDiscoveryAccount? account;
+      try {
+        account = await ref.read(konnektedListenBrainzAccountProvider.future);
+      } catch (_) {
+        account = null;
+      }
+      if (!ref.mounted || generation != _generation) return;
+      if (account == null || account.username.trim().isEmpty) {
+        _account = null;
+        _page = 0;
+        state = const KonnektedDiscoveryState(
+          connected: false,
+          source: KonnektedDiscoverySource.listenbrainz,
+        );
+        return;
+      }
+      final accountKey = 'listenbrainz:${account.username.toLowerCase()}';
+      final cache = ref.read(konnektedDiscoverySnapshotCacheProvider);
+      final existing = accountKey == _account ? state.data : null;
+      final saved = existing == null
+          ? await cache.readLokal('listenbrainz', accountKey)
+          : null;
+      if (!ref.mounted || generation != _generation) return;
+      final previous = existing ?? saved?.data;
+      if (accountKey != _account) _page = previous?.page ?? 0;
+      _account = accountKey;
+      if (previous != null) {
+        state = KonnektedDiscoveryState(
+          data: previous,
+          source: source,
+          loading: false,
+        );
+      }
+      if (!refresh &&
+          previous != null &&
+          (existing != null ||
+              saved?.isFresh(DiscoverySnapshotCache.listenbrainzTtl) == true))
+        return;
+      if (refresh && previous != null) _page++;
+      if (previous != null) {
+        state = KonnektedDiscoveryState(
+          data: previous,
+          source: source,
+          loading: true,
+        );
+      }
+      try {
+        final result = await ref.read(konnektedListenBrainzLoadProvider)(
+          username: account.username,
+          token: account.token,
+          page: _page,
+          force: refresh,
+        );
+        if (!ref.mounted || generation != _generation) return;
+        final merged = result.keeping(previous);
+        state = KonnektedDiscoveryState(
+          data: merged,
+          source: KonnektedDiscoverySource.listenbrainz,
+        );
+        unawaited(cache.writeLokal('listenbrainz', accountKey, merged));
+      } catch (error) {
+        if (!ref.mounted || generation != _generation) return;
+        state = KonnektedDiscoveryState(
+          data: previous,
+          error: error is LokalDiscoveryFailure
+              ? error.message
+              : 'ListenBrainz couldn’t be reached. Check your connection and try again.',
+          source: KonnektedDiscoverySource.listenbrainz,
+        );
+      }
+      return;
+    }
 
     if (source == KonnektedDiscoverySource.youtube) {
       YoutubeMusicSession? session;
@@ -583,6 +705,7 @@ class KonnektedDiscoveryNotifier extends Notifier<KonnektedDiscoveryState> {
       state = KonnektedDiscoveryState(
         data: previous,
         error: error is LokalDiscoveryFailure ? error.message : 'Last.fm couldn’t be reached. Check your connection and try again.',
+        proRequired: error is LokalDiscoveryFailure && error.proRequired,
         source: KonnektedDiscoverySource.lastfm,
       );
     }

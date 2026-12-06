@@ -82,6 +82,17 @@ void main() {
     },
   );
   test(
+    'default source is ListenBrainz when no preference is stored',
+    () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      expect(
+        container.read(konnektedDiscoveryProvider).source,
+        KonnektedDiscoverySource.listenbrainz,
+      );
+    },
+  );
+  test(
     'restoring Spotify does not fall through to the default provider',
     () async {
       SharedPreferences.setMockInitialValues({
@@ -89,6 +100,9 @@ void main() {
       });
       final container = ProviderContainer(
         overrides: [
+          konnektedListenBrainzAccountProvider.overrideWith(
+            (_) async => fail('ListenBrainz must not load'),
+          ),
           konnektedLastfmAccountProvider.overrideWith(
             (_) async => fail('Last.fm must not load'),
           ),
@@ -103,12 +117,14 @@ void main() {
     },
   );
   test(
-    'an in-flight Last.fm load cannot overwrite a newer Spotify selection',
+    'an in-flight default ListenBrainz load cannot overwrite a newer Spotify selection',
     () async {
-      final account = Completer<String?>();
+      final account = Completer<ListenBrainzDiscoveryAccount?>();
       final container = ProviderContainer(
         overrides: [
-          konnektedLastfmAccountProvider.overrideWith((_) => account.future),
+          konnektedListenBrainzAccountProvider.overrideWith(
+            (_) => account.future,
+          ),
         ],
       );
       addTearDown(container.dispose);

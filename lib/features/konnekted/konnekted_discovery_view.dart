@@ -8,6 +8,7 @@ import 'package:flick/core/theme/lokal_theme.dart';
 import 'package:flick/core/theme/lokal_tokens.dart';
 import 'package:flick/features/discovery/discovery_artwork.dart';
 import 'package:flick/features/discovery/lastfm_discovery.dart';
+import 'package:flick/features/discovery/listenbrainz_discovery.dart';
 import 'package:flick/features/discovery/spotify_discovery.dart';
 import 'package:flick/features/spotify/spotify_oauth.dart';
 import 'package:flick/features/spotify/spotify_storage.dart';
@@ -129,6 +130,8 @@ class _KonnektedDiscoveryViewState
                       'Customize {arg0}',
                       args: {
                         'arg0': switch (source) {
+                          KonnektedDiscoverySource.listenbrainz =>
+                            'ListenBrainz',
                           KonnektedDiscoverySource.youtube => 'YouTube',
                           KonnektedDiscoverySource.lastfm => 'Last.fm',
                           KonnektedDiscoverySource.spotify => 'Spotify',
@@ -345,11 +348,15 @@ class _KonnektedDiscoveryViewState
     }
   }
 
-  Future<void> _playMix(LokalDiscoveryMix mix, {bool spotify = false}) async {
-    final account = spotify
+  Future<void> _playMix(
+    LokalDiscoveryMix mix, {
+    bool spotify = false,
+    bool listenbrainz = false,
+  }) async {
+    final account = (spotify || listenbrainz)
         ? null
         : ref.read(konnektedYoutubeMusicAccountProvider);
-    if (!spotify && account == null) {
+    if (!spotify && !listenbrainz && account == null) {
       await _connectYoutubeMusic();
       return;
     }
@@ -357,9 +364,29 @@ class _KonnektedDiscoveryViewState
     setState(() => _busy = 'mix:' + mix.id);
     _progress.update('Loading ' + mix.title + '…');
     try {
-      final tracks = spotify
-          ? await ref.read(konnektedSpotifyMixLoaderProvider)(mix.id)
-          : await youtubeMusicMix(account!, mix.id);
+      List<LokalDiscoveryTrack> tracks;
+      if (listenbrainz) {
+        if (mix.tracks.isNotEmpty) {
+          tracks = mix.tracks;
+        } else {
+          ListenBrainzDiscoveryAccount? lbAccount;
+          try {
+            lbAccount = await ref.read(
+              konnektedListenBrainzAccountProvider.future,
+            );
+          } catch (_) {
+            lbAccount = null;
+          }
+          tracks = await loadListenBrainzPlaylistTracks(
+            playlistMbid: mix.id,
+            token: lbAccount?.token,
+          );
+        }
+      } else if (spotify) {
+        tracks = await ref.read(konnektedSpotifyMixLoaderProvider)(mix.id);
+      } else {
+        tracks = await youtubeMusicMix(account!, mix.id);
+      }
       if (!mounted) return;
       if (tracks.isEmpty) {
         _say(lokalText('This mix did not return any playable tracks.'));
@@ -386,6 +413,10 @@ class _KonnektedDiscoveryViewState
         _say(
           spotify
               ? spotifyDiscoveryError(error)
+              : listenbrainz
+              ? lokalText(
+                  'Could not load this ListenBrainz playlist. Refresh and try again.',
+                )
               : lokalText(
                   'Could not load this YouTube Music mix. Refresh and try again.',
                 ),
@@ -565,15 +596,23 @@ class _KonnektedDiscoveryViewState
     final albums = data?.albums ?? const <LokalDiscoveryAlbum>[];
     final artists = data?.artists ?? const <LokalDiscoveryArtist>[];
     // Hidden account/history shelves must not count as visible recommendations.
-    final hasRecommendations = source == KonnektedDiscoverySource.lastfm
-        ? albums.isNotEmpty || artists.isNotEmpty || fresh.isNotEmpty
-        : mixes.isNotEmpty ||
-              artists.isNotEmpty ||
-              fresh.isNotEmpty ||
-              quick.isNotEmpty ||
-              (data?.categories ?? const <LokalDiscoveryCategory>[]).any(
-                (category) => !category.isEmpty,
-              );
+    final hasRecommendations = switch (source) {
+      KonnektedDiscoverySource.lastfm =>
+        albums.isNotEmpty || artists.isNotEmpty || fresh.isNotEmpty,
+      KonnektedDiscoverySource.listenbrainz =>
+        mixes.isNotEmpty ||
+            albums.isNotEmpty ||
+            artists.isNotEmpty ||
+            fresh.isNotEmpty,
+      KonnektedDiscoverySource.youtube || KonnektedDiscoverySource.spotify =>
+        mixes.isNotEmpty ||
+            artists.isNotEmpty ||
+            fresh.isNotEmpty ||
+            quick.isNotEmpty ||
+            (data?.categories ?? const <LokalDiscoveryCategory>[]).any(
+              (category) => !category.isEmpty,
+            ),
+    };
 
     Widget tracks(_Shelf shelf, List<LokalDiscoveryTrack> items) => Column(
       children: [
@@ -640,19 +679,57 @@ class _KonnektedDiscoveryViewState
                   ),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Text(
-                  discovery.error!,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: t.isLight
-                        ? const Color(0xFFB91C1C)
-                        : const Color(0xFFFECACA),
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      discovery.error!,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: t.isLight
+                            ? const Color(0xFFB91C1C)
+                            : const Color(0xFFFECACA),
+                      ),
+                    ),
+                    if (discovery.proRequired &&
+                        source == KonnektedDiscoverySource.lastfm) ...[
+                      const SizedBox(height: 10),
+                      FilledButton.tonalIcon(
+                        onPressed: () => unawaited(
+                          _selectDiscoverySource(
+                            KonnektedDiscoverySource.listenbrainz,
+                          ),
+                        ),
+                        icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                        label: Text(lokalText('Switch to ListenBrainz')),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),
           ),
-        if (!discovery.connected && source == KonnektedDiscoverySource.youtube)
+        if (!discovery.connected &&
+            source == KonnektedDiscoverySource.listenbrainz)
+          Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: KonnektedMessage(
+              title: lokalText('Connect ListenBrainz for Discovery'),
+              message: lokalText(
+                'Free, open Discovery with Daily & Weekly Jams, personalized recommendations, and top artists & albums — no API key required. Connect ListenBrainz in Data → Accounts.',
+              ),
+              icon: Icons.auto_awesome_rounded,
+              actionLabel: 'Open Accounts',
+              onAction: () => widget.onNavigate(
+                const KonnektedDestination.settingsAt(
+                  LokalSettingsGroup.data,
+                  section: LokalDataSections.accounts,
+                ),
+              ),
+            ),
+          )
+        else if (!discovery.connected &&
+            source == KonnektedDiscoverySource.youtube)
           Padding(
             padding: const EdgeInsets.only(top: 20),
             child: KonnektedMessage(
@@ -672,7 +749,7 @@ class _KonnektedDiscoveryViewState
             child: KonnektedMessage(
               title: lokalText('Connect Last.fm for Discovery'),
               message: lokalText(
-                'Discovery recommends music from your Last.fm scrobbles. Sign in to Last.fm in Data → Accounts to see your shelves.',
+                'Discovery recommends music from your Last.fm scrobbles (requires Last.fm Pro since Dec 2026). Sign in to Last.fm in Data → Accounts, or use ListenBrainz for free.',
               ),
               icon: Icons.auto_awesome_rounded,
               actionLabel: 'Open Accounts',
@@ -686,27 +763,43 @@ class _KonnektedDiscoveryViewState
           )
         else if (data == null && discovery.loading)
           KonnektedLoading(
-            label: source == KonnektedDiscoverySource.youtube
-                ? lokalText('Loading your YouTube Music shelves…')
-                : lokalText('Building your Last.fm recommendations…'),
+            label: switch (source) {
+              KonnektedDiscoverySource.listenbrainz => lokalText(
+                'Loading your ListenBrainz playlists and recommendations…',
+              ),
+              KonnektedDiscoverySource.youtube => lokalText(
+                'Loading your YouTube Music shelves…',
+              ),
+              KonnektedDiscoverySource.lastfm ||
+              KonnektedDiscoverySource.spotify => lokalText(
+                'Building your Last.fm recommendations…',
+              ),
+            },
           )
         else if (data != null && !hasRecommendations)
           Padding(
             padding: const EdgeInsets.only(top: 20),
             child: KonnektedMessage(
               title: lokalText('Nothing to recommend yet'),
-              message: source == KonnektedDiscoverySource.youtube
-                  ? lokalText(
-                      'No YouTube Music recommendations were returned. Refresh to retry.',
-                    )
-                  : lokalText(
-                      'No Last.fm recommendations are available yet. Scrobble a few songs, then refresh.',
-                    ),
+              message: switch (source) {
+                KonnektedDiscoverySource.listenbrainz => lokalText(
+                  'No ListenBrainz recommendations or playlists are available yet. Submit a few listens, then refresh.',
+                ),
+                KonnektedDiscoverySource.youtube => lokalText(
+                  'No YouTube Music recommendations were returned. Refresh to retry.',
+                ),
+                KonnektedDiscoverySource.lastfm ||
+                KonnektedDiscoverySource.spotify => lokalText(
+                  'No Last.fm recommendations are available yet. Scrobble a few songs, then refresh.',
+                ),
+              },
               icon: Icons.auto_awesome_rounded,
             ),
           ),
         ..._arranged(source, <String, List<Widget>>{
-          if (source == KonnektedDiscoverySource.lastfm && albums.isNotEmpty)
+          if ((source == KonnektedDiscoverySource.lastfm ||
+                  source == KonnektedDiscoverySource.listenbrainz) &&
+              albums.isNotEmpty)
             'albums': [
               KonnektedSectionHeading(
                 title: lokalText('Albums For You'),
@@ -731,18 +824,31 @@ class _KonnektedDiscoveryViewState
                 ),
               ),
             ],
-          if (source == KonnektedDiscoverySource.youtube && mixes.isNotEmpty)
+          if ((source == KonnektedDiscoverySource.youtube ||
+                  source == KonnektedDiscoverySource.listenbrainz) &&
+              mixes.isNotEmpty)
             'mixes': [
               KonnektedSectionHeading(
-                title: lokalText('Mixed for you'),
+                title: source == KonnektedDiscoverySource.listenbrainz
+                    ? lokalText('Daily & Weekly Playlists')
+                    : lokalText('Mixed for you'),
                 icon: Icons.queue_music_rounded,
               ),
               _MixShelf(
+                storageKey: source == KonnektedDiscoverySource.listenbrainz
+                    ? 'listenbrainz-mixes'
+                    : 'youtube-music-mixes',
                 mixes: mixes,
                 busyId: _busy?.startsWith('mix:') == true
                     ? _busy!.substring(4)
                     : null,
-                onTap: _playMix,
+                onTap: (mix) => unawaited(
+                  _playMix(
+                    mix,
+                    listenbrainz:
+                        source == KonnektedDiscoverySource.listenbrainz,
+                  ),
+                ),
               ),
             ],
           if (fresh.isNotEmpty &&
@@ -1078,9 +1184,10 @@ class _Header extends StatelessWidget {
                   for (final provider in KonnektedDiscoverySource.values)
                     _ProviderChip(
                       label: lokalText(switch (provider) {
-                        KonnektedDiscoverySource.lastfm => 'Last.fm',
+                        KonnektedDiscoverySource.listenbrainz => 'ListenBrainz',
                         KonnektedDiscoverySource.youtube => 'YouTube',
                         KonnektedDiscoverySource.spotify => 'Spotify',
+                        KonnektedDiscoverySource.lastfm => 'Last.fm',
                       }),
                       selected: source == provider,
                       onTap: () => onSourceChanged(provider),

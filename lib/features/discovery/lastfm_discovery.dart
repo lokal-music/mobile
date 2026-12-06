@@ -105,19 +105,22 @@ class LokalDiscoveryAlbum {
   final String url;
 }
 
-/// A provider-owned mix or radio, such as YouTube Music's "My Supermix".
+/// A provider-owned mix or radio, such as YouTube Music's "My Supermix" or
+/// ListenBrainz's "Daily Jams".
 class LokalDiscoveryMix {
   const LokalDiscoveryMix({
     required this.id,
     required this.title,
     this.author = '',
     this.artworkUrl = '',
+    this.tracks = const [],
   });
 
   final String id;
   final String title;
   final String author;
   final String artworkUrl;
+  final List<LokalDiscoveryTrack> tracks;
 }
 
 /// A named category returned by the source, with no synthesized content.
@@ -200,8 +203,13 @@ class LokalDiscovery {
 
 /// Discovery couldn't load at all: [message] says why.
 class LokalDiscoveryFailure implements Exception {
-  const LokalDiscoveryFailure(this.message);
+  const LokalDiscoveryFailure(this.message, {this.proRequired = false});
   final String message;
+
+  /// True when Last.fm rejected Discovery requests because the API key owner
+  /// does not have an active Last.fm Pro subscription (Dec 2026 API policy).
+  final bool proRequired;
+
   @override
   String toString() => message;
 }
@@ -414,6 +422,12 @@ Future<LokalDiscovery> loadLastfmDiscovery({
   final at = now ?? DateTime.now();
   page = page.clamp(0, 1000);
   final warnings = <String>[];
+  var proRequired = false;
+
+  const proRequiredMessage =
+      'Last.fm Discovery now requires a Last.fm Pro subscription on the API '
+      'key owner’s account (scrobbling remains free with existing keys). '
+      'Switch to ListenBrainz, YouTube Music, or Spotify for free Discovery.';
 
   Future<Map<String, dynamic>?> ask(
     String method,
@@ -422,6 +436,9 @@ Future<LokalDiscovery> loadLastfmDiscovery({
     try {
       return await call(method, params);
     } on LastFmApiException catch (error) {
+      if (error.isProRequired) {
+        proRequired = true;
+      }
       // Uncatalogued songs are normal in scrobbles (soundtracks, uploads,
       // regional releases); artist catalogues still fill in.
       if (method == 'track.getSimilar' && error.code == 6) {
@@ -515,6 +532,9 @@ Future<LokalDiscovery> loadLastfmDiscovery({
   final artists = values[3] as Map<String, dynamic>?;
   final albums = values[4] as Map<String, dynamic>?;
   if (values.every((value) => value == null)) {
+    if (proRequired) {
+      throw const LokalDiscoveryFailure(proRequiredMessage, proRequired: true);
+    }
     throw LokalDiscoveryFailure(
       warnings.isEmpty ? 'Last.fm did not answer.' : warnings.first,
     );
