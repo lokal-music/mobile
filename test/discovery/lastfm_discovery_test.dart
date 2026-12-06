@@ -225,4 +225,22 @@ void main() {
     );
     expect(lastfm.calls.where((m) => m.startsWith('user.')).length, first);
   });
+
+  test('Last.fm error 33 throws LokalDiscoveryFailure with proRequired: true', () async {
+    await expectLater(
+      loadLastfmDiscovery(
+        username: 'me',
+        call: (method, params) async => throw const LastFmApiException(
+          33,
+          'API key must have an active Pro subscription to call this method',
+        ),
+        now: _now,
+      ),
+      throwsA(
+        isA<LokalDiscoveryFailure>()
+            .having((e) => e.proRequired, 'proRequired', isTrue)
+            .having((e) => e.message, 'message', contains('ListenBrainz')),
+      ),
+    );
+  });
 }

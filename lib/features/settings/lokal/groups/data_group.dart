@@ -150,14 +150,18 @@ List<LokalSettingsSection> dataSettings(
         ),
       ),
       LokalSettingCustom(
-        label: lokalText('Last.fm'),
-        description: lokalText('Scrobble what you play and power Discovery'),
-        child: LastFmSettingsTile(),
+        label: lokalText('ListenBrainz'),
+        description: lokalText(
+          'Free, open scrobbling, Discovery, recommendations and Daily/Weekly playlists — no API key required',
+        ),
+        child: ListenBrainzSettingsTile(),
       ),
       LokalSettingCustom(
-        label: lokalText('ListenBrainz'),
-        description: lokalText('Send your listens to ListenBrainz'),
-        child: ListenBrainzSettingsTile(),
+        label: lokalText('Last.fm'),
+        description: lokalText(
+          'Free scrobbling with existing API keys; new keys and Last.fm Discovery require Last.fm Pro',
+        ),
+        child: LastFmSettingsTile(),
       ),
     ],
   ),

@@ -161,9 +161,39 @@ class _LastFmSettingsTileState extends ConsumerState<LastFmSettingsTile>
                   children: [
                     LokalSettingsCard(
                       color: t.surface2,
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 18,
+                              color: t.accent,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                lokalText(
+                                  'Last.fm API policy (Dec 2026): existing API keys continue scrobbling for free, while creating a new API key or using Last.fm Discovery requires Last.fm Pro. For free, keyless scrobbling, Discovery, recommendations, and Daily/Weekly playlists, connect ListenBrainz in Data › Accounts.',
+                                ),
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.4,
+                                  color: t.muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    LokalSettingsCard(
+                      color: t.surface2,
                       child: LokalSettingRow(
                         label: l10n.getYourApiCredentials,
-                        description: 'last.fm/api/account/create',
+                        description: 'last.fm/api/account/create (Last.fm Pro required for new keys)',
                         trailing: Icon(
                           Icons.open_in_new_rounded,
                           size: 18,

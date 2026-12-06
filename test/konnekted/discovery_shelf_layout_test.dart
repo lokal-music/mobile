@@ -26,7 +26,11 @@ class _RejectedPreferences implements SharedPreferences {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('all three provider modes have independently named shelves', () {
+  test('all four provider modes have independently named shelves', () {
+    expect(
+      discoveryShelfDefaults['listenbrainz'],
+      ['mixes', 'albums', 'fresh', 'artists'],
+    );
     expect(
       discoveryShelfDefaults['youtube'],
       containsAll([

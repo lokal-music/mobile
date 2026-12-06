@@ -22,8 +22,19 @@ class LastFmConfig {
 class LastFmApiException implements Exception {
   const LastFmApiException(this.code, this.message);
 
+  /// Last.fm error code returned starting Dec 1, 2026 when a non-Pro API key
+  /// calls a method outside the exempt scrobbling endpoints.
+  static const int proRequiredErrorCode = 33;
+
   final int code;
   final String message;
+
+  /// True when Last.fm rejected the request because the API key owner does not
+  /// have an active Last.fm Pro subscription.
+  bool get isProRequired =>
+      code == proRequiredErrorCode ||
+      RegExp(r'pro\s+subscription', caseSensitive: false).hasMatch(message) ||
+      (code == 403 && message.toLowerCase().contains('pro'));
 
   @override
   String toString() => 'LastFmApiException($code): $message';
@@ -39,10 +50,12 @@ class LastFmNoSessionException implements Exception {
 /// Handles MD5 request signing required by all write endpoints.
 /// Uses user-provided API credentials if available.
 class LastFmApiClient {
-  LastFmApiClient({LastFmCredentials? credentials})
-    : _credentials = credentials ?? LastFmCredentials();
+  LastFmApiClient({LastFmCredentials? credentials, http.Client? httpClient})
+    : _credentials = credentials ?? LastFmCredentials(),
+      _httpClient = httpClient;
 
   final LastFmCredentials _credentials;
+  final http.Client? _httpClient;
 
   /// Builds the MD5 api_sig per Last.fm spec.
   String _sign(Map<String, String> params, String sharedSecret) {
@@ -83,10 +96,10 @@ class LastFmApiClient {
 
     body['api_sig'] = _sign(body, sharedSecret);
 
-    final response = await http.post(
-      Uri.parse(LastFmConfig.baseUrl),
-      body: body,
-    );
+    final uri = Uri.parse(LastFmConfig.baseUrl);
+    final response = _httpClient != null
+        ? await _httpClient.post(uri, body: body)
+        : await http.post(uri, body: body);
 
     return _parse(response);
   }
@@ -99,15 +112,35 @@ class LastFmApiClient {
       ..['api_key'] = apiKey
       ..['format'] = 'json';
 
-    final response = await http.get(
-      Uri.parse(LastFmConfig.baseUrl).replace(queryParameters: query),
-    );
+    final uri = Uri.parse(LastFmConfig.baseUrl).replace(queryParameters: query);
+    final response = _httpClient != null
+        ? await _httpClient.get(uri)
+        : await http.get(uri);
 
     return _parse(response);
   }
 
   Map<String, dynamic> _parse(http.Response response) {
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      // Last.fm returns structured JSON error bodies on 4xx responses (such as
+      // HTTP 403 with {"error": 33, "message": "...Pro subscription..."}).
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic> && decoded.containsKey('error')) {
+          final errorCode = (decoded['error'] as num?)?.toInt();
+          if (errorCode != null) {
+            throw LastFmApiException(
+              errorCode,
+              decoded['message'] as String? ??
+                  'HTTP ${response.statusCode}: ${response.reasonPhrase}',
+            );
+          }
+        }
+      } on LastFmApiException {
+        rethrow;
+      } catch (_) {
+        // Non-JSON error body; fall through to status-code exception.
+      }
       throw LastFmApiException(
         response.statusCode,
         'HTTP ${response.statusCode}: ${response.reasonPhrase}',
@@ -117,7 +150,7 @@ class LastFmApiClient {
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     if (data.containsKey('error')) {
       throw LastFmApiException(
-        data['error'] as int,
+        (data['error'] as num).toInt(),
         data['message'] as String? ?? 'Unknown Last.fm error',
       );
     }

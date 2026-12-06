@@ -40,6 +40,7 @@ class DiscoverySnapshotCache {
   static const maxEntryBytes = 4 * 1024 * 1024;
   static const youtubeTtl = Duration(hours: 6);
   static const lastfmTtl = Duration(hours: 24);
+  static const listenbrainzTtl = Duration(hours: 24);
   static const spotifyTtl = Duration(hours: 24);
 
   Future<Directory> _root() async =>
@@ -252,12 +253,14 @@ Map<String, dynamic> _mix(LokalDiscoveryMix m) => {
   'title': m.title,
   'author': m.author,
   'artworkUrl': m.artworkUrl,
+  if (m.tracks.isNotEmpty) 'tracks': m.tracks.map(_track).toList(),
 };
 LokalDiscoveryMix _readMix(Map<String, dynamic> v) => LokalDiscoveryMix(
   id: _string(v['id']),
   title: _string(v['title']),
   author: _string(v['author']),
   artworkUrl: _string(v['artworkUrl']),
+  tracks: _readList(v['tracks'], _readTrack) ?? const [],
 );
 
 Map<String, dynamic> _category(LokalDiscoveryCategory c) => {
