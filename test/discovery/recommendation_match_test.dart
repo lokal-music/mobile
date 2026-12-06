@@ -161,4 +161,100 @@ void main() {
     expect(queries.first, 'Estelle American Boy');
     expect(queries.length, lessThanOrEqualTo(6));
   });
+
+  test('apostrophes normalize so contractions match without apostrophes', () {
+    expect(recommendationKey("Don't Stop"), 'dont stop');
+    expect(recommendationKey('Dont Stop'), 'dont stop');
+    expect(recommendationKey('Don’t Stop'), 'dont stop');
+    expect(
+      _match(_song('Fleetwood Mac', "Don't Stop"), [
+        _song('Fleetwood Mac', 'Dont Stop'),
+      ]),
+      isNotNull,
+    );
+  });
+
+  test('multi-artist credits match individual and reordered collaborators', () {
+    expect(
+      _match(_song('Calvin Harris & Dua Lipa', 'One Kiss'), [
+        _song('Calvin Harris', 'One Kiss'),
+      ]),
+      isNotNull,
+    );
+    expect(
+      _match(_song('AVAION, Sofiya Nzau', 'Wacuka'), [
+        _song('Sofiya Nzau, AVAION', 'Wacuka'),
+      ]),
+      isNotNull,
+    );
+    expect(
+      _match(_song('Artist A / Artist B', 'Track'), [
+        _song('Artist B', 'Track'),
+      ]),
+      isNotNull,
+    );
+    expect(
+      _match(_song('Artist A x Artist B', 'Track'), [
+        _song('Artist A', 'Track'),
+      ]),
+      isNotNull,
+    );
+    expect(
+      _match(_song('Artist A vs. Artist B', 'Track'), [
+        _song('Artist A', 'Track'),
+      ]),
+      isNotNull,
+    );
+  });
+
+  test('non-structural catalogue tags are stripped while versions stay distinct', () {
+    expect(searchTitle('Midnight (Radio Edit)'), 'Midnight');
+    expect(searchTitle('Midnight (Single)'), 'Midnight');
+    expect(searchTitle('Midnight (Deluxe)'), 'Midnight');
+    expect(searchTitle('Midnight (Deluxe Edition)'), 'Midnight');
+    expect(searchTitle('Midnight (Bonus Track)'), 'Midnight');
+    expect(titleKey('Midnight (Radio Edit)'), 'midnight');
+    expect(titleKey('Midnight (Deluxe Edition)'), 'midnight');
+    expect(
+      _match(_song('Artist', 'Midnight'), [
+        _song('Artist', 'Midnight (Deluxe Edition)'),
+      ]),
+      isNotNull,
+    );
+    expect(
+      _match(_song('Artist', 'Midnight'), [
+        _song('Artist', 'Midnight (Radio Edit)'),
+      ]),
+      isNotNull,
+    );
+    // Structural version tags remain distinct recordings.
+    for (final variant in [
+      'Midnight (Remix)',
+      'Midnight (Live)',
+      'Midnight (Cover)',
+      'Midnight (Acoustic)',
+      'Midnight (Instrumental)',
+      'Midnight (Sped Up)',
+      'Midnight (Slowed)',
+    ]) {
+      expect(
+        _match(_song('Artist', 'Midnight'), [_song('Artist', variant)]),
+        isNull,
+        reason: variant,
+      );
+    }
+  });
+
+  test('recommendationQueries puts distinct title variants before secondary artists', () {
+    final queries = recommendationQueries(
+      _song('Artist A, Artist B feat. Guest', '流線 - ryusen'),
+    );
+    // The first 3 queries must include the bilingual title variants with the
+    // lead artist so callers using .take(3) never drop them.
+    expect(queries.take(3).toList(), [
+      'Artist A 流線 - ryusen',
+      'Artist A ryusen',
+      'Artist A 流線',
+    ]);
+  });
 }

@@ -88,6 +88,8 @@ http.Response jsonResponse(Object data, {int status = 200}) => http.Response(
 Matcher get discoveryFailure => isA<DiscoveryException>();
 
 void main() {
+  setUp(DiscoveryAddon.clearSearchCache);
+
   group('guest YouTube Music catalog', () {
     test(
       'real request shape, metadata extraction, dedupe and source URL',
@@ -589,7 +591,7 @@ void main() {
         expect(result.single.duration, isNull);
         expect(result.single.sourceUrl, isNull);
         empty = true;
-        expect(await addon.search('x'), isEmpty);
+        expect(await addon.search('y'), isEmpty);
       },
     );
 
@@ -858,6 +860,178 @@ void main() {
       );
       expect(cancelled, isTrue);
       await controller.close();
+    });
+  });
+
+  group('addon search caching, deduplication, concurrency and retries', () {
+    test('caches non-empty search results and never caches empty results', () async {
+      var requests = 0;
+      var returnTracks = false;
+      final client = MockClient((request) async {
+        requests++;
+        expect(request.url.path, '/search');
+        if (!returnTracks) {
+          return jsonResponse({'tracks': []});
+        }
+        return jsonResponse({
+          'tracks': [
+            {'id': 't1', 'title': 'Cached Song', 'artist': 'Artist'},
+          ],
+        });
+      });
+      addTearDown(client.close);
+      final addon = DiscoveryAddon(
+        DiscoveryHttp(client),
+        endpoint: 'https://cache-addon.example',
+        configId: 'cache-test',
+      );
+
+      // Empty result must NOT be cached.
+      expect(await addon.search('Cached Song'), isEmpty);
+      expect(requests, 1);
+
+      // Next call hits the network again and populates the cache.
+      returnTracks = true;
+      final firstHit = await addon.search('Cached Song');
+      expect(firstHit, hasLength(1));
+      expect(firstHit.single.id, 't1');
+      expect(requests, 2);
+
+      // Subsequent calls with same/normalized query hit the cache.
+      final secondHit = await addon.search('  cached   song  ');
+      expect(secondHit, hasLength(1));
+      expect(secondHit.single.id, 't1');
+      expect(requests, 2);
+    });
+
+    test('deduplicates concurrent in-flight searches and isolates caller cancel', () async {
+      var requests = 0;
+      final response = Completer<http.Response>();
+      final client = MockClient((request) async {
+        requests++;
+        expect(request.url.path, '/search');
+        return response.future;
+      });
+      addTearDown(client.close);
+      final addon = DiscoveryAddon(
+        DiscoveryHttp(client),
+        endpoint: 'https://dedup-addon.example',
+        configId: 'dedup-test',
+      );
+
+      final cancelA = Completer<void>();
+      final callA = addon.search('Shared Query', cancel: cancelA.future);
+      final callB = addon.search('  shared   query ');
+      await Future<void>.delayed(Duration.zero);
+      expect(requests, 1);
+
+      // Cancelling caller A must not abort caller B.
+      cancelA.complete();
+      await expectLater(callA, throwsA(discoveryFailure));
+
+      response.complete(
+        jsonResponse({
+          'tracks': [
+            {'id': 'shared-1', 'title': 'Shared', 'artist': 'Artist'},
+          ],
+        }),
+      );
+      final resultB = await callB;
+      expect(resultB, hasLength(1));
+      expect(resultB.single.id, 'shared-1');
+      expect(requests, 1);
+    });
+
+    test('limits concurrent searches per addon to at most 2', () async {
+      var active = 0;
+      var maxObserved = 0;
+      final started = <String>[];
+      final completers = <String, Completer<http.Response>>{};
+      final client = MockClient((request) async {
+        final q = request.url.queryParameters['q']!;
+        started.add(q);
+        active++;
+        if (active > maxObserved) maxObserved = active;
+        final gate = completers.putIfAbsent(q, () => Completer<http.Response>());
+        try {
+          return await gate.future;
+        } finally {
+          active--;
+        }
+      });
+      addTearDown(client.close);
+      final addon = DiscoveryAddon(
+        DiscoveryHttp(client),
+        endpoint: 'https://limit-addon.example',
+        configId: 'limit-test',
+      );
+
+      final f1 = addon.search('query-1');
+      final f2 = addon.search('query-2');
+      final f3 = addon.search('query-3');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(started, ['query-1', 'query-2']);
+      expect(maxObserved, 2);
+
+      completers['query-1']!.complete(
+        jsonResponse({
+          'tracks': [
+            {'id': '1', 'title': 'One', 'artist': 'A'},
+          ],
+        }),
+      );
+      await f1;
+      await Future<void>.delayed(Duration.zero);
+
+      expect(started, ['query-1', 'query-2', 'query-3']);
+      expect(maxObserved, 2);
+
+      completers['query-2']!.complete(
+        jsonResponse({
+          'tracks': [
+            {'id': '2', 'title': 'Two', 'artist': 'A'},
+          ],
+        }),
+      );
+      completers['query-3']!.complete(
+        jsonResponse({
+          'tracks': [
+            {'id': '3', 'title': 'Three', 'artist': 'A'},
+          ],
+        }),
+      );
+      expect((await f2).single.id, '2');
+      expect((await f3).single.id, '3');
+      expect(maxObserved, 2);
+    });
+
+    test('resolve retries once on HTTP 504', () async {
+      var attempts = 0;
+      final client = MockClient((request) async {
+        attempts++;
+        expect(request.url.path, '/stream/track-504');
+        if (attempts == 1) {
+          return http.Response('Gateway Timeout', 504);
+        }
+        return jsonResponse({'url': 'https://cdn.example/recovered.flac'});
+      });
+      addTearDown(client.close);
+      final addon = DiscoveryAddon(
+        DiscoveryHttp(client),
+        endpoint: 'https://retry-addon.example',
+      );
+      final resolved = await addon.resolve(
+        DiscoveryTrack(
+          id: 'track-504',
+          title: 'Title',
+          artist: 'Artist',
+          source: DiscoverySource.addon,
+          addonBase: addon.base,
+        ),
+      );
+      expect(attempts, 2);
+      expect(resolved.url.toString(), 'https://cdn.example/recovered.flac');
     });
   });
 }

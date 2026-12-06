@@ -167,19 +167,57 @@ void main() {
     expect(await waiting, 42);
   });
 
-  test('first genuine timeout cools unhealthy provider temporarily', () {
+  test('default cooldown requires two consecutive transient failures and lasts 30s', () {
     final guard = OnlineAddonCooldown();
     final start = DateTime.utc(2026, 10, 31);
-    guard.failed(
-      'w-unhealthy', const DiscoveryException('Automatic source timed out.'),
-      now: start,
+    const timeout = DiscoveryException('Automatic source timed out.');
+    // First strike does not blacklist the provider.
+    guard.failed('w-unhealthy', timeout, now: start);
+    expect(guard.shouldSkip('w-unhealthy', now: start), isFalse);
+    // Second consecutive transient failure opens the 30s cooldown.
+    guard.failed('w-unhealthy', timeout, now: start.add(const Duration(seconds: 5)));
+    expect(
+      guard.shouldSkip('w-unhealthy', now: start.add(const Duration(seconds: 6))),
+      isTrue,
     );
-    expect(guard.shouldSkip('w-unhealthy', now: start), isTrue);
-    expect(guard.shouldSkip(
-      'w-unhealthy', now: start.add(const Duration(seconds: 46)),
-    ), isFalse);
+    expect(
+      guard.shouldSkip('w-unhealthy', now: start.add(const Duration(seconds: 36))),
+      isFalse,
+    );
     guard.succeeded('w-unhealthy');
     expect(guard.shouldSkip('w-unhealthy', now: start), isFalse);
+  });
+
+  test('HTTP 429 and DASH timeout count as transient failures in OnlineAddonCooldown', () {
+    final guard = OnlineAddonCooldown();
+    final start = DateTime.utc(2026, 10, 31);
+    guard.failed('w-rate-limited', const DiscoveryException('HTTP 429'), now: start);
+    expect(guard.shouldSkip('w-rate-limited', now: start), isFalse);
+    guard.failed(
+      'w-rate-limited',
+      const DiscoveryException('HTTP 429'),
+      now: start.add(const Duration(seconds: 1)),
+    );
+    expect(
+      guard.shouldSkip('w-rate-limited', now: start.add(const Duration(seconds: 2))),
+      isTrue,
+    );
+
+    guard.failed(
+      'w-dash',
+      const DiscoveryException('The DASH recording timed out.'),
+      now: start,
+    );
+    expect(guard.shouldSkip('w-dash', now: start), isFalse);
+    guard.failed(
+      'w-dash',
+      const DiscoveryException('The DASH recording timed out.'),
+      now: start.add(const Duration(seconds: 1)),
+    );
+    expect(
+      guard.shouldSkip('w-dash', now: start.add(const Duration(seconds: 2))),
+      isTrue,
+    );
   });
 
   test('automatic HTTP circuit breaker cools down repeated timeouts only', () {
@@ -493,5 +531,32 @@ void main() {
       ),
       throwsA(isA<StateError>()),
     );
+  });
+
+  test('findDiscoverySourceMatch marks YouTube candidates so Song - Artist matches', () async {
+    final source = OnlineSource(
+      id: 'yt',
+      name: 'YouTube Music',
+      results: (_) async => [
+        const OnlineResult(
+          DiscoveryTrack(
+            id: 'yt-1',
+            title: 'One More Time - Daft Punk',
+            artist: 'Some Uploader Channel',
+            source: DiscoverySource.youtubeMusic,
+          ),
+        ),
+      ],
+      play: (_) async => throw UnimplementedError(),
+    );
+    final matched = await findDiscoverySourceMatch(
+      source: source,
+      candidate: const RecommendationCandidate(
+        title: 'One More Time',
+        artist: 'Daft Punk',
+      ),
+      queries: ['Daft Punk One More Time'],
+    );
+    expect(matched?.id, 'yt-1');
   });
 }

@@ -1835,11 +1835,46 @@ Future<List<OnlineSource>> _playbackSources(
   Map<String, Completer<void>>? automaticAddonAborts,
   void Function(String sourceId)? onHttpAddonStreamReady,
 }) async {
+  // Automatic Discovery should not resurrect native sources behind the
+  // listener's back when their only enabled source is an HTTP add-on.
+  // Explicit online Search selections still have access to native sources.
+  final httpOnly =
+      respectEnabledDiscoverySources &&
+      settings.activeAddons.isNotEmpty &&
+      !settings.youtubeEnabled;
+  final youtubeIncluded =
+      !httpOnly && (selectedSourceId == null || selectedSourceId == 'yt');
+  final monochromeEnabled =
+      !httpOnly &&
+      (selectedSourceId == null || selectedSourceId == 'mono') &&
+      await isMonochromeEnabled();
+  final soundCloudEnabled =
+      !httpOnly &&
+      (selectedSourceId == null || selectedSourceId == 'sc') &&
+      await isSoundCloudEnabled();
+  final morneyeSources = includeMorneye
+      ? await _morneyeSources(
+          morneye,
+          cache,
+          onStatus,
+          cancel: cancel,
+          forDownload: forDownload,
+          downloadQuality: downloadQuality,
+          selectedSourceId: selectedSourceId,
+        )
+      : const <OnlineSource>[];
+  final enabledSourceCount =
+      (youtubeIncluded ? 1 : 0) +
+      (monochromeEnabled ? 1 : 0) +
+      (soundCloudEnabled ? 1 : 0) +
+      settings.activeAddons.length +
+      morneyeSources.length;
+
   // This is a per-request backstop; the entire automatic search + stream
-  // attempt has a shorter shared deadline so three slow requests cannot
-  // accumulate. Manual selection and explicit downloads remain unrestricted.
-  final addonWeb = quickAddonFallback
-      ? DiscoveryHttp(web.client, timeout: const Duration(seconds: 4))
+  // attempt has a shared deadline so slow requests cannot accumulate.
+  // Manual selection and explicit downloads remain unrestricted.
+  final addonWeb = quickAddonFallback && enabledSourceCount > 1
+      ? DiscoveryHttp(web.client, timeout: const Duration(seconds: 6))
       : web;
   Future<void>? addonCancel(String sourceId) {
     if (automaticAddonAborts == null) return cancel;
@@ -1852,13 +1887,6 @@ Future<List<OnlineSource>> _playbackSources(
 
   final registry = DiscoverySourceRegistry(addonWeb, settings);
   final youtube = YoutubeAudio(web);
-  // Automatic Discovery should not resurrect native sources behind the
-  // listener's back when their only enabled source is an HTTP add-on.
-  // Explicit online Search selections still have access to native sources.
-  final httpOnly =
-      respectEnabledDiscoverySources &&
-      settings.activeAddons.isNotEmpty &&
-      !settings.youtubeEnabled;
   final legacyLabels = <String, String>{};
   for (final addon in registry.addons) {
     if (registry.addons
@@ -1870,7 +1898,7 @@ Future<List<OnlineSource>> _playbackSources(
   }
   return PlaybackSourcePriority.order(
     [
-      if (!httpOnly && (selectedSourceId == null || selectedSourceId == 'yt'))
+      if (youtubeIncluded)
         OnlineSource(
           id: 'yt',
           name: 'YouTube Music',
@@ -1890,9 +1918,7 @@ Future<List<OnlineSource>> _playbackSources(
             } : null,
           ),
         ),
-      if (!httpOnly &&
-          (selectedSourceId == null || selectedSourceId == 'mono') &&
-          await isMonochromeEnabled())
+      if (monochromeEnabled)
         OnlineSource(
           id: 'mono',
           name: 'Monochrome',
@@ -1931,9 +1957,7 @@ Future<List<OnlineSource>> _playbackSources(
           },
         ),
       // Built-in SoundCloud source: no HTTP addon or Morneye installation.
-      if (!httpOnly &&
-          (selectedSourceId == null || selectedSourceId == 'sc') &&
-          await isSoundCloudEnabled())
+      if (soundCloudEnabled)
         OnlineSource(
           id: 'sc',
           name: 'SoundCloud',
@@ -2054,16 +2078,7 @@ Future<List<OnlineSource>> _playbackSources(
               return song;
             },
           ),
-      if (includeMorneye)
-        ...await _morneyeSources(
-          morneye,
-          cache,
-          onStatus,
-          cancel: cancel,
-          forDownload: forDownload,
-          downloadQuality: downloadQuality,
-          selectedSourceId: selectedSourceId,
-        ),
+      ...morneyeSources,
     ],
     (source) => source.id,
     aliases: legacyLabels,
@@ -2112,8 +2127,8 @@ String _canonicalOnlineSourceId(String sourceId, DiscoveryTrack track) {
 /// Search playback and manual retries always remain available.
 class OnlineAddonCooldown {
   OnlineAddonCooldown({
-    this.failureThreshold = 1,
-    this.cooldown = const Duration(seconds: 45),
+    this.failureThreshold = 2,
+    this.cooldown = const Duration(seconds: 30),
   });
 
   final int failureThreshold;
@@ -2134,8 +2149,9 @@ class OnlineAddonCooldown {
     if (!sourceId.startsWith('w-')) return;
     final reason = _onlineFailureKind(error);
     if (reason != 'timeout' &&
+        reason != 'addon_dash_timeout' &&
         reason != 'network' &&
-        !{'http_502', 'http_503', 'http_504'}.contains(reason)) {
+        !{'http_429', 'http_502', 'http_503', 'http_504'}.contains(reason)) {
       // Auth/verification and other non-transport errors are not part of a
       // consecutive outage: clear an older failure record.
       _failures.remove(sourceId);
@@ -2161,7 +2177,7 @@ Future<T> boundedAutomaticAddonAttempt<T>(
   Future<T> Function() acquire, {
   required void Function() abort,
   Future<void>? streamReady,
-  Duration budget = const Duration(seconds: 3),
+  Duration budget = const Duration(seconds: 8),
 }) async {
   final expired = Completer<T>();
   final timer = Timer(budget, () {
@@ -2340,7 +2356,6 @@ Future<Song> playOnlineTrack(
     }
     return song;
   } catch (error) {
-    _autoHttpAddonCooldown.failed(sourceId, error);
     AppLog.instance.add(
       '[OnlineSource] playback failed source=${onlineSourceLogLabel(sourceId)} '
       'stage=prepare mode=${forDownload ? 'download' : 'playback'} '
@@ -2420,6 +2435,10 @@ Future<DiscoveryTrack?> findDiscoverySourceMatch({
           artist: result.artist,
           album: result.album,
           duration: result.duration,
+          youtube:
+              source.id == 'yt' ||
+              source.id == 'youtube' ||
+              result.source == DiscoverySource.youtubeMusic,
         ),
       );
     } catch (error) {
@@ -2584,8 +2603,7 @@ Future<Song?> findDiscoverySong(
       cancel: cancel,
       respectEnabledDiscoverySources: true,
       stopOnExplicitSpatialFailure: true,
-      quickAddonFallback:
-          settings.activeAddons.length > 1 || settings.youtubeEnabled,
+      quickAddonFallback: true,
       automaticAddonAborts: automaticAddonAborts,
       onHttpAddonStreamReady: (sourceId) {
         final ready = streamLookupReady.putIfAbsent(
@@ -2605,6 +2623,7 @@ Future<Song?> findDiscoverySong(
     // reaches them. Streaming is still selected in user priority order:
     // slower failed searches no longer add separate multi-second waits.
     final preparedHttpSearches = <String, Future<DiscoveryTrack?>>{};
+    final prewarmErrors = <String, Object>{};
     var preparedHttp = false;
     void prepareHttpSearches() {
       if (preparedHttp) return;
@@ -2617,8 +2636,11 @@ Future<Song?> findDiscoverySong(
           candidate: candidate,
           queries: queries,
           checkCancelled: check,
+          // Defer cooldown recording until this source is actually needed;
+          // speculative prewarm aborts or failures on lower-priority add-ons
+          // must not poison cooldown when a higher-priority source succeeds.
           onNoMatchError: (sourceId, error) {
-            _autoHttpAddonCooldown.failed(sourceId, error);
+            prewarmErrors.putIfAbsent(sourceId, () => error);
           },
         ),
       );
@@ -2722,8 +2744,9 @@ Future<Song?> findDiscoverySong(
       if (source.id.startsWith('w-')) prepareHttpSearches();
       DiscoveryTrack? found;
       Future<Song?> attempt() async {
+        final prewarmed = preparedHttpSearches[source.id];
         found =
-            await (preparedHttpSearches[source.id] ??
+            await (prewarmed ??
                 findDiscoverySourceMatch(
                   source: source,
                   candidate: candidate,
@@ -2733,7 +2756,13 @@ Future<Song?> findDiscoverySong(
                     _autoHttpAddonCooldown.failed(source.id, error);
                   },
                 ));
-        if (found == null) return null;
+        if (found == null) {
+          final prewarmError = prewarmErrors.remove(source.id);
+          if (prewarmError != null) {
+            _autoHttpAddonCooldown.failed(source.id, prewarmError);
+          }
+          return null;
+        }
         check();
         // A source abandoned by the automatic deadline must never start
         // playback later when an old network request eventually completes.
@@ -2742,7 +2771,7 @@ Future<Song?> findDiscoverySong(
         final selected = found!.withArtwork(_artworkOf(track));
         // An auto-selected LastWave-compatible add-on may also omit cover
         // metadata. Resolve in parallel with the stream and limit the
-        // additional wait on the automatic fallback path.
+        // additional wait once the stream is ready so playback starts promptly.
         final artworkLookup = source.id.startsWith('w-')
             ? resolveMissingAddonArtwork(
                 selected,
@@ -2751,7 +2780,10 @@ Future<Song?> findDiscoverySong(
             : Future<DiscoveryTrack>.value(selected);
         final acquisitionTimer = Stopwatch()..start();
         final resolved = await source.play(selected);
-        final artwork = await artworkLookup;
+        final artwork = await artworkLookup.timeout(
+          const Duration(milliseconds: 300),
+          onTimeout: () => selected,
+        );
         if (automaticAddonAborts[source.id]?.isCompleted == true) return null;
         // Stop speculative searches that lost the priority race so they do
         // not continue hitting other add-on endpoints after playback is ready.
