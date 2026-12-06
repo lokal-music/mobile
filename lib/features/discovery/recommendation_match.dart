@@ -38,6 +38,8 @@ final _mark = RegExp(r'\p{M}', unicode: true);
 final _letter = RegExp(r'\p{L}', unicode: true);
 final _notWord = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
 
+final _apostrophe = RegExp("['’`´]");
+
 /// Latin accents dropped, and full-width forms ("ＡＢＣ") read as ASCII.
 String foldLatin(String value) {
   final out = StringBuffer();
@@ -56,8 +58,11 @@ String foldLatin(String value) {
 
 /// Desktop's `recommendationKey`: lower case, Latin accents dropped, anything
 /// that isn't a letter or digit a single space.
-String recommendationKey(String? value) =>
-    foldLatin(value ?? '').toLowerCase().replaceAll(_notWord, ' ').trim();
+String recommendationKey(String? value) => foldLatin(value ?? '')
+    .toLowerCase()
+    .replaceAll(_apostrophe, '')
+    .replaceAll(_notWord, ' ')
+    .trim();
 
 /// Desktop's `songKey`: one key per artist and title.
 String recommendationSongKey(String? artist, String? title) =>
@@ -71,9 +76,10 @@ String _stripFeatured(Match match) {
 }
 
 // The same recording under another label: "(2011 Remaster)", "- Remastered
-// 2003", "- Original Mix", "(Mono)". Live, remix, edit... stay different songs.
+// 2003", "- Original Mix", "(Mono)", "(Radio Edit)", "(Deluxe Edition)".
+// Live, remix, acoustic, instrumental, sped up, slowed... stay different songs.
 const _sameRecording =
-    r'(?:(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?|(?:album|single|mono|stereo|lp)\s+version|original\s+mix|mono|stereo)';
+    r'(?:(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?|(?:album|single|mono|stereo|lp)\s+version|original\s+mix|radio\s+edit|single|deluxe(?:\s+edition)?|bonus\s+track|mono|stereo)';
 final _sameRecordingBracket = RegExp(
   '\\s*[(\\[]$_sameRecording[)\\]]',
   caseSensitive: false,
@@ -325,6 +331,9 @@ class RecommendationCandidate {
 }
 
 /// Up to six searches for [candidate]: clean names first, then as given.
+/// Distinct title variants (cleaned, bilingual aliases) are tried with the
+/// primary artist before secondary artist variants so callers taking the first
+/// few queries never drop bilingual or cleaned titles.
 List<String> recommendationQueries(RecommendationCandidate candidate) {
   final artist = candidate.artist.trim();
   final names = <String>{
@@ -336,9 +345,53 @@ List<String> recommendationQueries(RecommendationCandidate candidate) {
     ...recommendationTitles(candidate.title),
   };
   return <String>{
-    for (final title in titles)
-      for (final name in names) '$name $title'.trim(),
+    for (final name in names)
+      for (final title in titles) '$name $title'.trim(),
   }.take(6).toList();
+}
+
+final _multiArtistDelimiter = RegExp(
+  r'\s*(?:,|;)\s*|\s+(?:&|/|x|vs\.?)\s+',
+  caseSensitive: false,
+);
+
+String _cleanArtistKey(String key) => key.replaceFirst(RegExp(r' topic$'), '');
+
+/// Acceptable normalized artist keys for a recording credit, including
+/// individual collaborators split on `,`, `;`, ` & `, ` / `, ` x `, and ` vs. `
+/// while keeping known comma-containing band names intact.
+Set<String> _artistCreditKeys(String? artist) {
+  final raw = (artist ?? '').trim();
+  if (raw.isEmpty) return const {};
+  final main = mainArtist(raw);
+  final lead = leadArtist(raw);
+  final keys = <String>{
+    _cleanArtistKey(recommendationKey(raw)),
+    _cleanArtistKey(recommendationKey(lead)),
+    _cleanArtistKey(recommendationKey(main)),
+  };
+  final lowerMain = main.toLowerCase();
+  String remainder = main;
+  for (final kept in _commaArtists) {
+    final k = kept.toLowerCase();
+    if (lowerMain == k) {
+      remainder = '';
+      break;
+    }
+    if (lowerMain.startsWith('$k,')) {
+      keys.add(_cleanArtistKey(recommendationKey(kept)));
+      remainder = main.substring(kept.length + 1).trim();
+      break;
+    }
+  }
+  if (remainder.isNotEmpty) {
+    for (final part in remainder.split(_multiArtistDelimiter)) {
+      final key = _cleanArtistKey(recommendationKey(part));
+      if (key.isNotEmpty) keys.add(key);
+    }
+  }
+  keys.remove('');
+  return keys;
 }
 
 bool _matchingDuration(Duration? expected, Duration? actual) =>
@@ -359,14 +412,9 @@ T? recommendationMatch<T>(
   final titles = recommendationTitles(candidate.title).map(titleKey).toList();
   final artist = recommendationKey(candidate.artist);
   if (titles.first.isEmpty || artist.isEmpty) return null;
-  String clean(String key) => key.replaceFirst(RegExp(r' topic$'), '');
-  final artistKeys = <String>{
-    artist,
-    clean(recommendationKey(leadArtist(candidate.artist))),
-    recommendationKey(mainArtist(candidate.artist)),
-  }..remove('');
+  final artistKeys = _artistCreditKeys(candidate.artist);
   bool sameArtist(String? name) =>
-      artistKeys.contains(clean(recommendationKey(mainArtist(name))));
+      _artistCreditKeys(name).any(artistKeys.contains);
   final matches = <(T, String?)>[];
   for (final result in results) {
     final found = describe(result);

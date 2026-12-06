@@ -6,6 +6,7 @@ import 'package:flick/features/discovery/discovery_http.dart';
 import 'package:flick/features/discovery/discovery_models.dart';
 import 'package:flick/features/discovery/discovery_registry.dart';
 import 'package:flick/features/discovery/discovery_settings.dart';
+import 'package:flick/features/discovery/discovery_sources.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -50,6 +51,8 @@ DiscoveryTrack pinned({String? id = 'alpha', String? endpoint}) =>
     );
 
 void main() {
+  setUp(DiscoveryAddon.clearSearchCache);
+
   test(
     'search order is saved order, not completion order; tokens stay isolated',
     () async {

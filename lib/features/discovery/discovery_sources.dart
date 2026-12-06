@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:convert';
 
@@ -612,9 +614,91 @@ bool _isAddonPreviewStream(
       reported.inMilliseconds * 2 < expectedDuration.inMilliseconds;
 }
 
+class _InFlightAddonSearch {
+  _InFlightAddonSearch();
+
+  final Completer<void> sharedCancel = Completer<void>();
+  late final Future<List<DiscoveryTrack>> future;
+  int _activeWaiters = 0;
+
+  void attach() {
+    _activeWaiters++;
+  }
+
+  void detachCancelled() {
+    _activeWaiters--;
+    if (_activeWaiters <= 0 && !sharedCancel.isCompleted) {
+      sharedCancel.complete();
+    }
+  }
+}
+
+class _AddonSearchSemaphore {
+  _AddonSearchSemaphore({required this.maxConcurrent});
+
+  final int maxConcurrent;
+  int _active = 0;
+  final Queue<Completer<void>> _waiters = Queue();
+
+  Future<void> acquire({Future<void>? cancel}) async {
+    if (_active < maxConcurrent) {
+      _active++;
+      return;
+    }
+    final slot = Completer<void>();
+    _waiters.addLast(slot);
+    if (cancel == null) {
+      await slot.future;
+      return;
+    }
+    var cancelled = false;
+    unawaited(
+      cancel.then((_) {
+        if (!slot.isCompleted) {
+          cancelled = true;
+          _waiters.remove(slot);
+          slot.completeError(const DiscoveryException('Request cancelled.'));
+        }
+      }),
+    );
+    await slot.future;
+    if (cancelled) throw const DiscoveryException('Request cancelled.');
+  }
+
+  void release() {
+    while (_waiters.isNotEmpty) {
+      final next = _waiters.removeFirst();
+      if (!next.isCompleted) {
+        next.complete();
+        return;
+      }
+    }
+    if (_active > 0) _active--;
+  }
+}
+
 /// Reference-compatible, deliberately limited progressive-audio addon client.
 /// See README.md for the exact supported protocol and credential boundary.
 class DiscoveryAddon {
+  static const Duration _searchCacheTtl = Duration(minutes: 5);
+  static const int _searchCacheMaxEntries = 100;
+  static const int _maxConcurrentSearchesPerAddon = 2;
+
+  static final LinkedHashMap<
+    String,
+    ({List<DiscoveryTrack> tracks, DateTime expiresAt})
+  >
+  _searchCache = LinkedHashMap();
+  static final Map<String, _InFlightAddonSearch> _inFlightSearches = {};
+  static final Map<String, _AddonSearchSemaphore> _addonSemaphores = {};
+
+  @visibleForTesting
+  static void clearSearchCache() {
+    _searchCache.clear();
+    _inFlightSearches.clear();
+    _addonSemaphores.clear();
+  }
+
   DiscoveryAddon(
     this.http, {
     required String endpoint,
@@ -641,6 +725,24 @@ class DiscoveryAddon {
   final String displayName;
   final Map<String, String> settings;
   final String signingKey;
+
+  String get _addonConcurrencyKey => '$base|${configId ?? ''}';
+
+  String _searchCacheKey(String trimmedQuery) {
+    final normalized = trimmedQuery.toLowerCase().replaceAll(
+      RegExp(r'\s+'),
+      ' ',
+    );
+    final sortedSettings = settings.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final settingsKey = sortedSettings
+        .map((e) => '${e.key}=${e.value}')
+        .join('&');
+    final authScope = _token.isEmpty && signingKey.isEmpty
+        ? ''
+        : '${_token.hashCode}:${signingKey.hashCode}';
+    return '$_addonConcurrencyKey|$settingsKey|$authScope|$normalized';
+  }
 
   /// A provider may use a custom quality value with an explicitly Atmos-
   /// labeled option. Inspect that manifest label only if the selected ID is
@@ -766,117 +868,213 @@ class DiscoveryAddon {
     if (trimmed.length > 200) {
       throw const DiscoveryException('Search is limited to 200 characters.');
     }
-    final json = await _get(
-      ['search'],
-      query: {...settings, 'q': trimmed},
-      cancel: cancel,
-      intent: 'stream',
+    final cacheKey = _searchCacheKey(trimmed);
+    final now = DateTime.now();
+    final cached = _searchCache[cacheKey];
+    if (cached != null) {
+      if (now.isBefore(cached.expiresAt)) {
+        _searchCache.remove(cacheKey);
+        _searchCache[cacheKey] = cached;
+        return cached.tracks;
+      }
+      _searchCache.remove(cacheKey);
+    }
+
+    var inFlight = _inFlightSearches[cacheKey];
+    if (inFlight != null && inFlight.sharedCancel.isCompleted) {
+      inFlight = null;
+    }
+    if (inFlight == null) {
+      final created = _InFlightAddonSearch();
+      inFlight = created;
+      _inFlightSearches[cacheKey] = created;
+      created.future =
+          _executeSearch(
+            trimmed,
+            cacheKey: cacheKey,
+            cancel: created.sharedCancel.future,
+          ).whenComplete(() {
+            if (identical(_inFlightSearches[cacheKey], created)) {
+              _inFlightSearches.remove(cacheKey);
+            }
+          });
+    }
+    inFlight.attach();
+    if (cancel == null) return inFlight.future;
+
+    final result = Completer<List<DiscoveryTrack>>();
+    var settled = false;
+    unawaited(
+      cancel.then((_) {
+        if (settled) return;
+        settled = true;
+        inFlight!.detachCancelled();
+        if (!result.isCompleted) {
+          result.completeError(const DiscoveryException('Request cancelled.'));
+        }
+      }),
     );
-    // HTTP add-on providers may nest their catalogue in "data".
-    final nested = json['data'];
-    final rows =
-        json['tracks'] ??
-        (nested is Map ? nested['tracks'] : null) ??
-        json['results'] ??
-        json['items'];
-    if (rows is! List) {
-      throw const DiscoveryException(
-        'The addon search response must contain a tracks array.',
+    unawaited(
+      inFlight.future.then(
+        (tracks) {
+          if (settled) return;
+          settled = true;
+          if (!result.isCompleted) result.complete(tracks);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (settled) return;
+          settled = true;
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      ),
+    );
+    return result.future;
+  }
+
+  Future<List<DiscoveryTrack>> _executeSearch(
+    String trimmed, {
+    required String cacheKey,
+    required Future<void> cancel,
+  }) async {
+    final semaphore = _addonSemaphores.putIfAbsent(
+      _addonConcurrencyKey,
+      () => _AddonSearchSemaphore(
+        maxConcurrent: _maxConcurrentSearchesPerAddon,
+      ),
+    );
+    await semaphore.acquire(cancel: cancel);
+    try {
+      final json = await _get(
+        ['search'],
+        query: {...settings, 'q': trimmed},
+        cancel: cancel,
+        intent: 'stream',
       );
-    }
-    final tracks = <String, DiscoveryTrack>{};
-    for (final row in rows.take(500)) {
-      if (row is! Map<String, dynamic>) continue;
-      final id = discoveryText(row['id'], maxLength: 1024);
-      final title = discoveryText(row['title']);
-      if (id == null || title == null || id == '.' || id == '..') continue;
-      Uri? sourceUrl;
-      final source = discoveryText(row['sourceURL'], maxLength: 8192);
-      if (source != null) {
-        try {
-          sourceUrl = requireHttps(source);
-        } on DiscoveryException {
-          /* optional metadata */
-        }
+      // HTTP add-on providers may nest their catalogue in "data".
+      final nested = json['data'];
+      final rows =
+          json['tracks'] ??
+          (nested is Map ? nested['tracks'] : null) ??
+          json['results'] ??
+          json['items'];
+      if (rows is! List) {
+        throw const DiscoveryException(
+          'The addon search response must contain a tracks array.',
+        );
       }
-      // BitChord's wire format uses artworkURL and albumArtworkURL.
-      // Invalid/unsafe URLs must not be fetched by the player.
-      String? artwork;
-      for (final key in [
-        'artworkURL',
-        'albumArtworkURL',
-        'artworkUrl',
-        'albumArtworkUrl',
-        'coverUrl',
-        'thumbnailUrl',
-      ]) {
-        final candidate = discoveryText(row[key], maxLength: 8192);
-        if (candidate == null) continue;
-        try {
-          final imageUrl = requireHttps(candidate);
-          // The configured add-on itself may be on a private network, but an
-          // arbitrary search result must not point the image fetch at a
-          // different local/private host.
-          if (imageUrl.origin != base.origin) {
-            final host = imageUrl.host.toLowerCase();
-            if (InternetAddress.tryParse(host) != null ||
-                !host.contains('.') ||
-                host.endsWith('.') ||
-                const [
-                  '.localhost',
-                  '.local',
-                  '.internal',
-                  '.lan',
-                  '.home',
-                ].any(host.endsWith))
-              continue;
+      final tracks = <String, DiscoveryTrack>{};
+      for (final row in rows.take(500)) {
+        if (row is! Map<String, dynamic>) continue;
+        final id = discoveryText(row['id'], maxLength: 1024);
+        final title = discoveryText(row['title']);
+        if (id == null || title == null || id == '.' || id == '..') continue;
+        Uri? sourceUrl;
+        final source = discoveryText(row['sourceURL'], maxLength: 8192);
+        if (source != null) {
+          try {
+            sourceUrl = requireHttps(source);
+          } on DiscoveryException {
+            /* optional metadata */
           }
-          artwork = imageUrl.toString();
-          break;
-        } on DiscoveryException {
-          // Artwork is optional; an invalid URL never fails the search.
+        }
+        // BitChord's wire format uses artworkURL and albumArtworkURL.
+        // Invalid/unsafe URLs must not be fetched by the player.
+        String? artwork;
+        for (final key in [
+          'artworkURL',
+          'albumArtworkURL',
+          'artworkUrl',
+          'albumArtworkUrl',
+          'coverUrl',
+          'thumbnailUrl',
+        ]) {
+          final candidate = discoveryText(row[key], maxLength: 8192);
+          if (candidate == null) continue;
+          try {
+            final imageUrl = requireHttps(candidate);
+            // The configured add-on itself may be on a private network, but an
+            // arbitrary search result must not point the image fetch at a
+            // different local/private host.
+            if (imageUrl.origin != base.origin) {
+              final host = imageUrl.host.toLowerCase();
+              if (InternetAddress.tryParse(host) != null ||
+                  !host.contains('.') ||
+                  host.endsWith('.') ||
+                  const [
+                    '.localhost',
+                    '.local',
+                    '.internal',
+                    '.lan',
+                    '.home',
+                  ].any(host.endsWith)) {
+                continue;
+              }
+            }
+            artwork = imageUrl.toString();
+            break;
+          } on DiscoveryException {
+            // Artwork is optional; an invalid URL never fails the search.
+          }
+        }
+        tracks.putIfAbsent(
+          id,
+          () => DiscoveryTrack(
+            id: id,
+            title: title,
+            artist: discoveryText(row['artist']) ?? 'Artist not supplied',
+            album: discoveryText(row['album']),
+            duration: discoveryDuration(row['duration']),
+            source: DiscoverySource.addon,
+            addonBase: base,
+            addonId: configId,
+            sourceName: displayName,
+            sourceUrl: sourceUrl,
+            artwork: artwork,
+            catalogueQuality: discoveryText(
+              row['audioQuality'] ?? row['audio_quality'] ?? row['quality'],
+              maxLength: 40,
+            ),
+            catalogueCodec: providerAudioCodec(row),
+            catalogueBitDepth: providerAudioInteger(
+              row,
+              const [
+                'bitDepth',
+                'bit_depth',
+                'bitsPerSample',
+                'bits_per_sample',
+              ],
+              min: 8,
+              max: 64,
+            ),
+            catalogueSampleRate: providerAudioSampleRate(row),
+            // Retain security-relevant fields with inline URLs, not just the URL.
+            inlineStream: row['streamURL'] == null
+                ? null
+                : {...row, 'url': row['streamURL']},
+          ),
+        );
+        if (tracks.length == 50) break;
+      }
+      if (rows.isNotEmpty && tracks.isEmpty) {
+        throw const DiscoveryException(
+          'The addon returned tracks without usable ids and titles.',
+        );
+      }
+      final result = tracks.values.toList(growable: false);
+      if (result.isNotEmpty) {
+        _searchCache.remove(cacheKey);
+        _searchCache[cacheKey] = (
+          tracks: result,
+          expiresAt: DateTime.now().add(_searchCacheTtl),
+        );
+        while (_searchCache.length > _searchCacheMaxEntries) {
+          _searchCache.remove(_searchCache.keys.first);
         }
       }
-      tracks.putIfAbsent(
-        id,
-        () => DiscoveryTrack(
-          id: id,
-          title: title,
-          artist: discoveryText(row['artist']) ?? 'Artist not supplied',
-          album: discoveryText(row['album']),
-          duration: discoveryDuration(row['duration']),
-          source: DiscoverySource.addon,
-          addonBase: base,
-          addonId: configId,
-          sourceName: displayName,
-          sourceUrl: sourceUrl,
-          artwork: artwork,
-          catalogueQuality: discoveryText(
-            row['audioQuality'] ?? row['audio_quality'] ?? row['quality'],
-            maxLength: 40,
-          ),
-          catalogueCodec: providerAudioCodec(row),
-          catalogueBitDepth: providerAudioInteger(
-            row,
-            const ['bitDepth', 'bit_depth', 'bitsPerSample', 'bits_per_sample'],
-            min: 8,
-            max: 64,
-          ),
-          catalogueSampleRate: providerAudioSampleRate(row),
-          // Retain security-relevant fields with inline URLs, not just the URL.
-          inlineStream: row['streamURL'] == null
-              ? null
-              : {...row, 'url': row['streamURL']},
-        ),
-      );
-      if (tracks.length == 50) break;
+      return result;
+    } finally {
+      semaphore.release();
     }
-    if (rows.isNotEmpty && tracks.isEmpty) {
-      throw const DiscoveryException(
-        'The addon returned tracks without usable ids and titles.',
-      );
-    }
-    return tracks.values.toList(growable: false);
   }
 
   Future<ResolvedDiscoveryAudio> resolve(
@@ -931,9 +1129,11 @@ class DiscoveryAddon {
       // An upstream minting failure can be transient. Re-sign exactly one
       // fresh request, but never retry an authentication or quota failure.
       if (!error.message.contains('HTTP 502') &&
-          !error.message.contains('HTTP 503'))
+          !error.message.contains('HTTP 503') &&
+          !error.message.contains('HTTP 504')) {
         rethrow;
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
       response = await fetchStream();
     }
     return parseStream(response, expectedDuration: track.duration);

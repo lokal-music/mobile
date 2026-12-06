@@ -3,6 +3,7 @@ import 'package:flick/core/utils/album_match.dart';
 
 import 'dart:collection';
 
+import 'package:flick/services/graceful_http_client.dart';
 import 'package:flick/services/queue_pre_resolver.dart';
 import 'package:flick/features/discovery/discovery_artwork.dart';
 import 'package:flick/features/discovery/discovery_http.dart';
@@ -598,31 +599,43 @@ Future<Song?> prepareCatalogueTrack(
       onStatus: onStatus,
       cancel: cancel,
     );
-  final client = http.Client();
+  final client = GracefulHttpClient();
   try {
     final sources = await onlineSources(client, onStatus: onStatus);
     final source = sources.where((s) => s.id == sourceId).firstOrNull;
-    if (source == null)
+    if (source == null) {
       throw const DiscoveryException(
         'The selected playback source is unavailable.',
       );
-    final rows = await source
-        .search('${track.metadata.artist} ${track.metadata.title}')
-        .timeout(const Duration(seconds: 15));
-    final found = recommendationMatch(
-      discoveryCandidate(track.metadata),
-      rows,
-      (row) => RecommendationCandidate(
-        title: row.title,
-        artist: row.artist,
-        album: row.album,
-        duration: row.duration,
-      ),
-    );
-    if (found == null)
+    }
+    final candidate = discoveryCandidate(track.metadata);
+    final queries = recommendationQueries(candidate).take(3).toList();
+    DiscoveryTrack? found;
+    for (final query in queries) {
+      final rows = await source
+          .search(query)
+          .timeout(const Duration(seconds: 15));
+      found = recommendationMatch(
+        candidate,
+        rows,
+        (row) => RecommendationCandidate(
+          title: row.title,
+          artist: row.artist,
+          album: row.album,
+          duration: row.duration,
+          youtube:
+              source.id == 'yt' ||
+              source.id == 'youtube' ||
+              row.source == DiscoverySource.youtubeMusic,
+        ),
+      );
+      if (found != null) break;
+    }
+    if (found == null) {
       throw const DiscoveryException(
         'This recording was not found on the selected source.',
       );
+    }
     return await playOnlineTrack(
       sourceId,
       found.withArtwork(track.metadata.artworkUrl),
