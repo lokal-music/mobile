@@ -988,16 +988,21 @@ class MainActivity: FlutterActivity() {
                         isCasting?.let { putExtra("isCasting", it) }
                         isNativeChromecast?.let { putExtra("isNativeChromecast", it) }
                         call.argument<Boolean>("castBuffering")?.let { putExtra("castBuffering", it) }
+                        call.argument<Boolean>("castTransferActive")?.let { putExtra("castTransferActive", it) }
                         call.argument<Boolean>("isRemotePlayback")?.let { putExtra("isRemotePlayback", it) }
                         isLive?.let { putExtra("isLive", it) }
                         castDeviceName?.let { putExtra("castDeviceName", it) }
                         castVolume?.let { putExtra("castVolume", it) }
                         color?.let { putExtra("color", it) }
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
+                    try {
+                        if (MusicNotificationService.isRunning || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                            startService(intent)
+                        } else {
+                            startForegroundService(intent)
+                        }
+                    } catch (e: Exception) {
+                        Log.w("MusicNotification", "updateNotification start failed: ${e.message}")
                     }
                     result.success(null)
                 }
@@ -1309,7 +1314,7 @@ class MainActivity: FlutterActivity() {
 
         // Chromecast: discovery via MediaRouter, control via RemoteMediaClient.
         if (castController == null) {
-            castController = CastController(this)
+            castController = CastController(applicationContext)
             castController!!.start()
         }
         castController?.onEvent = { event -> emitCastEvent(event) }

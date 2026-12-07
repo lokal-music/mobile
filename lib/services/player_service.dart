@@ -1329,6 +1329,7 @@ class PlayerService {
     _castingService.remoteVolumeNotifier.addListener(_onRemoteVolumeChanged);
     _castingService.isActiveNotifier.addListener(_onRemoteVolumeChanged);
     _castingService.isPreparingNotifier.addListener(_onRemoteVolumeChanged);
+    _castingService.activeTransferNotifier.addListener(_onRemoteVolumeChanged);
     isPlayingNotifier.addListener(_onRemoteVolumeChanged);
     isBufferingNotifier.addListener(_onRemoteVolumeChanged);
     isNetworkLoadingNotifier.addListener(_onRemoteVolumeChanged);
@@ -3132,9 +3133,16 @@ class PlayerService {
   }
 
   void _onAudioInterruptionEvent(AudioInterruptionEvent event) {
+    // Audio is playing on a remote Cast/DLNA/Sonos receiver, not the phone.
+    // Local Android/iOS audio focus losses (lock sounds, notifications, other
+    // apps) must never pause remote playback.
+    if (_castingService.isActive) {
+      _wasPlayingBeforeAudioInterruption = false;
+      _isDucked = false;
+      return;
+    }
     if (Platform.isIOS &&
-        (_castingService.isActive ||
-            IosLocalAudioRequests.lifecycle.phase.value ==
+        (IosLocalAudioRequests.lifecycle.phase.value ==
                 LocalAudioPhase.lost ||
             IosLocalAudioRequests.lifecycle.phase.value ==
                 LocalAudioPhase.recovering ||
@@ -3560,6 +3568,7 @@ class PlayerService {
   // HiBy-forced onto the sole DIRECT slot, killing our native stream.
   bool get _isAnchorEligiblePath =>
       Platform.isAndroid &&
+      !_castingService.isActive &&
       currentEngineType.usesRustBackend &&
       currentEngineType != AudioEngineType.dapInternalHighRes &&
       !(Uac2PreferencesService.isAndroidMixerUsbSelectedSync &&
@@ -4870,6 +4879,8 @@ class PlayerService {
           isNetworkLoadingNotifier.value ||
           _castingService.isPreparingNotifier.value
         ),
+        castTransferActive:
+            active && _castingService.activeTransferNotifier.value,
         isNativeChromecast:
             _castingService.activeDevice?.backend == CastBackend.chromecast,
         castDeviceName: _castingService.activeDevice?.name,
@@ -4925,6 +4936,7 @@ class PlayerService {
       _debugLog('Failed to extract notification color: $e');
     }
 
+    final casting = _castingService.isActive;
     await _notificationService.updateNotification(
       song: song,
       isPlaying: isPlayingNotifier.value,
@@ -4933,9 +4945,15 @@ class PlayerService {
       isShuffle: isShuffleNotifier.value,
       isFavorite: isFav,
       color: notificationColor,
-      isCasting: _castingService.isActive,
+      isCasting: casting,
       isNativeChromecast:
           _castingService.activeDevice?.backend == CastBackend.chromecast,
+      castBuffering: casting &&
+          (isBufferingNotifier.value ||
+              isNetworkLoadingNotifier.value ||
+              _castingService.isPreparingNotifier.value),
+      castTransferActive:
+          casting && _castingService.activeTransferNotifier.value,
       castDeviceName: _castingService.activeDevice?.name,
       castVolumePercent: _castingService.remoteVolumeNotifier.value == null
           ? null
@@ -6919,6 +6937,12 @@ class PlayerService {
             // remote ownership first would make pause() pause the receiver instead.
             if (_playbackManager.hasAttachedEngine)
               await _playbackManager.pause();
+            if (Platform.isAndroid && _audioSessionConfigured) {
+              try {
+                final session = await AudioSession.instance;
+                await session.setActive(false);
+              } catch (_) {}
+            }
             isPlayingNotifier.value = false;
             _wasPlayingBeforeAudioInterruption = false;
             _updatePriorityAnchor();
@@ -9606,6 +9630,9 @@ class PlayerService {
     _castingService.remoteVolumeNotifier.removeListener(_onRemoteVolumeChanged);
     _castingService.isActiveNotifier.removeListener(_onRemoteVolumeChanged);
     _castingService.isPreparingNotifier.removeListener(_onRemoteVolumeChanged);
+    _castingService.activeTransferNotifier.removeListener(
+      _onRemoteVolumeChanged,
+    );
     isPlayingNotifier.removeListener(_onRemoteVolumeChanged);
     isBufferingNotifier.removeListener(_onRemoteVolumeChanged);
     isNetworkLoadingNotifier.removeListener(_onRemoteVolumeChanged);

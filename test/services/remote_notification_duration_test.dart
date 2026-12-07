@@ -37,14 +37,16 @@ void main() {
       expect(calls.last.arguments, containsPair('isPlaying', true));
       await service.updateCastState(
         isCasting: true, isNativeChromecast: true,
-        isPlaying: false, castBuffering: false,
+        isPlaying: false, castBuffering: false, castTransferActive: true,
       );
       expect(calls.last.arguments, containsPair('isPlaying', false));
       expect(calls.last.arguments, containsPair('castBuffering', false));
+      expect(calls.last.arguments, containsPair('castTransferActive', true));
       // A volume-only update must not invent a pause or buffering transition.
       await service.updateCastState(isCasting: true, castVolumePercent: 40);
       expect(calls.last.arguments, isNot(contains('isPlaying')));
       expect(calls.last.arguments, isNot(contains('castBuffering')));
+      expect(calls.last.arguments, isNot(contains('castTransferActive')));
     } finally {
       await service.hideNotification();
       messenger.setMockMethodCallHandler(channel, null);

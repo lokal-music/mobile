@@ -401,8 +401,10 @@ class CastController(private val context: Context) {
         val client = connectedSession?.remoteMediaClient
         val status = client?.mediaStatus
         reportedIdentity.update(status?.mediaInfo)
+        val currentSession = castContext?.sessionManager?.currentCastSession
         return mapOf(
-            "connected" to (connectedSession?.isConnected == true || castContext?.sessionManager?.currentCastSession?.isConnected == true),
+            "connected" to (connectedSession?.isConnected == true || currentSession?.isConnected == true),
+            "connecting" to (connectedSession?.isConnecting == true || currentSession?.isConnecting == true),
             "name" to (connectedSession?.castDevice?.friendlyName ?: mediaRouter.selectedRoute.name.toString()),
             "trackId" to reportedIdentity.trackId,
             "loadId" to reportedIdentity.loadId,
