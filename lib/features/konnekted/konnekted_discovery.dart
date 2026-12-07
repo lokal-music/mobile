@@ -60,9 +60,34 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'konnekted_releases.dart';
+import 'library/artist_follow_store.dart';
+
 /// Home's Discovery tab, with opt-in provider-native YouTube Music shelves.
 
-enum KonnektedDiscoverySource { listenbrainz, youtube, spotify, lastfm }
+enum KonnektedDiscoverySource { listenbrainz, youtube, spotify, lastfm, releases }
+
+/// Pull-to-refresh entry point for whichever Discovery tab is active.
+Future<void> refreshKonnektedDiscovery(
+  WidgetRef ref, {
+  ArtistFollowStore? followStore,
+}) async {
+  final source = ref.read(konnektedDiscoveryProvider).source;
+  switch (source) {
+    case KonnektedDiscoverySource.releases:
+      final follows = followStore ?? ArtistFollowStore.instance;
+      await follows.load();
+      await ref
+          .read(konnektedReleasesProvider.notifier)
+          .check(follows.followedNames);
+    case KonnektedDiscoverySource.spotify:
+      await ref.read(konnektedSpotifyDiscoveryProvider.notifier).refresh();
+    case KonnektedDiscoverySource.listenbrainz:
+    case KonnektedDiscoverySource.youtube:
+    case KonnektedDiscoverySource.lastfm:
+      await ref.read(konnektedDiscoveryProvider.notifier).load(refresh: true);
+  }
+}
 
 typedef ListenBrainzDiscoveryAccount = ({String username, String? token});
 
@@ -630,14 +655,13 @@ class KonnektedDiscoveryNotifier extends Notifier<KonnektedDiscoveryState> {
       return;
     }
 
-    if (source == KonnektedDiscoverySource.spotify) {
-      // Spotify shelves are owned by konnektedSpotifyDiscoveryProvider.
+    if (source == KonnektedDiscoverySource.spotify ||
+        source == KonnektedDiscoverySource.releases) {
+      // Spotify and Releases own their own providers.
       // Keep the selection stable; never fall through into Last.fm loading.
       _account = null;
       _page = 0;
-      state = const KonnektedDiscoveryState(
-        source: KonnektedDiscoverySource.spotify,
-      );
+      state = KonnektedDiscoveryState(source: source);
       return;
     }
 
