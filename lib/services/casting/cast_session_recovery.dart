@@ -41,7 +41,9 @@ bool didDlnaTrackFinish({
   Duration? elapsedSinceLastPlayingPoll,
   Duration tolerance = const Duration(seconds: 3),
 }) {
-  if (transportState != 'STOPPED' || !wasPlaying || lastDuration <= Duration.zero) {
+  final ended =
+      transportState == 'STOPPED' || transportState == 'NO_MEDIA_PRESENT';
+  if (!ended || !wasPlaying || lastDuration <= Duration.zero) {
     return false;
   }
   final threshold = lastDuration - tolerance;

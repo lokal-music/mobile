@@ -86,9 +86,12 @@ class CastController(private val context: Context) {
         }
         if (pendingRouteId != null && mediaRouter.selectedRoute.id != pendingRouteId) return
         connectedSession = session
-        activeRouteId = mediaRouter.selectedRoute.id
+        val selectedRoute = mediaRouter.selectedRoute
+        if (event != "sessionResumed" || activeRouteId == null || !selectedRoute.isDefault) {
+            activeRouteId = selectedRoute.id
+        }
         connectionMayBeStarting = false
-        attachMediaClientListener(session)
+        attachMediaClientListener(session, clearIdentity = event != "sessionResumed")
         val routeId = activeRouteId
         session.setMessageReceivedCallbacks(receiverNamespace) { _, _, message ->
             try { emit(mapOf("event" to "receiverMessage", "data" to message, "deviceId" to routeId)) } catch (_: Exception) { }
@@ -132,7 +135,9 @@ class CastController(private val context: Context) {
         override fun onSessionResumeFailed(p0: CastSession, p1: Int) = sessionFailed(p1)
         override fun onSessionSuspended(session: CastSession, reason: Int) {
             if (connectedSession !== session) return
-            detachMediaClientListener()
+            // Keep reportedIdentity across brief lock-screen suspensions so a
+            // terminal IDLE/FINISHED status on resume still identifies the track.
+            detachMediaClientListener(clearIdentity = false)
             failMediaReplies()
             emit(mapOf("event" to "sessionSuspended", "deviceId" to activeRouteId))
         }
@@ -188,9 +193,9 @@ class CastController(private val context: Context) {
         handler.post { sink(event) }
     }
 
-    private fun attachMediaClientListener(session: CastSession) {
+    private fun attachMediaClientListener(session: CastSession, clearIdentity: Boolean = true) {
         val client = session.remoteMediaClient ?: return
-        detachMediaClientListener()
+        detachMediaClientListener(clearIdentity = clearIdentity)
         attachedClient = client
         val callback = object : RemoteMediaClient.Callback() {
             override fun onStatusUpdated() {
@@ -200,11 +205,13 @@ class CastController(private val context: Context) {
         }
         mediaClientCallback = callback
         client.registerCallback(callback)
+        // Immediately sync real receiver state on connect/resume.
+        try { client.requestStatus() } catch (_: Exception) {}
         startStatusTicker(client)
     }
 
-    private fun detachMediaClientListener() {
-        reportedIdentity.clear()
+    private fun detachMediaClientListener(clearIdentity: Boolean = true) {
+        if (clearIdentity) reportedIdentity.clear()
         stopStatusTicker()
         val cb = mediaClientCallback
         if (cb != null) attachedClient?.unregisterCallback(cb)
@@ -215,23 +222,34 @@ class CastController(private val context: Context) {
 
     // ponytail: RemoteMediaClient only pushes on status boundaries; a 1s tick
     // keeps the Dart-side position slider moving between them, mirroring the
-    // DLNA polling path.
+    // DLNA polling path. Periodic requestStatus() heartbeats also keep the
+    // Cast control channel warm on Google Home/Nest Hub when the screen locks
+    // and ensure a missed IDLE/FINISHED push is observed promptly.
     private fun startStatusTicker(client: RemoteMediaClient) {
         stopStatusTicker()
+        var ticks = 0
         val tick = object : Runnable {
             override fun run() {
                 if (connectedSession == null) return
-                // The SDK's terminal onStatusUpdated callback may be delayed or
-                // missed while Android is backgrounded. Poll FINISHED/ERROR
-                // until Dart observes it; CastCompletionGate deduplicates by
-                // load ID so an idle receiver cannot skip multiple tracks.
+                ticks++
                 val status = client.mediaStatus
+                val playing = client.isPlaying
+                val buffering = client.isBuffering
                 if (shouldPollCastStatus(
-                        client.isPlaying,
+                        playing,
                         status?.playerState,
                         status?.idleReason
                     )) {
                     emitStatus(client)
+                }
+                val duration = client.streamDuration
+                val position = client.approximateStreamPosition
+                val nearTrackEnd = playing && duration > 0 && position >= duration - 2000L
+                val shouldSyncRemote =
+                    (nearTrackEnd && ticks % 2 == 0) ||
+                    ((playing || buffering) && ticks % 10 == 0)
+                if (shouldSyncRemote) {
+                    try { client.requestStatus() } catch (_: Exception) {}
                 }
                 emitVolumeIfChanged()
                 handler.postDelayed(this, 1000L)
@@ -257,6 +275,7 @@ class CastController(private val context: Context) {
                 "position" to client.approximateStreamPosition,
                 "duration" to client.streamDuration,
                 "playing" to client.isPlaying,
+                "paused" to (client.mediaStatus?.playerState == MediaStatus.PLAYER_STATE_PAUSED),
                 "buffering" to client.isBuffering,
                 "loadId" to reportedIdentity.loadId,
                 "trackId" to reportedIdentity.trackId,
@@ -458,6 +477,7 @@ class CastController(private val context: Context) {
         catch (_: IllegalArgumentException) {
             result.error("CAST_SOURCE", "The receiver needs a reachable HTTP audio source.", null); return
         }
+        reportedIdentity.remember(loadId, trackId)
         command(result) { it.load(request) }
     }
 

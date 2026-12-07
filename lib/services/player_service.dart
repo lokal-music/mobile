@@ -1223,7 +1223,7 @@ class PlayerService {
     final lookup = resolveSelected();
     try {
       if (_castingService.isActive) {
-        await _castingService.delegatePause();
+        await _castingService.delegatePause(forPendingTrack: true);
       } else {
         await IosLocalAudioRequests.wait(
           stopSourceBeforePendingLookup(
@@ -1329,6 +1329,7 @@ class PlayerService {
     _castingService.remoteVolumeNotifier.addListener(_onRemoteVolumeChanged);
     _castingService.isActiveNotifier.addListener(_onRemoteVolumeChanged);
     _castingService.isPreparingNotifier.addListener(_onRemoteVolumeChanged);
+    _castingService.isWantingPlayNotifier.addListener(_onRemoteVolumeChanged);
     _castingService.activeTransferNotifier.addListener(_onRemoteVolumeChanged);
     isPlayingNotifier.addListener(_onRemoteVolumeChanged);
     isBufferingNotifier.addListener(_onRemoteVolumeChanged);
@@ -3263,9 +3264,12 @@ class PlayerService {
         await IosLocalAudioRequests.wait(_configureSystemAudioSession());
         // Android supports request headers natively. Avoid the Dart loopback
         // proxy: a sleeping/unreachable desktop can leave its sockets pending.
+        // PlayerService owns AudioSession focus/interruptions directly so
+        // dual-player crossfade (outgoing.stop() while incoming plays) never
+        // abandons Android audio focus or pauses the incoming track.
         final player = IosLocalAudioPlayers.create(
           useProxyForRequestHeaders: false,
-          handleInterruptions: !Platform.isIOS,
+          handleInterruptions: false,
         );
         _justAudioPlayer = player;
         int? lastEqSessionId;
@@ -4877,7 +4881,8 @@ class PlayerService {
         castBuffering: active && (
           isBufferingNotifier.value ||
           isNetworkLoadingNotifier.value ||
-          _castingService.isPreparingNotifier.value
+          _castingService.isPreparingNotifier.value ||
+          _castingService.isWantingPlayNotifier.value
         ),
         castTransferActive:
             active && _castingService.activeTransferNotifier.value,
@@ -4951,7 +4956,8 @@ class PlayerService {
       castBuffering: casting &&
           (isBufferingNotifier.value ||
               isNetworkLoadingNotifier.value ||
-              _castingService.isPreparingNotifier.value),
+              _castingService.isPreparingNotifier.value ||
+              _castingService.isWantingPlayNotifier.value),
       castTransferActive:
           casting && _castingService.activeTransferNotifier.value,
       castDeviceName: _castingService.activeDevice?.name,
@@ -5145,7 +5151,8 @@ class PlayerService {
     if (_usingRustBackend && currentSong != null) {
       final expectedPath = await _resolveRustPath(currentSong);
       final enginePath = _rustAudioService.currentPath;
-      if (expectedPath != null && enginePath != expectedPath) {
+      if (enginePath == null ||
+          (expectedPath != null && enginePath != expectedPath)) {
         _debugLog(
           '[crossfade] handoff mismatch after early UI handoff: '
           'engineHasSource=${enginePath != null}; reloading ${currentSong.title}',
@@ -5201,7 +5208,8 @@ class PlayerService {
     if (_usingRustBackend && currentSong != null) {
       final expectedPath = await _resolveRustPath(currentSong);
       final enginePath = _rustAudioService.currentPath;
-      if (expectedPath != null && enginePath != expectedPath) {
+      if (enginePath == null ||
+          (expectedPath != null && enginePath != expectedPath)) {
         _debugLog(
           '[crossfade] handoff mismatch: engineHasSource=${enginePath != null}; '
           'reloading ${currentSong.title}',
@@ -9630,6 +9638,9 @@ class PlayerService {
     _castingService.remoteVolumeNotifier.removeListener(_onRemoteVolumeChanged);
     _castingService.isActiveNotifier.removeListener(_onRemoteVolumeChanged);
     _castingService.isPreparingNotifier.removeListener(_onRemoteVolumeChanged);
+    _castingService.isWantingPlayNotifier.removeListener(
+      _onRemoteVolumeChanged,
+    );
     _castingService.activeTransferNotifier.removeListener(
       _onRemoteVolumeChanged,
     );
