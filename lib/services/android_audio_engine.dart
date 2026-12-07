@@ -963,7 +963,10 @@ class AndroidAudioEngine implements AudioEngine {
     if (existing != null) return existing;
     final player = await _createPlayer(
       () async => _secondaryPlayerProvider == null
-          ? just_audio.AudioPlayer(useProxyForRequestHeaders: false)
+          ? just_audio.AudioPlayer(
+              useProxyForRequestHeaders: false,
+              handleInterruptions: false,
+            )
           : await _secondaryPlayerProvider(),
     );
     _secondary = player;
@@ -2023,7 +2026,10 @@ class AndroidAudioEngine implements AudioEngine {
           try {
             preparedStemPlayer = _stemPlayerProvider != null
                 ? await _stemPlayerProvider()
-                : just_audio.AudioPlayer(useProxyForRequestHeaders: false);
+                : just_audio.AudioPlayer(
+                    useProxyForRequestHeaders: false,
+                    handleInterruptions: false,
+                  );
             await preparedStemPlayer.setVolume(0);
             await preparedStemPlayer.setLoopMode(just_audio.LoopMode.off);
             await preparedStemPlayer

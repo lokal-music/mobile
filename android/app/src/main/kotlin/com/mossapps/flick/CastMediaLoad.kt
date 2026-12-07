@@ -40,5 +40,10 @@ internal class CastMediaIdentity {
         loadId = (info.customData?.opt("loadId") as? String)?.takeIf { it.isNotBlank() }
         trackId = if (loadId != null) (info.customData?.opt("trackId") as? String)?.takeIf { it.isNotBlank() } else null
     }
+    fun remember(loadId: String?, trackId: String?) {
+        val cleanLoad = loadId?.takeIf { it.isNotBlank() } ?: return
+        this.loadId = cleanLoad
+        this.trackId = trackId?.takeIf { it.isNotBlank() }
+    }
     fun clear() { loadId = null; trackId = null }
 }

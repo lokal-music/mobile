@@ -92,6 +92,7 @@ class CastingService {
   int _sourceRevision = 0;
   int _sourcePreparations = 0;
   final isPreparingNotifier = ValueNotifier<bool>(false);
+  final isWantingPlayNotifier = ValueNotifier<bool>(false);
   ValueNotifier<bool> get activeTransferNotifier =>
       CastContentServer.instance.activeTransferNotifier;
 
@@ -505,6 +506,7 @@ class CastingService {
     _cancelCcSuspension();
     activeDeviceNotifier.value = null;
     isActiveNotifier.value = false;
+    isWantingPlayNotifier.value = false;
     remoteVolumeNotifier.value = null;
     PlayerService().isBufferingNotifier.value = false;
     PlayerService().isPlayingNotifier.value = false;
@@ -580,8 +582,10 @@ class CastingService {
           ),
           releaseRemote: _releaseCastRemote,
         );
-        ps.isPlayingNotifier.value =
+        final wantPlay =
             previousReceiverStopped && local.wasPlaying && local.song != null;
+        isWantingPlayNotifier.value = wantPlay;
+        ps.isPlayingNotifier.value = wantPlay;
         errorNotifier.value = previousReceiverStopped ? null : 'The previous receiver did not confirm Stop. This receiver is paused to avoid playing on both. Stop the previous receiver separately if necessary.';
         if (local.song != null) unawaited(_presentReceiverSong(local.song!));
         // A volume query is ancillary; its failure cannot undo a confirmed load.
@@ -821,6 +825,7 @@ class CastingService {
     ps.currentSongNotifier.value = song;
     ps.durationNotifier.value = song.duration;
     ps.positionNotifier.value = Duration.zero;
+    isWantingPlayNotifier.value = autoplay;
     ps.isPlayingNotifier.value = autoplay;
     _drainCastCompletion();
     if (dev.backend == CastBackend.chromecast)
@@ -972,6 +977,7 @@ class CastingService {
 
   Future<void> delegatePause() async {
     if (_activeDevice == null) return;
+    isWantingPlayNotifier.value = false;
     if (_activeDevice!.backend == CastBackend.dlna) {
       _dlnaPollRevision++;
       _dlnaWantPlay = false;
@@ -988,6 +994,7 @@ class CastingService {
 
   Future<void> delegateResume() async {
     if (_activeDevice == null) return;
+    isWantingPlayNotifier.value = true;
     if (_activeDevice!.backend == CastBackend.dlna) {
       _dlnaPollRevision++;
       _dlnaWantPlay = true;
@@ -1022,6 +1029,7 @@ class CastingService {
 
   Future<void> delegateStop() async {
     if (_activeDevice == null) return;
+    isWantingPlayNotifier.value = false;
     if (_activeDevice!.backend == CastBackend.dlna) {
       _dlnaWantPlay = false;
       _dlnaRevision++;
@@ -1227,15 +1235,22 @@ class CastingService {
     _lastCcStatus = Map.of(e);
     _drainCastCompletion();
     if (e['finished'] == true) {
-      ps.isBufferingNotifier.value = false;
+      // Keep buffering/wake-lock active while castTrackFinished loads the next
+      // track; if the queue ends or pauses, delegatePause/stop clears it.
       return;
     }
     if (e['sourceError'] == true) {
       errorNotifier.value =
           'The receiver could not play this audio format or reach its source.';
+      isWantingPlayNotifier.value = false;
       ps.isBufferingNotifier.value = false;
       ps.isPlayingNotifier.value = false;
       return;
+    }
+    if (e['paused'] == true) {
+      isWantingPlayNotifier.value = false;
+    } else if (e['playing'] == true) {
+      isWantingPlayNotifier.value = true;
     }
     ps.isBufferingNotifier.value = e['buffering'] == true;
     final position = (e['position'] as num?)?.toInt();

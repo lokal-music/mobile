@@ -21,6 +21,8 @@ class CastOptionsProvider : OptionsProvider {
         return CastOptions.Builder()
             .setReceiverApplicationId("2060B9B3")
             .setCastMediaOptions(media)
+            .setEnableReconnectionService(true)
+            .setResumeSavedSession(true)
             .build()
     }
 
