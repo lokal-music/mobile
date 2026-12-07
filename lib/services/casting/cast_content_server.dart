@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../sources/local_network_access.dart';
@@ -20,12 +21,26 @@ class CastContentServer {
 
   HttpServer? _server;
   int _epoch = 0;
+  int _activeTransfers = 0;
+  final ValueNotifier<bool> activeTransferNotifier = ValueNotifier<bool>(false);
   final Map<String, String> _paths = {};
   final Map<String, Uint8List> _artwork = {};
   final Map<String, _CastRelay> _relays = {};
   final Set<HttpClient> _clients = {};
   final Map<String, ContentType> _types = {};
   final _rand = Random.secure();
+
+  void _beginTransfer() {
+    _activeTransfers++;
+    if (!activeTransferNotifier.value) activeTransferNotifier.value = true;
+  }
+
+  void _endTransfer() {
+    if (_activeTransfers > 0) _activeTransfers--;
+    if (_activeTransfers == 0 && activeTransferNotifier.value) {
+      activeTransferNotifier.value = false;
+    }
+  }
 
   Future<void> syncStagingProtection() async {
     if (!Platform.isAndroid) return;
@@ -183,6 +198,8 @@ class CastContentServer {
 
   Future<void> stop() async {
     ++_epoch;
+    _activeTransfers = 0;
+    if (activeTransferNotifier.value) activeTransferNotifier.value = false;
     _paths.clear();
     _artwork.clear();
     _relays.clear();
@@ -359,6 +376,7 @@ class CastContentServer {
 
     // ponytail: chunked manual copy; StreamedResponse plumbing adds nothing
     // for a LAN-local single consumer.
+    _beginTransfer();
     final raf = await file!.open();
     try {
       await raf.setPosition(start);
@@ -373,7 +391,11 @@ class CastContentServer {
       }
     } finally {
       await raf.close();
-      await req.response.close();
+      try {
+        await req.response.close();
+      } finally {
+        _endTransfer();
+      }
     }
   }
 
@@ -382,9 +404,11 @@ class CastContentServer {
     _CastRelay remote,
     ContentType? mediaType,
   ) async {
+    final trackTransfer = request.method != 'HEAD';
+    if (trackTransfer) _beginTransfer();
     final client = HttpClient()
       ..autoUncompress = false
-      ..connectionTimeout = const Duration(seconds: 10);
+      ..connectionTimeout = const Duration(seconds: 15);
     _clients.add(client);
     var finished = false;
     request.response.done.then<void>(
@@ -440,7 +464,7 @@ class CastContentServer {
         request.response.bufferOutput = false;
         await request.response.flush();
         await request.response.addStream(
-          upstream.timeout(const Duration(seconds: 20)),
+          upstream.timeout(const Duration(seconds: 60)),
         );
       }
     } catch (_) {
@@ -452,7 +476,11 @@ class CastContentServer {
       finished = true;
       client.close(force: true);
       _clients.remove(client);
-      await request.response.close();
+      try {
+        await request.response.close();
+      } finally {
+        if (trackTransfer) _endTransfer();
+      }
     }
   }
 

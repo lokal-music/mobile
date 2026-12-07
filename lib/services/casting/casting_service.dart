@@ -62,6 +62,7 @@ class CastingService {
   bool _dlnaWasPlaying = false;
   Duration _dlnaLastPosition = Duration.zero;
   Duration _dlnaLastDuration = Duration.zero;
+  DateTime? _dlnaLastPollAt;
   Future<void> _dlnaSerial = Future.value();
   String? _dlnaQueueKey;
   bool _dlnaWantPlay = false;
@@ -91,6 +92,8 @@ class CastingService {
   int _sourceRevision = 0;
   int _sourcePreparations = 0;
   final isPreparingNotifier = ValueNotifier<bool>(false);
+  ValueNotifier<bool> get activeTransferNotifier =>
+      CastContentServer.instance.activeTransferNotifier;
 
   void _syncPreparationState() {
     isPreparingNotifier.value =
@@ -608,17 +611,23 @@ class CastingService {
     }
   }
 
-  Future<bool> _nativeCastConnected() async {
+  Future<({bool connected, bool connecting})> _nativeCastConnectionState() async {
     try {
       // A missing or failed probe is not proof that the receiver stopped.
       final status = await _chromecast.sessionInfo().timeout(
         const Duration(seconds: 3),
       );
-      return status['connected'] != false;
+      return (
+        connected: status['connected'] != false,
+        connecting: status['connecting'] == true,
+      );
     } catch (_) {
-      return true;
+      return (connected: true, connecting: false);
     }
   }
+
+  Future<bool> _nativeCastConnected() async =>
+      (await _nativeCastConnectionState()).connected;
 
   void _cancelCcSuspension() {
     _ccSuspensionTimer?.cancel();
@@ -626,7 +635,7 @@ class CastingService {
     _ccSessionRevision++;
   }
 
-  void _scheduleCcSuspensionCheck() {
+  void _scheduleCcSuspensionCheck({int attempt = 0}) {
     _cancelCcSuspension();
     if (!Platform.isAndroid ||
         _activeDevice?.backend != CastBackend.chromecast ||
@@ -636,16 +645,22 @@ class CastingService {
     }
     final device = _activeDevice;
     final revision = _ccSessionRevision;
-    // Temporary SDK suspension must not immediately steal remote ownership.
-    _ccSuspensionTimer = Timer(const Duration(seconds: 10), () {
+    // Temporary SDK suspension (e.g. brief screen-off Wi-Fi roam/power-save)
+    // must not prematurely tear down CastContentServer while CAF is still
+    // reconnecting. Give it a 20s window and keep waiting while isConnecting.
+    _ccSuspensionTimer = Timer(const Duration(seconds: 20), () {
       unawaited(() async {
         if (revision != _ccSessionRevision || !identical(_activeDevice, device))
           return;
-        if (!(await _nativeCastConnected()) &&
-            revision == _ccSessionRevision &&
-            identical(_activeDevice, device)) {
-          _recoverLostChromecast(shutdownConfirmed: false);
+        final state = await _nativeCastConnectionState();
+        if (revision != _ccSessionRevision || !identical(_activeDevice, device))
+          return;
+        if (state.connected) return;
+        if (state.connecting && attempt < 3) {
+          _scheduleCcSuspensionCheck(attempt: attempt + 1);
+          return;
         }
+        _recoverLostChromecast(shutdownConfirmed: false);
       }());
     });
   }
@@ -852,6 +867,7 @@ class CastingService {
         contentType: castAudioContentType(url, song.fileType),
       );
       _completion.commit(loadId);
+      if (autoplay) PlayerService().isBufferingNotifier.value = true;
     } catch (_) {
       // A failed/late reply does not establish what is actually on the TV.
       // Reconcile against native SDK media status, without reviving an old
@@ -1444,6 +1460,7 @@ class CastingService {
         if (info.duration.inMilliseconds > 0) {
           ps.durationNotifier.value = info.duration;
         }
+        ps.isBufferingNotifier.value = info.state == 'TRANSITIONING';
         ps.isPlayingNotifier.value = info.playing;
         // Volume poll is half-rate; each tick is already 2 SOAP calls.
         if ((renderingControlUrl != null ||
@@ -1453,14 +1470,25 @@ class CastingService {
           if (v != null && current()) remoteVolumeNotifier.value = v / 100.0;
         }
         if (!current()) return;
-        final finished =
-            info.state == 'STOPPED' &&
-            _dlnaWasPlaying &&
-            _dlnaLastDuration > Duration.zero &&
-            _dlnaLastPosition >= _dlnaLastDuration - const Duration(seconds: 3);
+        final now = DateTime.now();
+        final finished = didDlnaTrackFinish(
+          transportState: info.state,
+          wasPlaying: _dlnaWasPlaying,
+          wantPlay: _dlnaWantPlay,
+          lastPosition: _dlnaLastPosition,
+          lastDuration: _dlnaLastDuration,
+          elapsedSinceLastPlayingPoll: _dlnaLastPollAt == null
+              ? null
+              : now.difference(_dlnaLastPollAt!),
+        );
         _dlnaWasPlaying = info.playing;
         _dlnaLastPosition = info.position;
         _dlnaLastDuration = info.duration;
+        if (info.playing) {
+          _dlnaLastPollAt = now;
+        } else if (info.state != 'TRANSITIONING') {
+          _dlnaLastPollAt = null;
+        }
         if (finished && currentCastLoadId != null) {
           _completion.observe({
             'finished': true,
@@ -1502,6 +1530,7 @@ class CastingService {
     _dlnaReceiverUri = null;
     _dlnaQueueKey = null;
     _dlnaWasPlaying = false;
+    _dlnaLastPollAt = null;
     _dlnaFailures = 0;
   }
 
@@ -1650,6 +1679,7 @@ class CastingService {
         _dlnaLastPosition = Duration.zero;
         _dlnaLastDuration = song.duration;
         _dlnaWasPlaying = shouldPlay;
+        _dlnaLastPollAt = shouldPlay ? DateTime.now() : null;
         ps.currentSongNotifier.value = song;
         ps.durationNotifier.value = song.duration;
         ps.positionNotifier.value = Duration.zero;

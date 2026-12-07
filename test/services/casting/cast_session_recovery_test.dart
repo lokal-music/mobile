@@ -108,4 +108,53 @@ void main() {
     expect(await recovery, isTrue);
     expect(released, isTrue);
   });
+
+  test('DLNA completion tolerates delayed lock-screen polls near track end', () {
+    expect(
+      didDlnaTrackFinish(
+        transportState: 'STOPPED',
+        wasPlaying: true,
+        wantPlay: true,
+        lastPosition: const Duration(minutes: 3, seconds: 28),
+        lastDuration: const Duration(minutes: 3, seconds: 30),
+      ),
+      isTrue,
+    );
+    // Phone locked and poll was delayed 15s near EOF: last seen at 3:18 of 3:30.
+    expect(
+      didDlnaTrackFinish(
+        transportState: 'STOPPED',
+        wasPlaying: true,
+        wantPlay: true,
+        lastPosition: const Duration(minutes: 3, seconds: 18),
+        lastDuration: const Duration(minutes: 3, seconds: 30),
+        elapsedSinceLastPlayingPoll: const Duration(seconds: 15),
+      ),
+      isTrue,
+    );
+    // Explicit user pause/stop must not auto-advance.
+    expect(
+      didDlnaTrackFinish(
+        transportState: 'STOPPED',
+        wasPlaying: true,
+        wantPlay: false,
+        lastPosition: const Duration(minutes: 3, seconds: 18),
+        lastDuration: const Duration(minutes: 3, seconds: 30),
+        elapsedSinceLastPlayingPoll: const Duration(seconds: 15),
+      ),
+      isFalse,
+    );
+    // Stopped mid-track even with elapsed time should not advance.
+    expect(
+      didDlnaTrackFinish(
+        transportState: 'STOPPED',
+        wasPlaying: true,
+        wantPlay: true,
+        lastPosition: const Duration(minutes: 1, seconds: 0),
+        lastDuration: const Duration(minutes: 3, seconds: 30),
+        elapsedSinceLastPlayingPoll: const Duration(seconds: 20),
+      ),
+      isFalse,
+    );
+  });
 }

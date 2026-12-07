@@ -393,6 +393,8 @@ class NotificationService {
     int? color,
     bool? isCasting,
     bool? isNativeChromecast,
+    bool? castBuffering,
+    bool? castTransferActive,
     String? castDeviceName,
     int? castVolumePercent,
   }) async {
@@ -419,6 +421,10 @@ class NotificationService {
         args['isCasting'] = isCasting;
         args['isNativeChromecast'] = isNativeChromecast ?? false;
         args['castDeviceName'] = castDeviceName;
+        if (castBuffering != null) args['castBuffering'] = castBuffering;
+        if (castTransferActive != null) {
+          args['castTransferActive'] = castTransferActive;
+        }
         if (castVolumePercent != null) args['castVolume'] = castVolumePercent;
       }
 
@@ -437,6 +443,7 @@ class NotificationService {
     bool isNativeChromecast = false,
     bool? isPlaying,
     bool? castBuffering,
+    bool? castTransferActive,
     String? castDeviceName,
     int? castVolumePercent,
   }) async {
@@ -452,6 +459,9 @@ class NotificationService {
       if (castVolumePercent != null) args['castVolume'] = castVolumePercent;
       if (isPlaying != null) args['isPlaying'] = isPlaying;
       if (castBuffering != null) args['castBuffering'] = castBuffering;
+      if (castTransferActive != null) {
+        args['castTransferActive'] = castTransferActive;
+      }
       await _channel.invokeMethod('updateNotification', args);
       _isNotificationVisible = true;
     } catch (e) {

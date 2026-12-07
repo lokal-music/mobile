@@ -145,7 +145,11 @@ class MusicMediaSessionTest {
             putExtra("isPlaying", true)
         }, 0, 1)
         if (Build.VERSION.SDK_INT >= 29) {
-            assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, service.foregroundServiceType)
+            assertEquals(
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+                service.foregroundServiceType
+            )
         }
         repeat(6) { track ->
             // Receiver buffers while the local audio engine is paused.
@@ -187,17 +191,27 @@ class MusicMediaSessionTest {
         service.onStartCommand(Intent().apply {
             putExtra("isPlaying", false)
             putExtra("castBuffering", false)
+            putExtra("castTransferActive", false)
         }, 0, 2)
         assertFalse(wakeHeld())
         assertFalse(wifiHeld())
+        // Active HTTP transfer from CastContentServer holds locks even when
+        // the receiver briefly reports not playing between tracks or while
+        // pre-buffering.
         service.onStartCommand(Intent().apply {
-            putExtra("castBuffering", true)
+            putExtra("castTransferActive", true)
         }, 0, 3)
         assertTrue(wakeHeld())
         assertEquals(Build.VERSION.SDK_INT < 34, wifiHeld())
         service.onStartCommand(Intent().apply {
-            putExtra("isCasting", false)
+            putExtra("castTransferActive", false)
+            putExtra("castBuffering", true)
         }, 0, 4)
+        assertTrue(wakeHeld())
+        assertEquals(Build.VERSION.SDK_INT < 34, wifiHeld())
+        service.onStartCommand(Intent().apply {
+            putExtra("isCasting", false)
+        }, 0, 5)
         assertFalse(wakeHeld())
         assertFalse(wifiHeld())
         assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, service.foregroundServiceType)

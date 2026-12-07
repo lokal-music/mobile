@@ -54,6 +54,9 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
         const val ACTION_DISCONNECT_CAST = "com.mossapps.flick.DISCONNECT_CAST"
 
         private const val PLAYER_CHANNEL = "com.mossapps.flick/player"
+        @Volatile
+        var isRunning: Boolean = false
+            private set
     }
 
     private lateinit var mediaSession: MediaSessionCompat
@@ -72,6 +75,7 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var castWifiLock: WifiManager.WifiLock? = null
     private var castBuffering = false
+    private var castTransferActive = false
 
     private var currentTitle: String = "Unknown"
     private var currentArtist: String = "Unknown Artist"
@@ -186,6 +190,7 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
         setupMediaSession()
@@ -245,12 +250,15 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
                 if (!isCasting) {
                     isNativeChromecast = false
                     castBuffering = false
+                    castTransferActive = false
                 }
             }
             if (it.hasExtra("isNativeChromecast"))
                 isNativeChromecast = it.getBooleanExtra("isNativeChromecast", false)
             if (it.hasExtra("castBuffering"))
                 castBuffering = isCasting && it.getBooleanExtra("castBuffering", false)
+            if (it.hasExtra("castTransferActive"))
+                castTransferActive = isCasting && it.getBooleanExtra("castTransferActive", false)
             if (it.hasExtra("isRemotePlayback")) isRemotePlayback = it.getBooleanExtra("isRemotePlayback", false)
             if (it.hasExtra("isLive")) isLive = it.getBooleanExtra("isLive", false)
             if (it.hasExtra("castDeviceName")) castDeviceName = it.getStringExtra("castDeviceName")
@@ -571,6 +579,7 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         mediaServiceDestroyed = true
         pendingPlayerCommands.clear()
         albumArtGeneration++
@@ -851,7 +860,8 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
             return
         }
 
-        if (isPlaying || (isCasting && castBuffering)) {
+        val castActiveWork = isCasting && (castBuffering || castTransferActive)
+        if (isPlaying || castActiveWork) {
             if (wakeLock == null) {
                 wakeLock = pm.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
@@ -874,7 +884,7 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
 
     @Suppress("DEPRECATION")
     private fun updateCastWifiLock() {
-        if (!isCasting || (!isPlaying && !castBuffering)) {
+        if (!isCasting || (!isPlaying && !castBuffering && !castTransferActive)) {
             releaseCastWifiLock()
             return
         }
@@ -988,11 +998,25 @@ class MusicNotificationService : MediaBrowserServiceCompat() {
 
     private fun promotePlaybackService(notification: Notification) {
         // The sender still serves files and advances the Dart queue while CAF
-        // owns the remote media session. Declare that external-device work
-        // explicitly instead of relying on a paused local playback session.
-        val type = if (isCasting) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        // owns the remote media session, and DLNA/UPnP/Sonos uses Lokal's own
+        // MediaSession. Keep MEDIA_PLAYBACK active alongside CONNECTED_DEVICE
+        // so Android/OEM schedulers preserve media-playback priority and
+        // returning to local playback never adds a new FGS type in background.
+        val type = if (isCasting) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        } catch (error: Exception) {
+            android.util.Log.w(
+                "MusicNotification",
+                "startForeground fallback to notify (type=$type): ${error.message}"
+            )
+            notificationManager.notify(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun buildStartupNotification(): Notification {
