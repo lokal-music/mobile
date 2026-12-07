@@ -26,6 +26,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'konnekted_data.dart';
 import 'konnekted_destination.dart';
+import 'konnekted_discovery.dart';
 import 'konnekted_discovery_view.dart';
 import 'konnekted_style.dart';
 
@@ -105,8 +106,15 @@ class _KonnektedHomeState extends ConsumerState<KonnektedHome> {
       bottom: false,
       child: RefreshIndicator(
         notificationPredicate: (notification) =>
-            _tab == KonnektedHomeTab.local && notification.depth == 0,
+            (_tab == KonnektedHomeTab.local ||
+                _tab == KonnektedHomeTab.discovery) &&
+            notification.depth == 0,
         onRefresh: () async {
+          HapticFeedback.selectionClick();
+          if (_tab == KonnektedHomeTab.discovery) {
+            await refreshKonnektedDiscovery(ref);
+            return;
+          }
           ref.read(konnektedMixRefreshProvider.notifier).refresh();
           await ref.read(konnektedMixesProvider.future);
         },

@@ -33,13 +33,15 @@ import 'discovery_shelf_layout.dart';
 import 'konnekted_data.dart';
 import 'konnekted_destination.dart';
 import 'konnekted_discovery.dart';
+import 'konnekted_releases_view.dart';
 import 'konnekted_style.dart';
+import 'library/artist_follow_store.dart';
 import 'library/lokal_music_detail_page.dart';
 import 'library/lokal_library_kit.dart' show pushLokal;
 import 'library/lokal_online_catalogue.dart';
 
-/// Home's Discovery tab: personalized recommendations from Last.fm,
-/// YouTube Music and Spotify, with source-specific shelves.
+/// Home's Discovery tab: personalized recommendations from ListenBrainz,
+/// YouTube Music, Spotify, Last.fm, and followed-artist Releases.
 class KonnektedDiscoveryView extends ConsumerStatefulWidget {
   const KonnektedDiscoveryView({
     super.key,
@@ -47,6 +49,7 @@ class KonnektedDiscoveryView extends ConsumerStatefulWidget {
     required this.onPlay,
     this.findSong = findDiscoverySong,
     this.pendingSong = discoveryPendingSong,
+    this.followStore,
   });
 
   final ValueChanged<KonnektedDestination> onNavigate;
@@ -64,6 +67,9 @@ class KonnektedDiscoveryView extends ConsumerStatefulWidget {
   /// A queue placeholder for a song you don't have, looked up once it's
   /// coming up; replaced in tests.
   final Song Function(LokalDiscoveryTrack track) pendingSong;
+
+  /// Optional followed-artist store override for tests.
+  final ArtistFollowStore? followStore;
 
   @override
   ConsumerState<KonnektedDiscoveryView> createState() =>
@@ -106,6 +112,7 @@ class _KonnektedDiscoveryViewState
   ) => [for (final id in _layout(source).visible) ...?shelves[id]];
 
   Future<void> _customize(KonnektedDiscoverySource source) async {
+    if (source == KonnektedDiscoverySource.releases) return;
     final provider = source.name;
     var layout = _layout(source);
     var saving = false;
@@ -135,6 +142,7 @@ class _KonnektedDiscoveryViewState
                           KonnektedDiscoverySource.youtube => 'YouTube',
                           KonnektedDiscoverySource.lastfm => 'Last.fm',
                           KonnektedDiscoverySource.spotify => 'Spotify',
+                          KonnektedDiscoverySource.releases => 'Releases',
                         },
                       },
                     ),
@@ -583,6 +591,21 @@ class _KonnektedDiscoveryViewState
     final library = KonnektedLibraryIndex.of(
       ref.watch(konnektedLibraryProvider).value ?? const [],
     );
+    if (source == KonnektedDiscoverySource.releases) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _Header(
+            source: source,
+            onSourceChanged: (next) {
+              unawaited(_selectDiscoverySource(next));
+            },
+            onCustomize: (provider) => unawaited(_customize(provider)),
+          ),
+          KonnektedReleasesView(followStore: widget.followStore),
+        ],
+      );
+    }
     if (source == KonnektedDiscoverySource.spotify) {
       return _buildSpotify(
         context,
@@ -604,7 +627,9 @@ class _KonnektedDiscoveryViewState
             albums.isNotEmpty ||
             artists.isNotEmpty ||
             fresh.isNotEmpty,
-      KonnektedDiscoverySource.youtube || KonnektedDiscoverySource.spotify =>
+      KonnektedDiscoverySource.youtube ||
+      KonnektedDiscoverySource.spotify ||
+      KonnektedDiscoverySource.releases =>
         mixes.isNotEmpty ||
             artists.isNotEmpty ||
             fresh.isNotEmpty ||
@@ -651,16 +676,11 @@ class _KonnektedDiscoveryViewState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _Header(
-          loading: discovery.loading,
           source: source,
           onSourceChanged: (next) {
             unawaited(_selectDiscoverySource(next));
           },
           onCustomize: (provider) => unawaited(_customize(provider)),
-          onRefresh: () {
-            HapticFeedback.selectionClick();
-            ref.read(konnektedDiscoveryProvider.notifier).load(refresh: true);
-          },
         ),
         if (discovery.error != null)
           Padding(
@@ -771,7 +791,8 @@ class _KonnektedDiscoveryViewState
                 'Loading your YouTube Music shelves…',
               ),
               KonnektedDiscoverySource.lastfm ||
-              KonnektedDiscoverySource.spotify => lokalText(
+              KonnektedDiscoverySource.spotify ||
+              KonnektedDiscoverySource.releases => lokalText(
                 'Building your Last.fm recommendations…',
               ),
             },
@@ -783,14 +804,15 @@ class _KonnektedDiscoveryViewState
               title: lokalText('Nothing to recommend yet'),
               message: switch (source) {
                 KonnektedDiscoverySource.listenbrainz => lokalText(
-                  'No ListenBrainz recommendations or playlists are available yet. Submit a few listens, then refresh.',
+                  'No ListenBrainz recommendations or playlists are available yet. Submit a few listens, then pull down to refresh.',
                 ),
                 KonnektedDiscoverySource.youtube => lokalText(
-                  'No YouTube Music recommendations were returned. Refresh to retry.',
+                  'No YouTube Music recommendations were returned. Pull down to refresh.',
                 ),
                 KonnektedDiscoverySource.lastfm ||
-                KonnektedDiscoverySource.spotify => lokalText(
-                  'No Last.fm recommendations are available yet. Scrobble a few songs, then refresh.',
+                KonnektedDiscoverySource.spotify ||
+                KonnektedDiscoverySource.releases => lokalText(
+                  'No Last.fm recommendations are available yet. Scrobble a few songs, then pull down to refresh.',
                 ),
               },
               icon: Icons.auto_awesome_rounded,
@@ -964,18 +986,11 @@ class _KonnektedDiscoveryViewState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _Header(
-          loading: snapshot.isLoading,
           source: KonnektedDiscoverySource.spotify,
           onSourceChanged: (next) {
             unawaited(_selectDiscoverySource(next));
           },
           onCustomize: (provider) => unawaited(_customize(provider)),
-          onRefresh: () {
-            HapticFeedback.selectionClick();
-            unawaited(
-              ref.read(konnektedSpotifyDiscoveryProvider.notifier).refresh(),
-            );
-          },
         ),
         if (snapshot.hasError)
           Padding(
@@ -1150,66 +1165,50 @@ class _KonnektedDiscoveryViewState
   }
 }
 
-/// Compact provider selection, placed immediately under the Home greeting.
+/// Compact provider selection, centered immediately under the Home greeting.
 class _Header extends StatelessWidget {
   const _Header({
-    required this.loading,
     required this.source,
     required this.onSourceChanged,
-    required this.onRefresh,
     required this.onCustomize,
   });
 
-  final bool loading;
   final KonnektedDiscoverySource source;
   final ValueChanged<KonnektedDiscoverySource> onSourceChanged;
   final ValueChanged<KonnektedDiscoverySource> onCustomize;
-  final VoidCallback onRefresh;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 10, 12, 0),
-    child: Row(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: LokalGlass.capsule(
-              thickness: LokalGlassThickness.thin,
-              shadow: false,
-              padding: const EdgeInsets.all(3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final provider in KonnektedDiscoverySource.values)
-                    _ProviderChip(
-                      label: lokalText(switch (provider) {
-                        KonnektedDiscoverySource.listenbrainz => 'ListenBrainz',
-                        KonnektedDiscoverySource.youtube => 'YouTube',
-                        KonnektedDiscoverySource.spotify => 'Spotify',
-                        KonnektedDiscoverySource.lastfm => 'Last.fm',
-                      }),
-                      selected: source == provider,
-                      onTap: () => onSourceChanged(provider),
-                      onLongPress: () => onCustomize(provider),
-                    ),
-                ],
-              ),
-            ),
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+    child: Center(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: LokalGlass.capsule(
+          thickness: LokalGlassThickness.thin,
+          shadow: false,
+          padding: const EdgeInsets.all(3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final provider in KonnektedDiscoverySource.values)
+                _ProviderChip(
+                  label: lokalText(switch (provider) {
+                    KonnektedDiscoverySource.listenbrainz => 'ListenBrainz',
+                    KonnektedDiscoverySource.youtube => 'YouTube',
+                    KonnektedDiscoverySource.spotify => 'Spotify',
+                    KonnektedDiscoverySource.lastfm => 'Last.fm',
+                    KonnektedDiscoverySource.releases => 'Releases',
+                  }),
+                  selected: source == provider,
+                  onTap: () => onSourceChanged(provider),
+                  onLongPress: provider == KonnektedDiscoverySource.releases
+                      ? null
+                      : () => onCustomize(provider),
+                ),
+            ],
           ),
         ),
-        IconButton(
-          tooltip: lokalText('Refresh'),
-          onPressed: loading ? null : onRefresh,
-          icon: loading
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.refresh_rounded),
-        ),
-      ],
+      ),
     ),
   );
 }
@@ -1253,9 +1252,9 @@ class _ProviderChip extends StatelessWidget {
             onLongPress: onLongPress,
             borderRadius: BorderRadius.circular(999),
             child: Container(
-              constraints: const BoxConstraints(minWidth: 60, minHeight: 44),
+              constraints: const BoxConstraints(minHeight: 44),
               alignment: Alignment.center,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
               decoration: BoxDecoration(
                 color: selected ? t.accent : Colors.transparent,
                 borderRadius: BorderRadius.circular(999),
