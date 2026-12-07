@@ -144,6 +144,17 @@ void main() {
       ),
       isFalse,
     );
+    // Some DLNA/UPnP renderers report NO_MEDIA_PRESENT instead of STOPPED.
+    expect(
+      didDlnaTrackFinish(
+        transportState: 'NO_MEDIA_PRESENT',
+        wasPlaying: true,
+        wantPlay: true,
+        lastPosition: const Duration(minutes: 3, seconds: 29),
+        lastDuration: const Duration(minutes: 3, seconds: 30),
+      ),
+      isTrue,
+    );
     // Stopped mid-track even with elapsed time should not advance.
     expect(
       didDlnaTrackFinish(

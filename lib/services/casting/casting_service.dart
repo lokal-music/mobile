@@ -818,7 +818,20 @@ class CastingService {
       if (autoplay) await _dlna.play(control);
       _startDlnaPolling(control, dev.renderingControlUrl);
     } else {
-      await _loadCastSong(song, url, autoplay: autoplay);
+      try {
+        await _loadCastSong(song, url, autoplay: autoplay);
+      } on CastHandoffCancelled {
+        rethrow;
+      } catch (error) {
+        if (!identical(dev, _activeDevice) ||
+            _tearingDown ||
+            (error is PlatformException && error.code == 'CAST_SOURCE')) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        if (!identical(dev, _activeDevice) || _tearingDown) rethrow;
+        await _loadCastSong(song, url, autoplay: autoplay);
+      }
     }
     errorNotifier.value = null;
     _currentSong = song;
@@ -975,20 +988,31 @@ class CastingService {
     }
   }
 
-  Future<void> delegatePause() async {
+  Future<void> delegatePause({bool forPendingTrack = false}) async {
     if (_activeDevice == null) return;
-    isWantingPlayNotifier.value = false;
+    if (!forPendingTrack) isWantingPlayNotifier.value = false;
     if (_activeDevice!.backend == CastBackend.dlna) {
       _dlnaPollRevision++;
-      _dlnaWantPlay = false;
+      if (!forPendingTrack) _dlnaWantPlay = false;
       await _serializeDlna(() async {
-        if (_activeDevice?.backend == CastBackend.dlna)
-          await _dlna.pause(_activeDevice!.controlUrl!);
+        if (_activeDevice?.backend == CastBackend.dlna) {
+          try {
+            await _dlna.pause(_activeDevice!.controlUrl!);
+          } catch (_) {
+            if (!forPendingTrack) rethrow;
+          }
+        }
       });
     } else if (_lastCcStatus?['finished'] != true) {
-      await _chromecast.pause();
+      try {
+        await _chromecast.pause();
+      } catch (_) {
+        if (!forPendingTrack) rethrow;
+      }
     }
-    PlayerService().isBufferingNotifier.value = false;
+    if (!forPendingTrack) {
+      PlayerService().isBufferingNotifier.value = false;
+    }
     PlayerService().isPlayingNotifier.value = false;
   }
 
@@ -1496,13 +1520,14 @@ class CastingService {
               ? null
               : now.difference(_dlnaLastPollAt!),
         );
-        _dlnaWasPlaying = info.playing;
-        _dlnaLastPosition = info.position;
-        _dlnaLastDuration = info.duration;
-        if (info.playing) {
-          _dlnaLastPollAt = now;
-        } else if (info.state != 'TRANSITIONING') {
-          _dlnaLastPollAt = null;
+        if (info.state != 'TRANSITIONING') {
+          _dlnaWasPlaying = info.playing;
+          _dlnaLastPosition = info.position;
+          _dlnaLastDuration = info.duration;
+          _dlnaLastPollAt = info.playing ? now : null;
+        } else if (info.position > Duration.zero) {
+          _dlnaLastPosition = info.position;
+          if (info.duration > Duration.zero) _dlnaLastDuration = info.duration;
         }
         if (finished && currentCastLoadId != null) {
           _completion.observe({
@@ -1866,9 +1891,16 @@ class CastingService {
               next?.url ?? '',
               next == null ? '' : _dlnaMetadata(next),
             );
-            final playing = _dlnaItems
-                .where((e) => e.url == _dlnaReceiverUri)
-                .firstOrNull;
+            final sameSource = CastContentServer.instance.sameSource;
+            final playing =
+                (_dlnaReceiverUri == null
+                    ? null
+                    : _dlnaItems
+                        .where((e) => sameSource(e.url, _dlnaReceiverUri!))
+                        .firstOrNull) ??
+                _dlnaItems
+                    .where((e) => identical(e.occurrence, currentOccurrence))
+                    .firstOrNull;
             _dlnaItems
               ..clear()
               ..addAll([if (playing != null) playing, if (next != null) next]);

@@ -1223,7 +1223,7 @@ class PlayerService {
     final lookup = resolveSelected();
     try {
       if (_castingService.isActive) {
-        await _castingService.delegatePause();
+        await _castingService.delegatePause(forPendingTrack: true);
       } else {
         await IosLocalAudioRequests.wait(
           stopSourceBeforePendingLookup(
