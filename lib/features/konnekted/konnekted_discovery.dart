@@ -1128,6 +1128,11 @@ Future<List<_PlaybackSource>> _morneyeSources(
                     title: song.title,
                     artist: song.artist,
                     album: song.album,
+                    albumArtist: song.albumArtist,
+                    trackNumber: song.trackNumber,
+                    discNumber: song.discNumber,
+                    year: song.year,
+                    genre: song.genre,
                     duration: song.duration,
                     source: DiscoverySource.morneye,
                     addonId: addon.key,
@@ -1629,8 +1634,21 @@ Future<List<_PlaybackSource>> _morneyeSources(
                   'mode': found.atmosDownload ? 'download' : 'playback',
                 });
               final adoptionTimer = Stopwatch()..start();
+              final meta = download.metadata;
+              final enrichedTrack = found.withResolvedMetadata(
+                album: morneyeAlbumName(meta),
+                albumArtist: morneyeAlbumArtist(meta),
+                trackNumber:
+                    ((meta['track_number'] ?? meta['trackNumber']) as num?)
+                        ?.toInt(),
+                discNumber:
+                    ((meta['disc_number'] ?? meta['discNumber']) as num?)
+                        ?.toInt(),
+                year: morneyeYear(meta),
+                genre: morneyeGenre(meta),
+              );
               final adopted = await cache().adopt(
-                found,
+                enrichedTrack,
                 download.file,
                 atmosEncoded: download.atmosEncoded,
                 sourceInfo: download.info,
