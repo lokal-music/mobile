@@ -31,9 +31,8 @@ import 'package:flick/widgets/common/overflow_marquee_title.dart';
 
 import 'package:flick/core/theme/lokal_appearance.dart';
 
-import '../widgets/lyrics_source_button.dart';
+import '../widgets/full_player_lyrics_header.dart';
 import '../widgets/lyrics_file_export.dart';
-import '../widgets/lyrics_save_button.dart';
 import '../widgets/player_panel_stage.dart';
 import '../widgets/motion_art_widget.dart';
 
@@ -2543,65 +2542,27 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
     return Column(
       key: const ValueKey('lyrics'),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Lyrics',
-                style: TextStyle(
-                  fontFamily: _font,
-                  fontSize: 13,
-                  letterSpacing: 0.6,
-                  color: Colors.white.withValues(alpha: 0.6),
-                ),
-              ),
-            ),
-            if (data != null && hasUsableLyrics(data))
-              LyricsSaveButton(
-                key: const ValueKey('save-current-lyrics-file'),
-                saving: _savingLyricsFile,
-                iconColor: Theme.of(context).colorScheme.onSurfaceVariant,
-                onSaveOriginal: () => unawaited(_saveLyricsFile(song, data)),
-                onSaveWithTranslation: _saveTranslatedLyricsAction(song),
-              ),
-            if (hasImmersiveLyrics(data))
-              IconButton(
-                tooltip: 'Space — immersive lyrics',
-                icon: const Icon(
-                  LucideIcons.expand,
-                  color: Colors.white70,
-                  size: 19,
-                ),
-                onPressed: _toggleImmersiveLyrics,
-              ),
-            LyricsSourceButton(
-              selected: _lyricsSource,
-              lyrics: data,
-              song: song,
-              lyricsService: _lyricsService,
-              busy: _lyricsLoading,
-              onSelected: (source) {
-                setState(() => _lyricsSource = source);
-                unawaited(_loadLyrics(force: true));
-              },
-              onRefresh: () =>
-                  unawaited(_loadLyrics(force: true, refreshOnline: true)),
-            ),
-            if (data != null)
-              LyricsSublineButtons(
-                lyrics: data,
-                onChanged: (value) => setState(() => _sublineLyrics = value),
-              ),
-            IconButton(
-              tooltip: 'Search online',
-              icon: const Icon(
-                LucideIcons.search,
-                size: 20,
-                color: Colors.white70,
-              ),
-              onPressed: () => _searchOnline(song),
-            ),
-          ],
+        FullPlayerLyricsHeader(
+          fontFamily: _font,
+          song: song,
+          lyrics: data,
+          selectedSource: _lyricsSource,
+          lyricsService: _lyricsService,
+          lyricsLoading: _lyricsLoading,
+          savingLyricsFile: _savingLyricsFile,
+          onSaveOriginal: data != null
+              ? () => unawaited(_saveLyricsFile(song, data))
+              : null,
+          onSaveWithTranslation: _saveTranslatedLyricsAction(song),
+          onToggleImmersiveLyrics: _toggleImmersiveLyrics,
+          onSourceSelected: (source) {
+            setState(() => _lyricsSource = source);
+            unawaited(_loadLyrics(force: true));
+          },
+          onRefreshSource: () =>
+              unawaited(_loadLyrics(force: true, refreshOnline: true)),
+          onSublineChanged: (value) => setState(() => _sublineLyrics = value),
+          onSearchOnline: () => _searchOnline(song),
         ),
         Expanded(
           child: ShaderMask(
