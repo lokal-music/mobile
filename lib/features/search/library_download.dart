@@ -284,16 +284,15 @@ class LibraryDownloader {
     Song song,
     LyricsData? lyrics,
   ) {
-    final ios = defaultTargetPlatform == TargetPlatform.iOS;
     return rust_metadata.TagEditFields(
       title: song.title,
       artist: song.artist,
-      album: ios ? _album(song.album) : song.album,
-      albumArtist: ios ? _albumArtist(song.albumArtist) : null,
-      trackNumber: ios ? _positive(song.trackNumber) : null,
-      discNumber: ios ? _positive(song.discNumber) : null,
-      genre: ios ? _text(song.genre) : null,
-      year: ios ? _positive(song.year) : null,
+      album: _album(song.album),
+      albumArtist: _albumArtist(song.albumArtist),
+      trackNumber: _positive(song.trackNumber),
+      discNumber: _positive(song.discNumber),
+      genre: _text(song.genre),
+      year: _positive(song.year),
       lyrics: portableLyrics(lyrics),
     );
   }
@@ -741,22 +740,16 @@ class LibraryDownloader {
         ..mediaStoreUri = contentUri
         ..title = prepared.title
         ..artist = prepared.artist
-        ..album = ios
-            ? _album(prepared.album) ?? _album(embedded?.album)
-            : prepared.album
-        ..albumArtist = ios
-            ? _albumArtist(prepared.albumArtist) ??
-                  _albumArtist(embedded?.albumArtist)
-            : null
-        ..trackNumber = ios
-            ? _positive(prepared.trackNumber) ??
-                  _positive(embedded?.trackNumber)
-            : null
-        ..discNumber = ios
-            ? _positive(prepared.discNumber) ?? _positive(embedded?.discNumber)
-            : null
-        ..genre = ios ? _text(prepared.genre) ?? _text(embedded?.genre) : null
-        ..year = ios ? _positive(prepared.year) ?? _positive(embedded?.year) : null
+        ..album = _album(prepared.album) ?? _album(embedded?.album)
+        ..albumArtist =
+            _albumArtist(prepared.albumArtist) ??
+            _albumArtist(embedded?.albumArtist)
+        ..trackNumber =
+            _positive(prepared.trackNumber) ?? _positive(embedded?.trackNumber)
+        ..discNumber =
+            _positive(prepared.discNumber) ?? _positive(embedded?.discNumber)
+        ..genre = _text(prepared.genre) ?? _text(embedded?.genre)
+        ..year = _positive(prepared.year) ?? _positive(embedded?.year)
         ..durationMs = prepared.duration.inMilliseconds
         ..fileType = prepared.atmosEncoded
             ? (prepared.fileType.toUpperCase() == 'AC-4'

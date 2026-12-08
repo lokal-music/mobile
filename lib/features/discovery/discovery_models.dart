@@ -10,6 +10,11 @@ class DiscoveryTrack {
     required this.source,
     this.duration,
     this.album,
+    this.albumArtist,
+    this.trackNumber,
+    this.discNumber,
+    this.year,
+    this.genre,
     this.sourceUrl,
     this.addonBase,
     this.addonId,
@@ -34,6 +39,11 @@ class DiscoveryTrack {
   final DiscoverySource source;
   final Duration? duration;
   final String? album;
+  final String? albumArtist;
+  final int? trackNumber;
+  final int? discNumber;
+  final int? year;
+  final String? genre;
   final Uri? sourceUrl;
   final Uri? addonBase;
 
@@ -72,7 +82,9 @@ class DiscoveryTrack {
 
   DiscoveryTrack requestAtmos({bool downloadOnly = false}) => DiscoveryTrack(
     id: id, title: title, artist: artist, source: source,
-    duration: duration, album: album, sourceUrl: sourceUrl, addonBase: addonBase,
+    duration: duration, album: album, albumArtist: albumArtist,
+    trackNumber: trackNumber, discNumber: discNumber, year: year, genre: genre,
+    sourceUrl: sourceUrl, addonBase: addonBase,
     addonId: addonId, sourceName: sourceName, inlineStream: inlineStream,
     artwork: artwork, atmosAvailable: atmosAvailable,
     atmosCodec: atmosCodec, atmosRequestable: atmosRequestable, atmosRequested: true,
@@ -94,6 +106,11 @@ class DiscoveryTrack {
           source: source,
           duration: duration,
           album: album,
+          albumArtist: albumArtist,
+          trackNumber: trackNumber,
+          discNumber: discNumber,
+          year: year,
+          genre: genre,
           sourceUrl: sourceUrl,
           addonBase: addonBase,
           addonId: addonId,
@@ -111,6 +128,50 @@ class DiscoveryTrack {
           catalogueBitDepth: catalogueBitDepth,
           catalogueSampleRate: catalogueSampleRate,
         );
+
+  /// Fills missing metadata fields from resolved download metadata without
+  /// overwriting non-empty existing values.
+  DiscoveryTrack withResolvedMetadata({
+    String? album,
+    String? albumArtist,
+    int? trackNumber,
+    int? discNumber,
+    int? year,
+    String? genre,
+    String? artwork,
+  }) => DiscoveryTrack(
+    id: id,
+    title: title,
+    artist: artist,
+    source: source,
+    duration: duration,
+    album: (this.album?.trim().isNotEmpty ?? false) ? this.album : album,
+    albumArtist: (this.albumArtist?.trim().isNotEmpty ?? false)
+        ? this.albumArtist
+        : albumArtist,
+    trackNumber: (this.trackNumber ?? 0) > 0 ? this.trackNumber : trackNumber,
+    discNumber: (this.discNumber ?? 0) > 0 ? this.discNumber : discNumber,
+    year: (this.year ?? 0) > 0 ? this.year : year,
+    genre: (this.genre?.trim().isNotEmpty ?? false) ? this.genre : genre,
+    sourceUrl: sourceUrl,
+    addonBase: addonBase,
+    addonId: addonId,
+    sourceName: sourceName,
+    inlineStream: inlineStream,
+    artwork: (this.artwork?.trim().isNotEmpty ?? false)
+        ? this.artwork
+        : artwork,
+    atmosAvailable: atmosAvailable,
+    atmosCodec: atmosCodec,
+    atmosRequestable: atmosRequestable,
+    atmosRequested: atmosRequested,
+    atmosDownload: atmosDownload,
+    catalogueQuality: catalogueQuality,
+    requestedQuality: requestedQuality,
+    catalogueCodec: catalogueCodec,
+    catalogueBitDepth: catalogueBitDepth,
+    catalogueSampleRate: catalogueSampleRate,
+  );
 
   String get key => '${source.name}:$addonId:$addonBase:$id${atmosRequested ? ':atmos' : ''}';
 }

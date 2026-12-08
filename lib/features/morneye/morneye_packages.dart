@@ -22,6 +22,7 @@ import 'morneye_storage.dart';
 import 'morneye_ffmpeg.dart';
 import 'morneye_playback_quality.dart';
 import 'morneye_diagnostics.dart';
+import 'morneye_catalogue_metadata.dart';
 
 /// Morneye add-on packages (.sflx), as desktop's
 /// electron/morneye/packages.js: repositories to install from, installed
@@ -323,17 +324,149 @@ String? morneyeAlbumName(Map track) {
     track['albumName'],
     track['album_title'],
     track['albumTitle'],
+    track['collectionName'],
+    track['release_name'],
+    track['releaseName'],
     if (album is String) album,
     if (album is Map)
       album['name'] ??
           album['title'] ??
           album['album_name'] ??
-          album['albumName'],
+          album['albumName'] ??
+          album['album_title'] ??
+          album['albumTitle'],
   ];
   for (final value in candidates) {
     if (value is String && !_placeholderAlbum(value)) return value.trim();
   }
   return null;
+}
+
+String? morneyeAlbumId(Map track) {
+  final album = track['album'] is Map ? track['album'] as Map : null;
+  for (final value in [
+    track['album_id'],
+    track['albumId'],
+    album?['id'],
+    album?['album_id'],
+    album?['albumId'],
+  ]) {
+    if (value != null && '$value'.trim().isNotEmpty) return '$value'.trim();
+  }
+  final url = '${track['album_url'] ?? track['albumUrl'] ?? ''}';
+  final match = RegExp(r'/albums?/([^/?#]+)', caseSensitive: false).firstMatch(url);
+  if (match == null) return null;
+  try {
+    return Uri.decodeComponent(match.group(1)!);
+  } catch (_) {
+    return match.group(1);
+  }
+}
+
+String? _artistStringOf(Object? value) {
+  if (value is List) {
+    final names = value
+        .map((a) => a is String ? a.trim() : (a is Map ? '${a['name'] ?? ''}'.trim() : ''))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return names.isEmpty ? null : names.join(', ');
+  }
+  if (value is String && value.trim().isNotEmpty) return value.trim();
+  return null;
+}
+
+String? morneyeAlbumArtist(Map track) {
+  final album = track['album'] is Map ? track['album'] as Map : null;
+  return _artistStringOf(track['album_artist']) ??
+      _artistStringOf(track['albumArtist']) ??
+      _artistStringOf(album?['album_artist']) ??
+      _artistStringOf(album?['albumArtist']) ??
+      _artistStringOf(album?['artist']) ??
+      _artistStringOf(album?['artists']);
+}
+
+int? morneyeYear(Map track) {
+  final album = track['album'] is Map ? track['album'] as Map : null;
+  for (final raw in [
+    track['year'],
+    track['release_date'],
+    track['releaseDate'],
+    album?['year'],
+    album?['release_date'],
+    album?['releaseDate'],
+  ]) {
+    if (raw == null) continue;
+    final match = RegExp(r'\b(1[89]\d{2}|20\d{2}|21\d{2})\b').firstMatch('$raw');
+    if (match != null) return int.tryParse(match.group(1)!);
+  }
+  return null;
+}
+
+String? morneyeGenre(Map track) {
+  final album = track['album'] is Map ? track['album'] as Map : null;
+  for (final raw in [
+    track['genre'],
+    track['genres'],
+    album?['genre'],
+    album?['genres'],
+  ]) {
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    if (raw is List) {
+      for (final item in raw) {
+        final text = item is String
+            ? item.trim()
+            : (item is Map ? '${item['name'] ?? ''}'.trim() : '');
+        if (text.isNotEmpty) return text;
+      }
+    }
+  }
+  return null;
+}
+
+bool _hasMeaningfulTrackField(Object? field, Object? value) {
+  if (value == null || value == '' || value == 0) return false;
+  if (value is String && value.trim().isEmpty) return false;
+  if (value is List && value.isEmpty) return false;
+  if ((field == 'album' || field == 'album_name' || field == 'albumName') &&
+      value is String &&
+      _placeholderAlbum(value)) {
+    return false;
+  }
+  return true;
+}
+
+Map<String, Object?> morneyeMergeTrackMetadata(Map base, Map incoming) {
+  final out = <String, Object?>{
+    for (final entry in base.entries) '${entry.key}': entry.value,
+  };
+  for (final entry in incoming.entries) {
+    final key = '${entry.key}';
+    if (!_hasMeaningfulTrackField(key, entry.value)) continue;
+    out[key] = entry.value;
+  }
+  return out;
+}
+
+Map<String, Object?> morneyeFillMissingTrackMetadata(Map base, Map fallback) {
+  final out = <String, Object?>{
+    for (final entry in base.entries) '${entry.key}': entry.value,
+  };
+  for (final entry in fallback.entries) {
+    final key = '${entry.key}';
+    if (!_hasMeaningfulTrackField(key, entry.value)) continue;
+    if (!_hasMeaningfulTrackField(key, out[key])) out[key] = entry.value;
+  }
+  return out;
+}
+
+bool morneyeHasIncompleteAmazonMetadata(Map track) {
+  final trackNo =
+      ((track['track_number'] ?? track['trackNumber']) as num?)?.toInt() ?? 0;
+  return morneyeAlbumName(track) == null ||
+      morneyeAlbumArtist(track) == null ||
+      morneyeYear(track) == null ||
+      trackNo <= 0 ||
+      morneyeGenre(track) == null;
 }
 
 /// Request the original resolution of the *same* Amazon image, rather
@@ -382,6 +515,9 @@ class MorneyeTrack {
     required this.title,
     required this.artist,
     this.album,
+    this.albumId,
+    this.albumArtist,
+    this.genre,
     this.duration,
     this.isrc,
     this.thumbnail,
@@ -402,6 +538,9 @@ class MorneyeTrack {
   final String title;
   final String artist;
   final String? album;
+  final String? albumId;
+  final String? albumArtist;
+  final String? genre;
   final Duration? duration;
   final String? isrc;
   final String? thumbnail;
@@ -582,6 +721,9 @@ class MorneyeTrack {
       title: title.length > 500 ? title.substring(0, 500) : title,
       artist: artists.join(', '),
       album: morneyeAlbumName(track),
+      albumId: morneyeAlbumId(track),
+      albumArtist: morneyeAlbumArtist(track),
+      genre: morneyeGenre(track),
       duration: ms != null && ms > 0
           ? Duration(milliseconds: ms.toInt())
           : null,
@@ -593,9 +735,7 @@ class MorneyeTrack {
       discNumber: (track['disc_number'] ?? track['discNumber']) is num
           ? ((track['disc_number'] ?? track['discNumber']) as num).toInt()
           : null,
-      year: int.tryParse(
-        '${track['release_date'] ?? ''}'.padRight(4).substring(0, 4).trim(),
-      ),
+      year: morneyeYear(track),
       quality:
           (track['audio_quality'] ?? track['audioQuality'] ?? track['quality'])
               ?.toString(),
@@ -1713,11 +1853,12 @@ class MorneyePackages {
         final id = '${entry['id']}';
         final previous = amazonIndex[id];
         if (previous != null) {
+          songs[previous] = morneyeFillMissingTrackMetadata(
+            songs[previous],
+            entry,
+          );
           if (tidalAtmosAvailable(entry) &&
               !tidalAtmosAvailable(songs[previous])) {
-            // Copy only the confirmed mode. A later widget often has empty
-            // artist/title fields which must not destroy the first track's
-            // playback metadata and cached availability context.
             songs[previous] = {
               ...songs[previous],
               'audio_modes': morneyeExplicitAtmosMode(entry),
@@ -1729,8 +1870,17 @@ class MorneyePackages {
       }
       songs.add(entry);
     }
-    _remember(key, songs);
-    return [for (final t in songs.take(limit)) MorneyeTrack.of(t, 'a-$key')];
+    var limited = songs.take(limit).toList();
+    if (amazon && limited.isNotEmpty) {
+      limited = await MorneyeCatalogueMetadata.enrichSearchResults(
+        limited,
+        needsEnrichment: (t) =>
+            morneyeAlbumName(t) == null || morneyeYear(t) == null,
+        merge: morneyeFillMissingTrackMetadata,
+      );
+    }
+    _remember(key, limited);
+    return [for (final t in limited) MorneyeTrack.of(t, 'a-$key')];
   }
 
   // ----------------------------------------------------------------- logins
@@ -2116,6 +2266,110 @@ class MorneyePackages {
               : 'The addon cannot download this track',
         );
       }
+      Future<void> resolveAmazonAlbum() async {
+        if (!amazonProvider ||
+            !morneyeHasIncompleteAmazonMetadata(track) ||
+            !runtime.methods.contains('getAlbum')) {
+          return;
+        }
+        final albumId = morneyeAlbumId(track);
+        if (albumId == null || albumId.isEmpty) return;
+        try {
+          final album = await runtime.invoke('getAlbum', [
+            albumId,
+          ], const Duration(seconds: 30));
+          if (album is! Map) return;
+          final name = morneyeAlbumName({
+            'album_name':
+                album['name'] ??
+                album['title'] ??
+                album['album_name'] ??
+                album['albumName'],
+          });
+          Map? matchedInAlbum;
+          final albumTracks = album['tracks'];
+          if (albumTracks is List) {
+            final trackId = '${track['id'] ?? ''}';
+            final trackName = '${track['name'] ?? track['title'] ?? ''}'
+                .trim()
+                .toLowerCase();
+            for (final item in albumTracks) {
+              if (item is! Map) continue;
+              final itemId = '${item['id'] ?? ''}';
+              final itemName = '${item['name'] ?? item['title'] ?? ''}'
+                  .trim()
+                  .toLowerCase();
+              if ((trackId.isNotEmpty && itemId == trackId) ||
+                  (trackName.isNotEmpty && itemName == trackName)) {
+                matchedInAlbum = item;
+                break;
+              }
+            }
+          }
+          final albumFields = <String, Object?>{
+            if (matchedInAlbum != null) ...{
+              'track_number':
+                  matchedInAlbum['track_number'] ??
+                  matchedInAlbum['trackNumber'],
+              'disc_number':
+                  matchedInAlbum['disc_number'] ?? matchedInAlbum['discNumber'],
+              'isrc': matchedInAlbum['isrc'],
+              'genre': morneyeGenre(matchedInAlbum),
+            },
+            'album': name,
+            'album_name': name,
+            'album_artist':
+                morneyeAlbumArtist({'album': album}) ??
+                _artistStringOf(album['album_artist']) ??
+                _artistStringOf(album['artist']) ??
+                _artistStringOf(album['artists']),
+            'cover_url': album['cover_url'] ?? album['cover_art'],
+            'release_date':
+                album['release_date'] ?? album['releaseDate'] ?? album['year'],
+            'year': morneyeYear(album),
+            'genre': morneyeGenre(album),
+            'total_tracks': album['total_tracks'] ?? album['track_count'],
+            'total_discs': album['total_discs'],
+          };
+          track = morneyeFillMissingTrackMetadata(track, albumFields);
+        } catch (_) {
+          // Keep downloads usable when optional album metadata lookup fails.
+        }
+      }
+
+      await resolveAmazonAlbum();
+      final matchedTrackId =
+          '${available['track_id'] ?? available['trackId'] ?? ''}'.trim();
+      if (amazonProvider &&
+          matchedTrackId.isNotEmpty &&
+          morneyeHasIncompleteAmazonMetadata(track) &&
+          runtime.methods.contains('getTrack')) {
+        try {
+          final amazonTrack = await runtime.invoke('getTrack', [
+            matchedTrackId,
+          ], const Duration(seconds: 30));
+          if (amazonTrack is Map) {
+            track = morneyeMergeTrackMetadata(track, amazonTrack);
+          }
+        } catch (_) {
+          // Optional track metadata lookup must not fail an authorized download.
+        }
+        await resolveAmazonAlbum();
+      }
+      if (amazonProvider && morneyeHasIncompleteAmazonMetadata(track)) {
+        final fallback = await MorneyeCatalogueMetadata.lookupTrack(
+          title: '${track['name'] ?? track['title'] ?? ''}',
+          artist: track['artists'] ?? track['artist'],
+          durationMs:
+              ((track['duration_ms'] ?? track['durationMs']) as num?)
+                  ?.toInt() ??
+              0,
+          timeout: const Duration(seconds: 4),
+        );
+        if (fallback != null) {
+          track = morneyeFillMissingTrackMetadata(track, fallback);
+        }
+      }
       final prepared = {
         ...((available['prepared_context'] ?? available['preparedContext'])
                 as Map? ??
@@ -2307,7 +2561,7 @@ class MorneyePackages {
         // Media3, not Rust/FFmpeg PCM, retains the original encoded data.
         return MorneyeDownload(
           File(file),
-          {...track.cast<String, Object?>(), ...result.cast<String, Object?>()},
+          morneyeMergeTrackMetadata(track, result),
           {'codec': selectedAc4 ? 'ac4' : 'eac3-joc', 'format': 'isomp4'},
           staged,
           atmosEncoded: true,
@@ -2406,7 +2660,7 @@ class MorneyePackages {
       phase('ready');
       return MorneyeDownload(
         File(file),
-        {...track.cast<String, Object?>(), ...result.cast<String, Object?>()},
+        morneyeMergeTrackMetadata(track, result),
         info,
         staged,
       );
