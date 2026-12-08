@@ -468,6 +468,15 @@ class SongRepository {
     });
   }
 
+  Future<String?> getAlbumArtPath(String filePath) async {
+    if (filePath.isEmpty) return null;
+    final existing = await _isar.songEntitys
+        .filter()
+        .filePathEqualTo(filePath)
+        .findFirst();
+    return existing?.albumArtPath;
+  }
+
   Future<void> updateAlbumArtPath(String filePath, String? albumArtPath) async {
     await _isar.writeTxn(() async {
       final existing = await _isar.songEntitys
@@ -484,6 +493,38 @@ class SongRepository {
 
       existing.albumArtPath = albumArtPath;
       await _isar.songEntitys.put(existing);
+    });
+  }
+
+  /// Persists an auto-extracted artwork path only when the DB row does not
+  /// already hold a protected (e.g. custom override or repaired) artwork path.
+  /// Returns the effective path stored in the DB after the transaction.
+  Future<String?> updateAlbumArtPathIfNotProtected(
+    String filePath,
+    String? albumArtPath, {
+    required bool Function(String path) isProtected,
+  }) async {
+    return _isar.writeTxn(() async {
+      final existing = await _isar.songEntitys
+          .filter()
+          .filePathEqualTo(filePath)
+          .findFirst();
+      if (existing == null) {
+        return albumArtPath;
+      }
+
+      final current = existing.albumArtPath;
+      if (current != null && current.isNotEmpty && isProtected(current)) {
+        return current;
+      }
+
+      if (current == albumArtPath) {
+        return albumArtPath;
+      }
+
+      existing.albumArtPath = albumArtPath;
+      await _isar.songEntitys.put(existing);
+      return albumArtPath;
     });
   }
 

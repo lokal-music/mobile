@@ -19,6 +19,7 @@ import 'package:flick/core/utils/library_metadata_placeholders.dart';
 import 'package:flick/services/atmos_diagnostics.dart';
 import 'package:flick/services/lyrics_service.dart';
 import 'package:flick/services/album_art_import_service.dart';
+import 'package:flick/services/artwork_pixel_validation.dart';
 import 'package:flick/services/music_folder_service.dart';
 import 'package:flick/services/music_library_path.dart';
 import 'package:flick/src/rust/api/metadata_editor.dart' as rust_metadata;
@@ -787,16 +788,41 @@ class LibraryDownloader {
         if (prepared.albumArt?.trim().isNotEmpty == true)
           prepared.albumArt!.trim(),
       };
-      for (final image in images) {
-        try {
-          await _cover(
-            savedPath,
-            _withPath(prepared, savedPath).copyWith(folderUri: folderUri),
-            image,
-          );
-          break;
-        } catch (_) {
-          // A failed remote cover must not discard a valid cached one.
+      if (identical(_cover, _applyCover) && images.length > 1) {
+        ValidatedArtwork? best;
+        for (final image in images) {
+          final info = await readLibraryDownloadArtworkInfo(image);
+          if (info == null) continue;
+          if (best == null ||
+              info.shortSide > best.shortSide ||
+              (info.shortSide == best.shortSide &&
+                  info.width * info.height > best.width * best.height)) {
+            best = info;
+          }
+          if (info.shortSide >= 1000) break;
+        }
+        if (best != null) {
+          try {
+            await AlbumArtImportService.instance.applyImageBytesToSong(
+              song: _withPath(prepared, savedPath).copyWith(folderUri: folderUri),
+              bytes: best.bytes,
+            );
+          } catch (_) {
+            // A failed cover write must not discard a saved download.
+          }
+        }
+      } else {
+        for (final image in images) {
+          try {
+            await _cover(
+              savedPath,
+              _withPath(prepared, savedPath).copyWith(folderUri: folderUri),
+              image,
+            );
+            break;
+          } catch (_) {
+            // A failed remote cover must not discard a valid cached one.
+          }
         }
       }
     }

@@ -16,6 +16,12 @@ import '../../src/rust/api/audio_api.dart' as native;
 import '../../src/rust/api/morneye_api.dart' as morneye;
 import '../../services/catalogue_quality.dart';
 import '../../services/atmos_playback_support.dart';
+import 'discovery_artwork.dart'
+    show
+        DiscoveryArtworkKind,
+        DiscoveryArtworkRequest,
+        discoveryImageUrl,
+        sharedDiscoveryArtworkResolver;
 import 'discovery_http.dart';
 import 'discovery_models.dart';
 import 'discovery_sources.dart';
@@ -522,8 +528,14 @@ class DiscoveryPlaybackCache {
     File ready, {
     bool embed = true,
   }) async {
-    final url = Uri.tryParse(track.artwork ?? '');
-    if (url == null || url.scheme != 'https') return null;
+    final originalUrl = discoveryImageUrl(track.artwork);
+    final parsedOriginal = Uri.tryParse(originalUrl);
+    final preferIndependent =
+        RegExp(r'^amazon(?:\b|[-_])', caseSensitive: false)
+            .hasMatch(track.sourceName?.trim() ?? '') ||
+        (parsedOriginal != null &&
+            PlayerArtworkQuality.isAmazonArtworkHost(parsedOriginal.host));
+    if (originalUrl.isEmpty && !preferIndependent) return null;
     final file = File(coverPath(ready.path));
 
     // Providers can return a 200 status with a tiny placeholder for a missing
@@ -532,43 +544,87 @@ class DiscoveryPlaybackCache {
     int bestShortSide = 0;
     int bestArea = 0;
     final coverDeadline = DateTime.now().add(const Duration(seconds: 15));
-    for (final candidate in PlayerArtworkQuality.candidates(track.artwork)) {
-      final remaining = coverDeadline.difference(DateTime.now());
-      if (remaining <= Duration.zero) break;
-      final uri = Uri.tryParse(candidate);
-      if (uri == null || uri.scheme != 'https') continue;
-      try {
-        final output = BytesBuilder(copy: false);
-        await http.transfer(
-          uri,
-          headers: const {'Accept': 'image/*'},
-          maxBytes: _maxCoverBytes,
-          deadline: remaining,
-          onChunk: output.add,
-        );
-        final bytes = output.takeBytes();
-        // A valid JPEG signature alone is not enough: truncated and fake
-        // images must not become permanent embedded artwork.
-        final validated = await validateArtworkBytes(bytes, ensureJpeg: true);
-        if (validated == null) continue;
-        final shortSide = validated.shortSide;
-        final area = validated.width * validated.height;
-        if (shortSide > bestShortSide ||
-            (shortSide == bestShortSide && area > bestArea)) {
-          bestBytes = validated.bytes;
-          bestShortSide = shortSide;
-          bestArea = area;
+
+    Future<void> tryCandidates(String sourceUrl) async {
+      for (final candidate in PlayerArtworkQuality.candidates(sourceUrl)) {
+        final remaining = coverDeadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) break;
+        final uri = Uri.tryParse(candidate);
+        if (uri == null || uri.scheme != 'https') continue;
+        try {
+          final output = BytesBuilder(copy: false);
+          await http.transfer(
+            uri,
+            headers: const {'Accept': 'image/*'},
+            maxBytes: _maxCoverBytes,
+            deadline: remaining,
+            onChunk: output.add,
+          );
+          final bytes = output.takeBytes();
+          // A valid JPEG signature alone is not enough: truncated and fake
+          // images must not become permanent embedded artwork.
+          final validated = await validateArtworkBytes(bytes, ensureJpeg: true);
+          if (validated == null) continue;
+          final shortSide = validated.shortSide;
+          final area = validated.width * validated.height;
+          if (shortSide > bestShortSide ||
+              (shortSide == bestShortSide && area > bestArea)) {
+            bestBytes = validated.bytes;
+            bestShortSide = shortSide;
+            bestArea = area;
+          }
+          // No need to download more variants once this exact image is large
+          // enough for the player. Unknown/signed hosts have only one candidate.
+          if (shortSide >= 1000) break;
+        } catch (_) {
+          // A failed size variant must not discard an earlier valid cover.
         }
-        // No need to download more variants once this exact image is large
-        // enough for the player. Unknown/signed hosts have only one candidate.
-        if (shortSide >= 1000) break;
-      } catch (_) {
-        // A failed size variant must not discard an earlier valid cover.
       }
+    }
+
+    if (preferIndependent &&
+        track.title.trim().isNotEmpty &&
+        track.artist.trim().isNotEmpty) {
+      try {
+        var found = await sharedDiscoveryArtworkResolver
+            .resolve(
+              DiscoveryArtworkRequest(
+                kind: DiscoveryArtworkKind.track,
+                title: track.title,
+                artist: track.artist,
+                exclude: originalUrl,
+              ),
+            )
+            .timeout(const Duration(seconds: 6), onTimeout: () => '');
+        var cover = discoveryImageUrl(found);
+        final albumTitle = track.album?.trim() ?? '';
+        if ((cover.isEmpty || cover == originalUrl) && albumTitle.isNotEmpty) {
+          found = await sharedDiscoveryArtworkResolver
+              .resolve(
+                DiscoveryArtworkRequest(
+                  kind: DiscoveryArtworkKind.album,
+                  title: albumTitle,
+                  artist: track.artist,
+                  exclude: originalUrl,
+                ),
+              )
+              .timeout(const Duration(seconds: 6), onTimeout: () => '');
+          cover = discoveryImageUrl(found);
+        }
+        if (cover.isNotEmpty && cover != originalUrl) {
+          await tryCandidates(cover);
+        }
+      } catch (_) {
+        // Fall back to the provider's own artwork URL below.
+      }
+    }
+
+    if (bestShortSide < 300 && originalUrl.isNotEmpty) {
+      await tryCandidates(originalUrl);
     }
     if (bestBytes == null) return null;
     try {
-      await file.writeAsBytes(bestBytes, flush: true);
+      await file.writeAsBytes(bestBytes!, flush: true);
       // Preserve the selected full-resolution cover when the cached audio is
       // copied into the user's library.
       try {
