@@ -275,6 +275,16 @@ class AlbumArtImportService {
     final file = await _writeCustomArtwork(group.key, bytes);
 
     await _songRepository.updateAlbumArtPaths(filePaths, file.path);
+    for (final path in filePaths) {
+      AlbumArtService.instance.rememberAuthoritativeArtworkPath(
+        path,
+        file.path,
+      );
+    }
+    PlayerService().syncAlbumArtPaths(
+      filePaths: filePaths,
+      albumArtPath: file.path,
+    );
     await _embedInFiles(group.songs, bytes);
 
     return AlbumArtUpdateResult(
@@ -322,6 +332,7 @@ class AlbumArtImportService {
   Future<AlbumArtUpdateResult> applyImageBytesToSong({
     required Song song,
     required Uint8List bytes,
+    bool embed = true,
   }) async {
     if (!_looksLikeImage(bytes)) {
       throw const AlbumArtImportException(
@@ -336,7 +347,17 @@ class AlbumArtImportService {
 
     final file = await _writeCustomArtwork(filePath, bytes);
     await _songRepository.updateAlbumArtPath(filePath, file.path);
-    await _embedInFiles([song], bytes);
+    AlbumArtService.instance.rememberAuthoritativeArtworkPath(
+      filePath,
+      file.path,
+    );
+    PlayerService().syncAlbumArtPaths(
+      filePaths: [filePath],
+      albumArtPath: file.path,
+    );
+    if (embed) {
+      await _embedInFiles([song], bytes);
+    }
 
     return AlbumArtUpdateResult(
       albumName: song.album ?? song.title,
@@ -395,6 +416,12 @@ class AlbumArtImportService {
       file.path,
     );
     if (applied.isNotEmpty) {
+      for (final path in applied) {
+        AlbumArtService.instance.rememberAuthoritativeArtworkPath(
+          path,
+          file.path,
+        );
+      }
       PlayerService().syncAlbumArtPaths(
         filePaths: applied,
         albumArtPath: file.path,

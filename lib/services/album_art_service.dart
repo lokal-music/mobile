@@ -48,6 +48,29 @@ class AlbumArtService {
   ValueListenable<({String source, String path})?> get materializedArtwork =>
       _materializedArtwork;
 
+  /// Whether [path] is a durable override or repaired cover that must never be
+  /// downgraded by automatic embedded-artwork extraction.
+  @visibleForTesting
+  static bool isProtectedArtworkPath(String? path) {
+    if (path == null || path.isEmpty) return false;
+    final normalized = path.replaceAll('\\', '/');
+    final protectedDir =
+        normalized.contains('/album_art_overrides/') ||
+        normalized.contains('/album_art_repairs/');
+    return protectedDir && File(path).existsSync();
+  }
+
+  /// Records an authoritative cover path (such as a downloaded high-res cover
+  /// or user override) in memory so subsequent lookups never fall back to a
+  /// stale extracted thumbnail.
+  void rememberAuthoritativeArtworkPath(
+    String audioSourcePath,
+    String artworkPath,
+  ) {
+    if (audioSourcePath.isEmpty || artworkPath.isEmpty) return;
+    _rememberResolvedPath(audioSourcePath, artworkPath);
+  }
+
   void _rememberResolvedPath(String source, String path) {
     _resolvedPaths[source] = path;
     _materializedArtwork.value = (source: source, path: path);
@@ -203,6 +226,22 @@ class AlbumArtService {
       if (networkKey != null) {
         final persisted = await _cachedNetworkArtwork(networkKey);
         if (persisted != null) return persisted;
+      } else {
+        // A stale in-memory Song (e.g. captured right after download upsert
+        // before the high-res override finished) may pass existingPath == null.
+        // Never overwrite an authoritative override/repair already in the DB.
+        try {
+          final stored = await _songRepository.getAlbumArtPath(audioSourcePath);
+          if (isProtectedArtworkPath(stored)) {
+            PlayerService().syncAlbumArtPaths(
+              filePaths: [audioSourcePath],
+              albumArtPath: stored,
+            );
+            return stored;
+          }
+        } catch (_) {
+          // Uninitialized DB in isolated unit tests: continue normally.
+        }
       }
 
       final raw = await _loadArtworkWithNetworkLimit(
@@ -210,8 +249,8 @@ class AlbumArtService {
         existingPath: existingPath,
       );
       if (raw == null || raw.isEmpty) {
-        await _persistArtworkPath(audioSourcePath, null);
-        return null;
+        final kept = await _persistArtworkPath(audioSourcePath, null);
+        return kept;
       }
 
       // A content-addressed image stays shared by different tracks. A tiny
@@ -229,9 +268,12 @@ class AlbumArtService {
         await _rememberNetworkArtwork(networkKey, cacheKey);
       }
 
-      await _persistArtworkPath(audioSourcePath, cachedFile.path);
+      final effectivePath = await _persistArtworkPath(
+        audioSourcePath,
+        cachedFile.path,
+      );
       unawaited(_pruneIfNeeded(dir));
-      return cachedFile.path;
+      return effectivePath ?? cachedFile.path;
     });
 
     try {
@@ -645,10 +687,11 @@ class AlbumArtService {
     return compute(_normalizeArtworkIsolate, raw);
   }
 
-  Future<void> _persistArtworkPath(
+  Future<String?> _persistArtworkPath(
     String audioSourcePath,
     String? albumArtPath,
   ) async {
+    var effectivePath = albumArtPath;
     try {
       // Network songs keep their cover-art marker in the DB so a cache
       // eviction can always re-resolve; only the in-memory playlist is
@@ -657,17 +700,22 @@ class AlbumArtService {
         Uri.tryParse(audioSourcePath)?.scheme,
       );
       if (!isNetwork) {
-        await _songRepository.updateAlbumArtPath(audioSourcePath, albumArtPath);
+        effectivePath = await _songRepository.updateAlbumArtPathIfNotProtected(
+          audioSourcePath,
+          albumArtPath,
+          isProtected: isProtectedArtworkPath,
+        );
       }
-      if (albumArtPath != null) {
+      if (effectivePath != null) {
         PlayerService().syncAlbumArtPaths(
           filePaths: [audioSourcePath],
-          albumArtPath: albumArtPath,
+          albumArtPath: effectivePath,
         );
       }
     } catch (_) {
       // Best-effort cache persistence should not break rendering.
     }
+    return effectivePath;
   }
 
   String _cacheKey(Uint8List bytes) {

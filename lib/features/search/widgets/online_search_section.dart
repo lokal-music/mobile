@@ -16,6 +16,7 @@ import 'package:flick/features/discovery/discovery_artwork.dart';
 import 'package:flick/features/discovery/discovery_http.dart';
 import 'package:flick/features/discovery/discovery_models.dart';
 import 'package:flick/features/konnekted/konnekted_discovery.dart';
+import 'package:flick/features/player/widgets/player_artwork_quality.dart';
 import 'package:flick/features/search/library_download.dart';
 import 'package:flick/features/search/widgets/online_result_actions.dart';
 import 'package:flick/features/settings/lokal/lokal_settings_group.dart';
@@ -451,25 +452,51 @@ class _OnlineSearchSectionState extends ConsumerState<OnlineSearchSection> {
     }
   }
 
-  /// The cover to save with a song: the source's, else Discovery's lookup.
-  Future<String?> _cover(OnlineResult result) async {
+  /// The cover to save with a song: for Amazon Music prefer an independent
+  /// catalogue cover first (falling back to the source URL), otherwise use the
+  /// source's cover or Discovery's lookup.
+  Future<String?> _cover(OnlineSource source, OnlineResult result) async {
     final url = discoveryImageUrl(result.artwork);
-    if (url.isNotEmpty) return url;
+    final uri = url.isEmpty ? null : Uri.tryParse(url);
+    final preferIndependent =
+        RegExp(r'^amazon(?:\b|[-_])', caseSensitive: false)
+            .hasMatch(source.name.trim()) ||
+        (uri != null && PlayerArtworkQuality.isAmazonArtworkHost(uri.host));
+    if (url.isNotEmpty && !preferIndependent) return url;
     try {
-      final found = await ref
-          .read(discoveryArtworkResolverProvider)
+      final resolver = ref.read(discoveryArtworkResolverProvider);
+      var found = await resolver
           .resolve(
             DiscoveryArtworkRequest(
               kind: DiscoveryArtworkKind.track,
               title: result.track.title,
               artist: result.track.artist,
+              exclude: url,
             ),
           )
-          .timeout(const Duration(seconds: 8));
-      return found.isEmpty ? null : found;
+          .timeout(const Duration(seconds: 8), onTimeout: () => '');
+      var cover = discoveryImageUrl(found);
+      final albumTitle = result.track.album?.trim() ?? '';
+      if (preferIndependent &&
+          (cover.isEmpty || cover == url) &&
+          albumTitle.isNotEmpty) {
+        found = await resolver
+            .resolve(
+              DiscoveryArtworkRequest(
+                kind: DiscoveryArtworkKind.album,
+                title: albumTitle,
+                artist: result.track.artist,
+                exclude: url,
+              ),
+            )
+            .timeout(const Duration(seconds: 8), onTimeout: () => '');
+        cover = discoveryImageUrl(found);
+      }
+      if (cover.isNotEmpty) return cover;
     } catch (_) {
-      return null;
+      // Fall back to the provider's own artwork URL if independent lookup fails.
     }
+    return url.isEmpty ? null : url;
   }
 
   /// Desktop's "Save to library": downloads the song through the same
@@ -509,7 +536,7 @@ class _OnlineSearchSectionState extends ConsumerState<OnlineSearchSection> {
           if (mounted) {
             _progress.update('Saving ${track.title} to your library…');
           }
-          final cover = await _cover(result);
+          final cover = await _cover(source, result);
           return (widget.downloader ?? LibraryDownloader()).save(
             song,
             artwork: cover,
