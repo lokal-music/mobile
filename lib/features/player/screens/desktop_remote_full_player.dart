@@ -368,9 +368,16 @@ class _DesktopRemoteFullPlayerState
                                   48,
                             ),
                           ),
+                          // Reserve enough height for header, title/artist, seek,
+                          // transport, shuffle/repeat and volume rows so the whole
+                          // UI fits without scrolling (volume used to fall below
+                          // the fold). Compact screens use tighter row gaps.
                           math.max(
-                            160.0,
-                            bounds.maxHeight - (wide ? 130 : 345),
+                            120.0,
+                            bounds.maxHeight -
+                                (wide
+                                    ? 130
+                                    : (bounds.maxHeight < 700 ? 420 : 460)),
                           ),
                         );
                         final compact = bounds.maxHeight < 700;
