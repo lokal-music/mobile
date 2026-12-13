@@ -436,7 +436,9 @@ void main() {
     await tester.pumpWidget(app(1));
     await tester.pumpAndSettle();
     final normalExtent = scrollView().controller!.position.maxScrollExtent;
-    expect(normalExtent, greaterThanOrEqualTo(0));
+    expect(normalExtent, 0);
+    expect(scrollView().physics, isA<NeverScrollableScrollPhysics>());
+    expect(find.byIcon(Icons.volume_up_rounded).hitTestable(), findsOneWidget);
 
     await tester.pumpWidget(app(2.8));
     await tester.pumpAndSettle();
@@ -445,6 +447,12 @@ void main() {
       greaterThan(normalExtent),
     );
     expect(scrollView().physics, isA<ClampingScrollPhysics>());
+    await tester.drag(
+      find.byType(SingleChildScrollView).first,
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.volume_up_rounded).hitTestable(), findsOneWidget);
 
     await tester.pumpWidget(app(1));
     await tester.pumpAndSettle();
@@ -452,14 +460,123 @@ void main() {
       scrollView().controller!.position.maxScrollExtent,
       closeTo(normalExtent, 1),
     );
-    await tester.drag(
-      find.byType(SingleChildScrollView).first,
-      const Offset(0, -600),
-    );
-    await tester.pumpAndSettle();
+    expect(scrollView().physics, isA<NeverScrollableScrollPhysics>());
     expect(find.byIcon(Icons.volume_up_rounded).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'remote full player fits every control including volume bar without scrolling on iOS and Android phones',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final profiles = <({
+        String name,
+        Size size,
+        EdgeInsets padding,
+        double textScale,
+        bool fullCover,
+      })>[
+        (
+          name: 'Xiaomi 17 (gesture nav, regular sleeve)',
+          size: const Size(400, 885),
+          padding: const EdgeInsets.only(top: 48, bottom: 32),
+          textScale: 1.0,
+          fullCover: false,
+        ),
+        (
+          name: 'Xiaomi 17 (3-button nav, 1.15x text, full cover)',
+          size: const Size(400, 885),
+          padding: const EdgeInsets.only(top: 48, bottom: 48),
+          textScale: 1.15,
+          fullCover: true,
+        ),
+        (
+          name: 'iPhone 16/17 (Dynamic Island + home indicator)',
+          size: const Size(393, 852),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          textScale: 1.0,
+          fullCover: false,
+        ),
+        (
+          name: 'iPhone 16/17 (full cover)',
+          size: const Size(393, 852),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          textScale: 1.0,
+          fullCover: true,
+        ),
+        (
+          name: 'iPhone SE (compact 667px viewport)',
+          size: const Size(375, 667),
+          padding: const EdgeInsets.only(top: 20, bottom: 0),
+          textScale: 1.0,
+          fullCover: false,
+        ),
+      ];
+
+      for (final profile in profiles) {
+        tester.view.physicalSize = profile.size;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playerProvider.overrideWith(_RemotePlayer.new),
+              lokalRemoteControllerProvider.overrideWith(_RemoteController.new),
+              lokalInitialAppearanceProvider.overrideWithValue(
+                LokalAppearance(fullscreenCover: profile.fullCover),
+              ),
+            ],
+            child: MaterialApp(
+              theme: LokalTheme.build(LokalTokens.themes[LokalThemeId.dark]!),
+              home: Builder(
+                builder: (context) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    padding: profile.padding,
+                    viewPadding: profile.padding,
+                    textScaler: TextScaler.linear(profile.textScale),
+                  ),
+                  child: DesktopRemoteFullPlayer(onClose: () {}),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollView = tester.widget<SingleChildScrollView>(
+          find.byType(SingleChildScrollView).first,
+        );
+        expect(
+          scrollView.controller!.position.maxScrollExtent,
+          0,
+          reason: '${profile.name} should not require scrolling',
+        );
+        expect(
+          scrollView.physics,
+          isA<NeverScrollableScrollPhysics>(),
+          reason: '${profile.name} should disable scrolling when everything fits',
+        );
+
+        final safeBottom = profile.size.height - profile.padding.bottom;
+        final volumeUp = find.byIcon(Icons.volume_up_rounded);
+        final volumeDown = find.byIcon(Icons.volume_down_rounded);
+        expect(volumeUp.hitTestable(), findsOneWidget, reason: profile.name);
+        expect(volumeDown.hitTestable(), findsOneWidget, reason: profile.name);
+        expect(
+          tester.getRect(volumeUp).bottom,
+          lessThanOrEqualTo(safeBottom + 0.5),
+          reason: '${profile.name}: volume bar must stay inside safe viewport',
+        );
+        expect(
+          tester.getRect(find.byType(PlayerTransportControls)).bottom,
+          lessThanOrEqualTo(safeBottom + 0.5),
+          reason: profile.name,
+        );
+        expect(tester.takeException(), isNull, reason: profile.name);
+      }
+    },
+  );
 
   testWidgets('horizontal cover swipes issue remote next, not phone playback', (
     tester,
