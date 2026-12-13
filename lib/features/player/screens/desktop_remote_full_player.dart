@@ -358,27 +358,15 @@ class _DesktopRemoteFullPlayerState
                             LokalLayout.isLandscapeTablet(context) &&
                             bounds.maxWidth >= 720 &&
                             (tabletCover || bounds.maxWidth > bounds.maxHeight);
-                        final artworkSize = math.min(
+                        final wideArtworkSize = math.min(
                           math.min(
                             tabletCover ? double.infinity : 510.0,
                             math.max(
                               0.0,
-                              bounds.maxWidth *
-                                      (wide ? (tabletCover ? .54 : .46) : 1) -
-                                  48,
+                              bounds.maxWidth * (tabletCover ? .54 : .46) - 48,
                             ),
                           ),
-                          // Reserve enough height for header, title/artist, seek,
-                          // transport, shuffle/repeat and volume rows so the whole
-                          // UI fits without scrolling (volume used to fall below
-                          // the fold). Compact screens use tighter row gaps.
-                          math.max(
-                            120.0,
-                            bounds.maxHeight -
-                                (wide
-                                    ? 130
-                                    : (bounds.maxHeight < 700 ? 420 : 460)),
-                          ),
+                          math.max(120.0, bounds.maxHeight - 130),
                         );
                         final compact = bounds.maxHeight < 700;
                         // Only let the inner scroll view claim vertical swipes
@@ -415,6 +403,8 @@ class _DesktopRemoteFullPlayerState
                                     fillCover: tabletCover,
                                     expandPortraitStage: false,
                                     landscapeHeight: bounds.maxHeight,
+                                    portraitViewportHeight: bounds.maxHeight,
+                                    minPortraitStageHeight: 132,
                                     header: Row(
                                       children: [
                                         IconButton(
@@ -465,124 +455,155 @@ class _DesktopRemoteFullPlayerState
                                         ),
                                       ],
                                     ),
-                                    stage: Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          SizedBox(
-                                            height: tabletCover
-                                                ? 0
-                                                : compact
-                                                ? 12
-                                                : 18,
-                                          ),
-                                          if (fullCover && song != null)
-                                            GestureDetector(
-                                              key: const ValueKey(
-                                                'remote-full-cover-spacer',
-                                              ),
-                                              behavior: HitTestBehavior.opaque,
-                                              onHorizontalDragStart: (_) =>
-                                                  _coverCarouselKey.currentState
-                                                      ?.startExternalDrag(),
-                                              onHorizontalDragUpdate:
-                                                  (details) => _coverCarouselKey
-                                                      .currentState
-                                                      ?.updateExternalDrag(
-                                                        details.delta.dx,
-                                                      ),
-                                              onHorizontalDragEnd: (details) {
-                                                _coverCarouselKey.currentState
-                                                    ?.endExternalDrag(
-                                                      details.primaryVelocity ??
-                                                          0,
-                                                    );
-                                              },
-                                              onHorizontalDragCancel: () =>
-                                                  _coverCarouselKey.currentState
-                                                      ?.cancelExternalDrag(),
-                                              child: SizedBox(
-                                                width: double.infinity,
-                                                height: artworkSize,
-                                              ),
-                                            )
-                                          else if (song != null)
-                                            LokalPlayerArtwork(
-                                              expandedRadius: 24,
-                                              child: SizedBox.square(
-                                                dimension: artworkSize,
-                                                child: SongStageCarousel(
-                                                  key: const ValueKey(
-                                                    'desktop-cover-carousel',
+                                    stage: LayoutBuilder(
+                                      builder: (context, stageConstraints) {
+                                        final stageTopGap = tabletCover
+                                            ? 0.0
+                                            : compact
+                                            ? 8.0
+                                            : 12.0;
+                                        final artworkSize = wide
+                                            ? wideArtworkSize
+                                            : math.min(
+                                                math.min(
+                                                  510.0,
+                                                  math.max(
+                                                    0.0,
+                                                    stageConstraints.maxWidth,
                                                   ),
-                                                  currentSong: song,
-                                                  nextSong: nextTrack,
-                                                  prevSong: previousTrack,
-                                                  onNext: _remoteNext,
-                                                  onPrevious: _remotePrevious,
-                                                  buttonDissolve: true,
-                                                  allowUnresolvedSwipe: true,
-                                                  stageBuilder: (track) {
-                                                    final artwork = PlayerArtworkImage(
-                                                      key: ValueKey(
-                                                        'desktop-cover:${track.id}',
-                                                      ),
-                                                      song: track,
-                                                      decodeWidth: 1024,
-                                                      radius: 24,
-                                                    );
-                                                    return _remoteCoverHero(
-                                                      track: track,
-                                                      current: song,
-                                                      child: artwork,
-                                                      flightShuttleBuilder: (
-                                                        _,
-                                                        animation,
-                                                        __,
-                                                        ___,
-                                                        ____,
-                                                      ) => AnimatedBuilder(
-                                                        animation: animation,
-                                                        builder: (context, child) =>
-                                                            ClipRRect(
-                                                              borderRadius: BorderRadius.circular(
-                                                                lerpDouble(
-                                                                  21,
-                                                                  20,
-                                                                  Curves.easeInOutCubic.transform(
-                                                                    animation.value,
-                                                                  ),
-                                                                )!,
-                                                              ),
-                                                              child: child,
-                                                            ),
-                                                        child: artwork,
-                                                      ),
-                                                    );
-                                                  },
                                                 ),
-                                              ),
-                                            )
-                                          else
-                                            SizedBox.square(
-                                              dimension: artworkSize,
-                                              child: const DecoratedBox(
-                                                decoration: BoxDecoration(
-                                                  color: Color(0xFF222228),
-                                                  borderRadius:
-                                                      BorderRadius.all(
-                                                        Radius.circular(24),
-                                                      ),
+                                                math.max(
+                                                  120.0,
+                                                  stageConstraints.maxHeight -
+                                                      stageTopGap,
                                                 ),
-                                                child: Icon(
-                                                  Icons.music_note_rounded,
-                                                  size: 84,
-                                                  color: secondary,
-                                                ),
-                                              ),
+                                              );
+                                        if (fullCover && song != null) {
+                                          return GestureDetector(
+                                            key: const ValueKey(
+                                              'remote-full-cover-spacer',
                                             ),
-                                        ],
-                                      ),
+                                            behavior: HitTestBehavior.opaque,
+                                            onHorizontalDragStart: (_) =>
+                                                _coverCarouselKey.currentState
+                                                    ?.startExternalDrag(),
+                                            onHorizontalDragUpdate: (details) =>
+                                                _coverCarouselKey.currentState
+                                                    ?.updateExternalDrag(
+                                                      details.delta.dx,
+                                                    ),
+                                            onHorizontalDragEnd: (details) {
+                                              _coverCarouselKey.currentState
+                                                  ?.endExternalDrag(
+                                                    details.primaryVelocity ??
+                                                        0,
+                                                  );
+                                            },
+                                            onHorizontalDragCancel: () =>
+                                                _coverCarouselKey.currentState
+                                                    ?.cancelExternalDrag(),
+                                            child: SizedBox(
+                                              width: double.infinity,
+                                              height: wide
+                                                  ? artworkSize
+                                                  : stageConstraints.maxHeight,
+                                            ),
+                                          );
+                                        }
+                                        return Center(
+                                          child: Padding(
+                                            padding: EdgeInsets.only(
+                                              top: stageTopGap,
+                                            ),
+                                            child: song != null
+                                                ? LokalPlayerArtwork(
+                                                    expandedRadius: 24,
+                                                    child: SizedBox.square(
+                                                      dimension: artworkSize,
+                                                      child: SongStageCarousel(
+                                                        key: const ValueKey(
+                                                          'desktop-cover-carousel',
+                                                        ),
+                                                        currentSong: song,
+                                                        nextSong: nextTrack,
+                                                        prevSong: previousTrack,
+                                                        onNext: _remoteNext,
+                                                        onPrevious:
+                                                            _remotePrevious,
+                                                        buttonDissolve: true,
+                                                        allowUnresolvedSwipe:
+                                                            true,
+                                                        stageBuilder: (track) {
+                                                          final artwork = PlayerArtworkImage(
+                                                            key: ValueKey(
+                                                              'desktop-cover:${track.id}',
+                                                            ),
+                                                            song: track,
+                                                            decodeWidth: 1024,
+                                                            radius: 24,
+                                                          );
+                                                          return _remoteCoverHero(
+                                                            track: track,
+                                                            current: song,
+                                                            child: artwork,
+                                                            flightShuttleBuilder: (
+                                                              _,
+                                                              animation,
+                                                              __,
+                                                              ___,
+                                                              ____,
+                                                            ) => AnimatedBuilder(
+                                                              animation:
+                                                                  animation,
+                                                              builder:
+                                                                  (
+                                                                    context,
+                                                                    child,
+                                                                  ) => ClipRRect(
+                                                                    borderRadius: BorderRadius.circular(
+                                                                      lerpDouble(
+                                                                        21,
+                                                                        20,
+                                                                        Curves.easeInOutCubic.transform(
+                                                                          animation.value,
+                                                                        ),
+                                                                      )!,
+                                                                    ),
+                                                                    child:
+                                                                        child,
+                                                                  ),
+                                                              child: artwork,
+                                                            ),
+                                                          );
+                                                        },
+                                                      ),
+                                                    ),
+                                                  )
+                                                : SizedBox.square(
+                                                    dimension: artworkSize,
+                                                    child: const DecoratedBox(
+                                                      decoration: BoxDecoration(
+                                                        color: Color(
+                                                          0xFF222228,
+                                                        ),
+                                                        borderRadius:
+                                                            BorderRadius.all(
+                                                              Radius.circular(
+                                                                24,
+                                                              ),
+                                                            ),
+                                                      ),
+                                                      child: Icon(
+                                                        Icons
+                                                            .music_note_rounded,
+                                                        size: 84,
+                                                        color: secondary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                          ),
+                                        );
+                                      },
                                     ),
                                     controls: Column(
                                       mainAxisSize: MainAxisSize.min,
@@ -724,7 +745,7 @@ class _DesktopRemoteFullPlayerState
                                         SizedBox(height: compact ? 6 : 10),
                                         PlayerTransportControls(
                                           playing: player.isPlaying,
-                                          compact: false,
+                                          compact: compact,
                                           tallerButtons: true,
                                           lyricsProgress: 0,
                                           accent: const Color(0xFFF0EBE9),
