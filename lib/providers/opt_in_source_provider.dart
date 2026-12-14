@@ -93,6 +93,24 @@ Future<bool> isSoundCloudEnabled() async {
   }
 }
 
+const kouzuEnabledPreferenceKey = 'lokal_kouzu_enabled';
+
+final kouzuEnabledProvider = NotifierProvider<OptInSourceNotifier, bool>(
+  () => OptInSourceNotifier(kouzuEnabledPreferenceKey),
+);
+
+/// Kouzu (Muzo Data) lossless FLAC streaming is opt-in and requires a user key.
+Future<bool> isKouzuEnabled() async {
+  try {
+    return (await SharedPreferences.getInstance()).getBool(
+          kouzuEnabledPreferenceKey,
+        ) ??
+        false;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Internet radio stations; the station list is fetched when used.
 final internetRadioEnabledProvider =
     NotifierProvider<OptInSourceNotifier, bool>(

@@ -130,6 +130,53 @@ class SoundCloudSource {
     return false;
   }
 
+  /// Promotes SoundCloud's small 100x100 `-large` (and similar) artwork URLs
+  /// to `-t500x500` so search lists, mini-player, notifications, and downloads
+  /// receive crisp square artwork instead of blurry thumbnails.
+  static String? upgradeArtworkUrl(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final uri = Uri.tryParse(raw);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    final host = uri.host.toLowerCase();
+    if (host == 'sndcdn.com' || host.endsWith('.sndcdn.com')) {
+      final updated = uri.path.replaceFirstMapped(
+        RegExp(
+          r'-(?:mini|tiny|small|badge|t20x20|t50x50|t67x67|large|t200x200|t300x300|crop)\.(jpg|jpeg|png|webp)$',
+          caseSensitive: false,
+        ),
+        (m) => '-t500x500.${m[1]}',
+      );
+      if (updated != uri.path) {
+        return uri.replace(path: updated).toString();
+      }
+    }
+    return raw;
+  }
+
+  static int? _bitrateForTranscoding(Map candidate, String codec) {
+    final preset = (candidate['preset']?.toString() ?? '').toLowerCase();
+    final explicit = RegExp(r'(\d{2,3})k\b').firstMatch(preset);
+    if (explicit != null) {
+      final kbps = int.tryParse(explicit.group(1)!);
+      if (kbps != null && kbps >= 32 && kbps <= 1000) return kbps * 1000;
+    }
+    if (codec == 'MP3' &&
+        (preset.startsWith('mp3_') ||
+            (candidate['format'] is Map &&
+                candidate['format']['protocol'] == 'progressive'))) {
+      return 128000;
+    }
+    if (codec == 'OPUS' && preset.startsWith('opus_')) {
+      return 64000;
+    }
+    return null;
+  }
+
   Future<List<DiscoveryTrack>> search(String query, {int limit = 20}) async {
     final text = query.trim();
     if (text.length < 2) return const [];
@@ -157,8 +204,11 @@ class SoundCloudSource {
           (publisher is Map ? discoveryText(publisher['artist']) : null) ??
           (uploader is Map ? discoveryText(uploader['username']) : null) ??
           'Artist not supplied';
-      final rawCover = discoveryText(item['artwork_url'], maxLength: 2000);
-      final cover = rawCover == null ? null : Uri.tryParse(rawCover);
+      final rawCover =
+          discoveryText(item['artwork_url'], maxLength: 2000) ??
+          (uploader is Map
+              ? discoveryText(uploader['avatar_url'], maxLength: 2000)
+              : null);
       final durationMs = item['duration'];
       final preview = _isPreviewRecord(item);
       tracks.add(
@@ -172,12 +222,7 @@ class SoundCloudSource {
           duration: durationMs is num
               ? discoveryDuration(durationMs / 1000)
               : null,
-          artwork:
-              cover?.scheme == 'https' &&
-                  cover?.host.isNotEmpty == true &&
-                  cover?.userInfo.isEmpty == true
-              ? rawCover
-              : null,
+          artwork: upgradeArtworkUrl(rawCover),
           source: DiscoverySource.soundCloud,
           sourceName: preview ? 'SoundCloud (preview)' : 'SoundCloud',
           sourceUrl: Uri.https('api.soundcloud.com', '/tracks/' + id),
@@ -283,10 +328,21 @@ class SoundCloudSource {
           mediaUrl.host.isEmpty ||
           !isTrustedSoundCloudMediaHost(mediaUrl.host))
         continue;
+      final bitrate = _bitrateForTranscoding(candidate, codec);
+      final qualityField =
+          (candidate['quality']?.toString() ?? '').toLowerCase();
+      final qualityLabel = bitrate != null
+          ? '${bitrate ~/ 1000} kbps'
+          : qualityField == 'hq'
+          ? 'HIGH'
+          : qualityField == 'sq'
+          ? 'LOW'
+          : codec;
       return ResolvedDiscoveryAudio(
         mediaUrl,
         codec: codec,
-        quality: codec,
+        quality: qualityLabel,
+        bitrate: bitrate,
         isPreview: preview,
         hlsMedia: forDownload && protocol == 'hls'
             ? SoundCloudHlsMedia(playlistUrl: mediaUrl)

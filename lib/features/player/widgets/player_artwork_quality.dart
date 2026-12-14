@@ -111,6 +111,26 @@ class PlayerArtworkQuality {
       }
     }
 
+    // SoundCloud serves -large (100x100) by default; try the original master
+    // upload first, then guaranteed -t500x500, before falling back.
+    if (upgraded == null &&
+        (host == 'sndcdn.com' || host.endsWith('.sndcdn.com'))) {
+      final match = RegExp(
+        r'-(?:mini|tiny|small|badge|t20x20|t50x50|t67x67|large|t200x200|t300x300|crop|t500x500)\.(jpg|jpeg|png|webp)$',
+        caseSensitive: false,
+      ).firstMatch(uri.path);
+      if (match != null) {
+        final ext = match[1]!;
+        final orig = uri
+            .replace(path: uri.path.replaceFirst(match[0]!, '-original.$ext'))
+            .toString();
+        final t500 = uri
+            .replace(path: uri.path.replaceFirst(match[0]!, '-t500x500.$ext'))
+            .toString();
+        return {orig, t500, original}.toList(growable: false);
+      }
+    }
+
     // The max-res YouTube video still may not exist. Try SD before reverting
     // all the way to the often blurry 120/480px thumbnail in search.
     if (upgraded == null &&

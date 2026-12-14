@@ -188,7 +188,10 @@ class DiscoveryPlaybackCache {
           followMediaRedirects:
               audio.url.host.endsWith('.googlevideo.com') ||
               audio.url.host.endsWith('.sndcdn.com') ||
-              audio.url.host.endsWith('.soundcloud.cloud'),
+              audio.url.host.endsWith('.soundcloud.cloud') ||
+              audio.url.host == 'data.kouzu.in' ||
+              audio.url.host.endsWith('.workers.dev') ||
+              audio.url.host.endsWith('.hf.space'),
           onChunk: write,
         );
       } else {

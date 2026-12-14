@@ -2057,6 +2057,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                     bitDepth: song.bitDepth,
                     sampleRate: song.sampleRate,
                   ) ??
+                  verifiedAudioCodec(song.fileType) ??
                   'UNKNOWN')
             : 'UNKNOWN',
     };

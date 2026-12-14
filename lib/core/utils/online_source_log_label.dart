@@ -14,6 +14,7 @@ String onlineSourceLogLabel(String id) {
     'spotify',
     'monochrome',
     'soundcloud',
+    'kouzu',
   };
   if (publicIds.contains(id)) return id;
   return 'custom:${sha256.convert(utf8.encode(id)).toString().substring(0, 12)}';

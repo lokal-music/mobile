@@ -26,6 +26,8 @@ import 'package:flick/features/discovery/discovery_settings.dart';
 import 'package:flick/features/discovery/discovery_sources.dart';
 import 'package:flick/features/discovery/monochrome_source.dart';
 import 'package:flick/features/discovery/soundcloud_source.dart';
+import 'package:flick/features/discovery/kouzu_credentials.dart';
+import 'package:flick/features/discovery/kouzu_source.dart';
 import 'package:flick/providers/opt_in_source_provider.dart';
 import 'package:flick/l10n/l10n.dart';
 import 'package:flick/features/discovery/lastfm_discovery.dart';
@@ -1788,7 +1790,10 @@ DiscoveryPlaybackCache _playbackCache(
 /// no full-file staging or format probe is needed before the first audio
 /// frame. Never store signed URLs in a queue or persistence layer.
 Song progressiveAddonSong(DiscoveryTrack track, ResolvedDiscoveryAudio audio) {
-  final handle = DiscoveryProgressiveStreams.instance.register(audio.url);
+  final handle = DiscoveryProgressiveStreams.instance.register(
+    audio.url,
+    headers: audio.headers,
+  );
   final artwork = track.artwork;
   final ext = audio.url.pathSegments.isEmpty
       ? ''
@@ -1894,6 +1899,10 @@ Future<List<OnlineSource>> _playbackSources(
       !httpOnly &&
       (selectedSourceId == null || selectedSourceId == 'sc') &&
       await isSoundCloudEnabled();
+  final kouzuEnabled =
+      !httpOnly &&
+      (selectedSourceId == null || selectedSourceId == 'kouzu') &&
+      await isKouzuEnabled();
   final morneyeSources = includeMorneye
       ? await _morneyeSources(
           morneye,
@@ -1909,6 +1918,7 @@ Future<List<OnlineSource>> _playbackSources(
       (youtubeIncluded ? 1 : 0) +
       (monochromeEnabled ? 1 : 0) +
       (soundCloudEnabled ? 1 : 0) +
+      (kouzuEnabled ? 1 : 0) +
       settings.activeAddons.length +
       morneyeSources.length;
 
@@ -1959,6 +1969,61 @@ Future<List<OnlineSource>> _playbackSources(
               onStatus?.call(text);
             } : null,
           ),
+        ),
+      if (kouzuEnabled)
+        OnlineSource(
+          id: 'kouzu',
+          name: 'Kouzu',
+          results: (query) async {
+            final apiKey = await KouzuCredentials().getApiKey();
+            return [
+              for (final track in await KouzuSource.search(
+                web,
+                query,
+                apiKey: apiKey,
+              ))
+                OnlineResult(track, artwork: track.artwork),
+            ];
+          },
+          play: (found) async {
+            onStatus?.call(lokalText('Connecting to Kouzu…'));
+            final apiKey = await KouzuCredentials().getApiKey() ?? '';
+            final ecoCellular =
+                !forDownload && await EcoDataMode.activeOnCellular();
+            final audio = await KouzuSource.resolve(
+              web,
+              found,
+              apiKey: apiKey,
+              preferSaver: ecoCellular,
+              forDownload: forDownload,
+              cancel: cancel,
+            );
+            if (forDownload) {
+              return cache().prepare(
+                found,
+                audio,
+                cancel: cancel,
+                onProgress: (received) {
+                  if (audio.length case final total? when total > 0) {
+                    onStatus?.call(
+                      lokalText(
+                        'Downloading from Kouzu… {progress}%',
+                        args: {
+                          'progress': (received * 100 / total)
+                              .clamp(0, 100)
+                              .round(),
+                        },
+                      ),
+                    );
+                  } else {
+                    onStatus?.call(lokalText('Downloading from Kouzu…'));
+                  }
+                },
+              );
+            }
+            onStatus?.call(lokalText('Buffering from Kouzu…'));
+            return progressiveAddonSong(found, audio);
+          },
         ),
       if (monochromeEnabled)
         OnlineSource(
