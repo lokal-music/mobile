@@ -12,6 +12,7 @@ import 'discovery_models.dart';
 import 'addon_request_signing.dart';
 import 'addon_hybrid_media.dart';
 import 'addon_dash_media.dart';
+import 'soundcloud_hls_media.dart';
 
 class YoutubeMusicCatalog {
   YoutubeMusicCatalog(this.http, {this.refreshClientContext = false});
@@ -440,6 +441,7 @@ class ResolvedDiscoveryAudio {
     this.isPreview = false,
     this.hybridPlan,
     this.dashMedia,
+    this.hlsMedia,
     this.requiresStaging = false,
     this.clientName,
   });
@@ -450,6 +452,9 @@ class ResolvedDiscoveryAudio {
 
   /// A DASH MPD is a transport descriptor, never a progressive audio URL.
   final AddonDashMedia? dashMedia;
+
+  /// A SoundCloud HLS media playlist to assemble into a real audio file when downloading.
+  final SoundCloudHlsMedia? hlsMedia;
 
   /// Unclassified signed media must pass the native file probe before playback.
   final bool requiresStaging;

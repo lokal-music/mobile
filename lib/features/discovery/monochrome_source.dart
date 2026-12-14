@@ -6,7 +6,10 @@ import 'discovery_models.dart';
 import 'discovery_sources.dart';
 
 abstract final class MonochromeSource {
-  static const host = 'tracks.monochrome.st';
+  static const host = 'apiv2.monochrome.st';
+  static const basePath = '/default';
+  static const sessionRequiredMessage =
+      'Monochrome now requires Cloudflare Turnstile verification on monochrome.st and blocks third-party streaming and downloads.';
   static final RegExp _trackId = RegExp(r'^\d{15,20}$');
 
   static Future<List<DiscoveryTrack>> search(
@@ -20,7 +23,7 @@ abstract final class MonochromeSource {
       throw const DiscoveryException('Search is limited to 200 characters.');
     }
     final safeLimit = limit.clamp(1, 50).toInt();
-    final endpoint = Uri.https(host, '/search/tracks', {
+    final endpoint = Uri.https(host, '$basePath/search/tracks', {
       'q': text,
       'limit': '$safeLimit',
     });
@@ -28,6 +31,9 @@ abstract final class MonochromeSource {
     try {
       json = await http.json(endpoint);
     } on DiscoveryException catch (error) {
+      if (error.message.contains('HTTP 401')) {
+        throw const DiscoveryException(sessionRequiredMessage);
+      }
       // The public API intermittently responds with Cloudflare 5xx.
       // Avoid retrying auth failures, invalid JSON or missing tracks.
       if (!RegExp(r'HTTP 5\d\d|rate limiting requests')
@@ -116,7 +122,7 @@ abstract final class MonochromeSource {
     if (!_trackId.hasMatch(trackId)) {
       throw const DiscoveryException('Invalid Monochrome track ID.');
     }
-    return Uri.https(host, '/track/$trackId');
+    return Uri.https(host, '$basePath/track/$trackId');
   }
 
   static ResolvedDiscoveryAudio resolve(DiscoveryTrack track) {

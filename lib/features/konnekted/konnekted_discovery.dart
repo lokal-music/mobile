@@ -1972,27 +1972,36 @@ Future<List<OnlineSource>> _playbackSources(
             onStatus?.call(lokalText('Connecting to Monochrome…'));
             final audio = MonochromeSource.resolve(found);
             if (forDownload) {
-              return cache().prepare(
-                found,
-                audio,
-                cancel: cancel,
-                onProgress: (received) {
-                  if (audio.length case final total? when total > 0) {
-                    onStatus?.call(
-                      lokalText(
-                        'Downloading from Monochrome… {progress}%',
-                        args: {
-                          'progress': (received * 100 / total)
-                              .clamp(0, 100)
-                              .round(),
-                        },
-                      ),
-                    );
-                  } else {
-                    onStatus?.call(lokalText('Downloading from Monochrome…'));
-                  }
-                },
-              );
+              try {
+                return await cache().prepare(
+                  found,
+                  audio,
+                  cancel: cancel,
+                  onProgress: (received) {
+                    if (audio.length case final total? when total > 0) {
+                      onStatus?.call(
+                        lokalText(
+                          'Downloading from Monochrome… {progress}%',
+                          args: {
+                            'progress': (received * 100 / total)
+                                .clamp(0, 100)
+                                .round(),
+                          },
+                        ),
+                      );
+                    } else {
+                      onStatus?.call(lokalText('Downloading from Monochrome…'));
+                    }
+                  },
+                );
+              } on DiscoveryException catch (error) {
+                if (error.message.contains('HTTP 401')) {
+                  throw const DiscoveryException(
+                    MonochromeSource.sessionRequiredMessage,
+                  );
+                }
+                rethrow;
+              }
             }
             onStatus?.call(lokalText('Buffering from Monochrome…'));
             return progressiveAddonSong(found, audio);

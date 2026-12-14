@@ -143,10 +143,15 @@ class DiscoveryHttp {
           // Only the selected CDN may redirect its own signed media URL:
           // do not forward bearer headers to a different site or private IP.
           final googleVideo = url.host.endsWith('.googlevideo.com');
-          final soundCloudCdn = url.host.endsWith('.sndcdn.com');
+          final soundCloudCdn =
+              url.host.endsWith('.sndcdn.com') ||
+              url.host.endsWith('.soundcloud.cloud');
+          final targetSoundCloudCdn =
+              target.host.endsWith('.sndcdn.com') ||
+              target.host.endsWith('.soundcloud.cloud');
           final sameTrustedCdn =
               (googleVideo && target.host.endsWith('.googlevideo.com')) ||
-              (soundCloudCdn && target.host.endsWith('.sndcdn.com'));
+              (soundCloudCdn && targetSoundCloudCdn);
           // Catalogue artwork can redirect on its own host, or from Cover Art
           // Archive to its Internet Archive storage. No general cross-site
           // redirect permission is added to audio/source requests.
