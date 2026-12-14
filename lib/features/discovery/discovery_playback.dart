@@ -27,6 +27,7 @@ import 'discovery_models.dart';
 import 'discovery_sources.dart';
 import 'addon_hybrid_media.dart';
 import 'addon_dash_media.dart';
+import 'soundcloud_hls_media.dart';
 
 typedef DiscoveryAudioProbe = Future<native.AudioProbeFormat> Function(
   String path,
@@ -168,6 +169,15 @@ class DiscoveryPlaybackCache {
             'The hybrid CDN returned an incomplete recording.',
           );
         }
+      } else if (audio.hlsMedia case final hls?) {
+        await downloadSoundCloudHls(
+          http,
+          hls,
+          maxBytes: maxFileBytes,
+          timeout: downloadTimeout,
+          cancel: cancel,
+          onData: write,
+        );
       } else if (length == null) {
         await http.transfer(
           audio.url,
@@ -177,7 +187,8 @@ class DiscoveryPlaybackCache {
           cancel: cancel,
           followMediaRedirects:
               audio.url.host.endsWith('.googlevideo.com') ||
-              audio.url.host.endsWith('.sndcdn.com'),
+              audio.url.host.endsWith('.sndcdn.com') ||
+              audio.url.host.endsWith('.soundcloud.cloud'),
           onChunk: write,
         );
       } else {

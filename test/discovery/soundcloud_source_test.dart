@@ -6,6 +6,7 @@ import 'package:flick/features/discovery/discovery_progressive_streams.dart';
 import 'package:flick/providers/opt_in_source_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flick/features/discovery/discovery_models.dart';
+import 'package:flick/features/discovery/soundcloud_hls_media.dart';
 import 'package:flick/features/discovery/soundcloud_source.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -380,4 +381,209 @@ void main() {
       throwsA(isA<DiscoveryException>()),
     );
   });
+
+  test(
+    'SoundCloud downloads assemble AAC HLS on playback.media-streaming.soundcloud.cloud with track_authorization',
+    () async {
+      Uri? mediaRequest;
+      final client = MockClient((request) async {
+        if (request.url.path == '/tracks/88335161') {
+          return http.Response(
+            jsonEncode({
+              'id': 88335161,
+              'policy': 'MONETIZE',
+              'track_authorization': 'auth-token-xyz',
+              'media': {
+                'transcodings': [
+                  {
+                    'url': 'https://api-v2.soundcloud.com/media/88335161/aac96',
+                    'preset': 'aac_96k',
+                    'snipped': false,
+                    'format': {
+                      'protocol': 'hls',
+                      'mime_type': 'audio/mp4; codecs="mp4a.40.2"',
+                    },
+                  },
+                  {
+                    'url': 'https://api-v2.soundcloud.com/media/88335161/aac160',
+                    'preset': 'aac_160k',
+                    'snipped': false,
+                    'format': {
+                      'protocol': 'hls',
+                      'mime_type': 'audio/mp4; codecs="mp4a.40.2"',
+                    },
+                  },
+                  {
+                    'url': 'https://api-v2.soundcloud.com/media/88335161/abr',
+                    'preset': 'abr_sq',
+                    'snipped': false,
+                    'format': {
+                      'protocol': 'hls',
+                      'mime_type': 'audio/mpegurl',
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/media/88335161/aac160') {
+          mediaRequest = request.url;
+          return http.Response(
+            jsonEncode({
+              'url':
+                  'https://playback.media-streaming.soundcloud.cloud/abc/aac_160k/playlist.m3u8?expires=999',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/abc/aac_160k/playlist.m3u8') {
+          return http.Response(
+            '#EXTM3U\n'
+            '#EXT-X-VERSION:7\n'
+            '#EXT-X-MAP:URI="init.mp4"\n'
+            '#EXTINF:10.0,\n'
+            'data000.m4s\n'
+            '#EXTINF:10.0,\n'
+            'data001.m4s\n'
+            '#EXT-X-ENDLIST\n',
+            200,
+          );
+        }
+        if (request.url.path == '/abc/aac_160k/init.mp4') {
+          return http.Response.bytes([0, 0, 0, 20, ...utf8.encode('ftypiso5')], 200);
+        }
+        if (request.url.path == '/abc/aac_160k/data000.m4s') {
+          return http.Response('SEG0', 200);
+        }
+        if (request.url.path == '/abc/aac_160k/data001.m4s') {
+          return http.Response('SEG1', 200);
+        }
+        return http.Response('{}', 404);
+      });
+      addTearDown(client.close);
+      final discoveryHttp = DiscoveryHttp(client);
+      final source = SoundCloudSource(
+        discoveryHttp,
+        clientId: () async => key,
+      );
+      const track = DiscoveryTrack(
+        id: '88335161',
+        title: 'Get Lucky',
+        artist: 'Daft Punk',
+        source: DiscoverySource.soundCloud,
+      );
+
+      final stream = await source.resolve(track, forDownload: true);
+      expect(stream.codec, 'AAC');
+      expect(stream.url.host, 'playback.media-streaming.soundcloud.cloud');
+      expect(stream.hlsMedia, isNotNull);
+      expect(mediaRequest?.queryParameters['track_authorization'], 'auth-token-xyz');
+
+      final assembled = <int>[];
+      await downloadSoundCloudHls(
+        discoveryHttp,
+        stream.hlsMedia!,
+        maxBytes: 1024 * 1024,
+        timeout: const Duration(seconds: 5),
+        onData: assembled.addAll,
+      );
+      expect(utf8.decode(assembled.sublist(4)), 'ftypiso5SEG0SEG1');
+    },
+  );
+
+  test(
+    'SoundCloud reports DRM-only encrypted transcodings clearly and flags SNIP previews',
+    () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/tracks/270004842') {
+          return http.Response(
+            jsonEncode({
+              'id': 270004842,
+              'policy': 'MONETIZE',
+              'media': {
+                'transcodings': [
+                  {
+                    'url': 'https://api-v2.soundcloud.com/media/270004842/enc',
+                    'preset': 'aac_160k',
+                    'snipped': false,
+                    'format': {
+                      'protocol': 'cbc-encrypted-hls',
+                      'mime_type': 'audio/mp4; codecs="mp4a.40.2"',
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/tracks/254141228') {
+          return http.Response(
+            jsonEncode({
+              'id': 254141228,
+              'policy': 'SNIP',
+              'media': {
+                'transcodings': [
+                  {
+                    'url': 'https://api-v2.soundcloud.com/media/254141228/preview',
+                    'preset': 'mp3_0_1',
+                    'snipped': true,
+                    'format': {
+                      'protocol': 'progressive',
+                      'mime_type': 'audio/mpeg',
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      addTearDown(client.close);
+      final source = SoundCloudSource(
+        DiscoveryHttp(client),
+        clientId: () async => key,
+      );
+      await expectLater(
+        source.resolve(
+          const DiscoveryTrack(
+            id: '270004842',
+            title: 'I Remember',
+            artist: 'deadmau5',
+            source: DiscoverySource.soundCloud,
+          ),
+          forDownload: true,
+        ),
+        throwsA(
+          isA<DiscoveryException>().having(
+            (e) => e.message,
+            'message',
+            contains('DRM-protected'),
+          ),
+        ),
+      );
+      await expectLater(
+        source.resolve(
+          const DiscoveryTrack(
+            id: '254141228',
+            title: 'Preview Track',
+            artist: 'deadmau5',
+            source: DiscoverySource.soundCloud,
+          ),
+          forDownload: true,
+        ),
+        throwsA(
+          isA<DiscoveryException>().having(
+            (e) => e.message,
+            'message',
+            contains('preview only'),
+          ),
+        ),
+      );
+    },
+  );
 }

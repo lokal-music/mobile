@@ -11,7 +11,7 @@ void main() {
   test('Monochrome is a selectable native catalogue with its own track IDs', () async {
     final client = MockClient((request) async {
       expect(request.url.host, MonochromeSource.host);
-      expect(request.url.path, '/search/tracks');
+      expect(request.url.path, '/default/search/tracks');
       expect(request.url.queryParameters['q'], 'Daft Punk');
       return http.Response(jsonEncode({
         'tracks': [
@@ -21,7 +21,7 @@ void main() {
             'artistNames': ['Daft Punk', 'Pharrell Williams'],
             'albumTitle': 'Random Access Memories',
             'duration': 369626,
-            'artwork': 'https://tracks.monochrome.st/proxy/mi/155142458219433984-1A01.jpg',
+            'artwork': 'https://apiv2.monochrome.st/default/proxy/mi/155142458219433984-1A01.jpg',
             'playable': true,
           },
           {
@@ -43,14 +43,30 @@ void main() {
     expect(track.source, DiscoverySource.monochrome);
     expect(track.artist, 'Daft Punk, Pharrell Williams');
     expect(track.duration, const Duration(milliseconds: 369626));
-    expect(track.artwork, contains('monochrome.st/proxy/'));
+    expect(track.artwork, contains('monochrome.st/default/proxy/'));
     final audio = MonochromeSource.resolve(track);
-    expect(audio.url.toString(), 'https://tracks.monochrome.st/track/155142501534011392');
+    expect(audio.url.toString(), 'https://apiv2.monochrome.st/default/track/155142501534011392');
     expect(audio.codec, 'FLAC');
     expect(audio.bitDepth, isNull);
     expect(audio.sampleRate, isNull);
   });
 
+  test('Monochrome reports Turnstile session-required HTTP 401 clearly', () async {
+    final client = MockClient(
+      (_) async => http.Response('{"error":"SESSION_REQUIRED"}', 401),
+    );
+    addTearDown(client.close);
+    await expectLater(
+      MonochromeSource.search(DiscoveryHttp(client), 'query'),
+      throwsA(
+        isA<DiscoveryException>().having(
+          (e) => e.message,
+          'message',
+          contains('Cloudflare Turnstile'),
+        ),
+      ),
+    );
+  });
 
   test('Monochrome retries a transient server failure', () async {
     var calls = 0;

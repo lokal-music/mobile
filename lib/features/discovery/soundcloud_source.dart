@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'discovery_http.dart';
 import 'discovery_models.dart';
 import 'discovery_sources.dart' show ResolvedDiscoveryAudio;
+import 'soundcloud_hls_media.dart';
 
 class SoundCloudSource {
   SoundCloudSource(this.http, {this.clientId, bool? supportsOggHls})
@@ -104,6 +105,31 @@ class SoundCloudSource {
     throw const DiscoveryException('SoundCloud refused the public catalogue.');
   }
 
+  static bool _isPreviewRecord(Map record) {
+    if (record['access'] == 'preview') return true;
+    final policy = record['policy']?.toString().toUpperCase();
+    if (policy == 'SNIP') return true;
+    final media = record['media'];
+    final encodings = media is Map ? media['transcodings'] : null;
+    if (encodings is List && encodings.isNotEmpty) {
+      final usable = encodings.whereType<Map>().where((entry) {
+        final format = entry['format'];
+        final protocol = format is Map ? format['protocol']?.toString() : null;
+        return protocol == 'progressive' || protocol == 'hls';
+      }).toList();
+      if (usable.isNotEmpty &&
+          usable.every(
+            (entry) =>
+                entry['snipped'] == true ||
+                (entry['preset']?.toString().contains('preview') ?? false) ||
+                (entry['url']?.toString().contains('/preview/') ?? false),
+          )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<List<DiscoveryTrack>> search(String query, {int limit = 20}) async {
     final text = query.trim();
     if (text.length < 2) return const [];
@@ -134,7 +160,7 @@ class SoundCloudSource {
       final rawCover = discoveryText(item['artwork_url'], maxLength: 2000);
       final cover = rawCover == null ? null : Uri.tryParse(rawCover);
       final durationMs = item['duration'];
-      final preview = item['access'] == 'preview';
+      final preview = _isPreviewRecord(item);
       tracks.add(
         DiscoveryTrack(
           id: id,
@@ -163,7 +189,8 @@ class SoundCloudSource {
   }
 
   /// Resolves the chosen track's currently playable transcoding. A signed
-  /// CDN URL is returned only to Media3 and never written to saved queues.
+  /// CDN URL is returned only to Media3/AVPlayer (or assembled via
+  /// [SoundCloudHlsMedia] when downloading) and never written to saved queues.
   Future<ResolvedDiscoveryAudio> resolve(
     DiscoveryTrack track, {
     bool forDownload = false,
@@ -179,7 +206,7 @@ class SoundCloudSource {
       );
     }
     final preview =
-        record['access'] == 'preview' || track.inlineStream?['preview'] == true;
+        _isPreviewRecord(record) || track.inlineStream?['preview'] == true;
     if (preview && forDownload)
       throw const DiscoveryException(
         'This track is available as a SoundCloud preview only.',
@@ -188,24 +215,32 @@ class SoundCloudSource {
     final encodings = media is Map ? media['transcodings'] : null;
     if (encodings is! List)
       throw const DiscoveryException('No SoundCloud audio streams.');
+    final trackAuth = discoveryText(record['track_authorization'], maxLength: 500);
     final available = encodings.whereType<Map>().toList()
       ..sort((a, b) => _rank(a).compareTo(_rank(b)));
+    var sawEncrypted = false;
     for (final candidate in available) {
       final format = candidate['format'];
       final protocol = format is Map ? format['protocol']?.toString() : null;
+      if (protocol != null && protocol.contains('encrypted')) {
+        sawEncrypted = true;
+        continue;
+      }
       if (protocol != 'progressive' && protocol != 'hls') continue;
-      // A playlist is not an audio file: never cache it as an MP3 download.
-      if (forDownload && protocol != 'progressive') continue;
       if (!preview &&
           (candidate['snipped'] == true ||
-              (candidate['preset']?.toString().contains('preview') ?? false)))
+              (candidate['preset']?.toString().contains('preview') ?? false) ||
+              (candidate['url']?.toString().contains('/preview/') ?? false)))
         continue;
       final mime = format is Map
           ? (format['mime_type']?.toString() ?? '').toLowerCase()
           : '';
       // Show the *chosen stream* codec, not a guessed bitrate or the
-      // uploader's original lossless format.
-      final codec = mime.contains('mpeg') || mime.contains('mp3')
+      // uploader's original lossless format. Skip master ABR playlists
+      // (audio/mpegurl) in favor of direct media playlists (aac_160k/aac_96k/mp3).
+      final codec = mime.contains('mpegurl')
+          ? null
+          : mime.contains('mpeg') || mime.contains('mp3')
           ? 'MP3'
           : mime.contains('mp4a') ||
                 mime.contains('aac') ||
@@ -218,6 +253,7 @@ class SoundCloudSource {
           : null;
       if (codec == null) continue;
       if (protocol == 'hls' &&
+          !forDownload &&
           !supportsOggHls &&
           (codec == 'OPUS' || codec == 'VORBIS'))
         continue;
@@ -235,6 +271,7 @@ class SoundCloudSource {
           queryParameters: {
             ...endpoint.queryParameters,
             'client_id': await _key(),
+            if (trackAuth != null) 'track_authorization': trackAuth,
           },
         ),
       );
@@ -244,30 +281,48 @@ class SoundCloudSource {
           mediaUrl.userInfo.isNotEmpty ||
           mediaUrl.hasFragment ||
           mediaUrl.host.isEmpty ||
-          !(mediaUrl.host == 'sndcdn.com' ||
-              mediaUrl.host.endsWith('.sndcdn.com') ||
-              mediaUrl.host == 'soundcloud.com' ||
-              mediaUrl.host.endsWith('.soundcloud.com')))
+          !isTrustedSoundCloudMediaHost(mediaUrl.host))
         continue;
       return ResolvedDiscoveryAudio(
         mediaUrl,
         codec: codec,
         quality: codec,
         isPreview: preview,
+        hlsMedia: forDownload && protocol == 'hls'
+            ? SoundCloudHlsMedia(playlistUrl: mediaUrl)
+            : null,
+      );
+    }
+    if (sawEncrypted) {
+      throw const DiscoveryException(
+        'This SoundCloud recording is DRM-protected and cannot be streamed or downloaded.',
       );
     }
     throw DiscoveryException(
       forDownload
-          ? 'SoundCloud offers no downloadable progressive audio for this recording.'
+          ? 'SoundCloud offers no downloadable audio for this recording.'
           : 'No public playable SoundCloud stream was returned.',
     );
   }
 
   static int _rank(Map entry) {
     final format = entry['format'];
-    final protocol = format is Map ? format['protocol'] : null;
+    final protocol = format is Map ? format['protocol']?.toString() : null;
+    final mime = format is Map
+        ? (format['mime_type']?.toString() ?? '').toLowerCase()
+        : '';
+    final preset = (entry['preset']?.toString() ?? '').toLowerCase();
+    final quality = (entry['quality']?.toString() ?? '').toLowerCase();
     if (protocol == 'progressive') return 0;
-    if (protocol == 'hls') return 1;
-    return 2;
+    if (protocol == 'hls') {
+      if (preset.contains('aac_160') || (mime.contains('mp4') && quality == 'hq')) {
+        return 1;
+      }
+      if (mime.contains('mp4') || mime.contains('aac')) return 2;
+      if (mime.contains('mpeg') && !mime.contains('mpegurl')) return 3;
+      if (mime.contains('opus') || mime.contains('vorbis')) return 4;
+      return 5;
+    }
+    return 6;
   }
 }
