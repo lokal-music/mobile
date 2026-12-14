@@ -11,6 +11,7 @@ import 'package:flick/providers/opt_in_source_provider.dart';
 import 'package:flick/features/internet_radio/internet_radio_page.dart';
 import 'package:flick/features/settings/screens/network_sources_screen.dart';
 import 'package:flick/features/settings/widgets/http_addons_settings_panel.dart';
+import 'package:flick/features/settings/widgets/kouzu_settings_tile.dart';
 import 'package:flick/features/settings/widgets/playback_source_priority_panel.dart';
 import 'package:flick/features/settings/widgets/global_catalogue_selector.dart';
 import 'package:flick/features/morneye/morneye_addons_screen.dart';
@@ -31,6 +32,7 @@ List<LokalSettingsSection> onlineSourcesSettings(
   LokalSettingsSection(
     title: LokalOnlineSections.streaming,
     children: [
+      const KouzuSettingsTile(),
       LokalSettingRow.toggle(
         key: const ValueKey('monochrome-source-toggle'),
         label: 'Monochrome',
@@ -89,6 +91,7 @@ List<LokalSettingsSection> onlineSourcesSettings(
         ),
         child: PlaybackSourcePriorityPanel(
           key: ValueKey((
+            ref.watch(kouzuEnabledProvider),
             ref.watch(monochromeEnabledProvider),
             ref.watch(soundCloudEnabledProvider),
           )),

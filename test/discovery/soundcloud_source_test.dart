@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flick/features/discovery/discovery_models.dart';
 import 'package:flick/features/discovery/soundcloud_hls_media.dart';
 import 'package:flick/features/discovery/soundcloud_source.dart';
+import 'package:flick/features/player/widgets/player_artwork_quality.dart';
+import 'package:flick/widgets/lokal/lokal_quality.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -584,6 +586,138 @@ void main() {
           ),
         ),
       );
+    },
+  );
+
+  test(
+    'SoundCloud upgrades 100x100 -large artwork to -t500x500 and PlayerArtworkQuality promotes to -original',
+    () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/search/tracks') {
+          return http.Response(
+            jsonEncode({
+              'collection': [
+                {
+                  'id': 501,
+                  'title': 'High Res Cover',
+                  'duration': 180000,
+                  'access': 'playable',
+                  'artwork_url': 'https://i1.sndcdn.com/artworks-abc123-large.jpg',
+                  'user': {'username': 'Artist'},
+                },
+                {
+                  'id': 502,
+                  'title': 'Avatar Fallback',
+                  'duration': 180000,
+                  'access': 'playable',
+                  'artwork_url': null,
+                  'user': {
+                    'username': 'Artist',
+                    'avatar_url': 'https://i1.sndcdn.com/avatars-xyz-large.jpg',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      addTearDown(client.close);
+      final source = SoundCloudSource(
+        DiscoveryHttp(client),
+        clientId: () async => key,
+      );
+      final tracks = await source.search('High Res');
+      expect(tracks, hasLength(2));
+      expect(
+        tracks[0].artwork,
+        'https://i1.sndcdn.com/artworks-abc123-t500x500.jpg',
+      );
+      expect(
+        tracks[1].artwork,
+        'https://i1.sndcdn.com/avatars-xyz-t500x500.jpg',
+      );
+
+      expect(
+        PlayerArtworkQuality.candidates(
+          'https://i1.sndcdn.com/artworks-abc123-large.jpg',
+        ),
+        [
+          'https://i1.sndcdn.com/artworks-abc123-original.jpg',
+          'https://i1.sndcdn.com/artworks-abc123-t500x500.jpg',
+          'https://i1.sndcdn.com/artworks-abc123-large.jpg',
+        ],
+      );
+      expect(
+        PlayerArtworkQuality.candidates(
+          'https://i1.sndcdn.com/artworks-abc123-t500x500.jpg',
+        ),
+        [
+          'https://i1.sndcdn.com/artworks-abc123-original.jpg',
+          'https://i1.sndcdn.com/artworks-abc123-t500x500.jpg',
+        ],
+      );
+    },
+  );
+
+  test(
+    'SoundCloud streaming exposes honest audio quality tier and resolution label',
+    () async {
+      addTearDown(DiscoveryProgressiveStreams.instance.clear);
+      final client = MockClient((request) async {
+        if (request.url.path == '/tracks/777') {
+          return http.Response(
+            jsonEncode({
+              'id': 777,
+              'access': 'playable',
+              'media': {
+                'transcodings': [
+                  {
+                    'url': 'https://api-v2.soundcloud.com/media/777/aac160',
+                    'preset': 'aac_160k',
+                    'quality': 'sq',
+                    'format': {
+                      'protocol': 'hls',
+                      'mime_type': 'audio/mp4; codecs="mp4a.40.2"',
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/media/777/aac160') {
+          return http.Response(
+            jsonEncode({'url': 'https://cf-hls-media.sndcdn.com/777.m3u8'}),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      addTearDown(client.close);
+      final source = SoundCloudSource(
+        DiscoveryHttp(client),
+        clientId: () async => key,
+      );
+      const track = DiscoveryTrack(
+        id: '777',
+        title: 'Stream Quality',
+        artist: 'Artist',
+        source: DiscoverySource.soundCloud,
+        sourceName: 'SoundCloud',
+      );
+      final audio = await source.resolve(track);
+      expect(audio.codec, 'AAC');
+      expect(audio.bitrate, 160000);
+      expect(audio.quality, '160 kbps');
+
+      final song = progressiveAddonSong(track, audio);
+      expect(song.fileType, 'AAC');
+      expect(song.resolution, '160 kbps');
+      expect(LokalQualityTier.of(song), LokalQualityTier.low);
+      expect(lokalSongResolutionLabel(song), 'AAC · 160 kbps');
     },
   );
 }

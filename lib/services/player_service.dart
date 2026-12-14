@@ -5395,11 +5395,13 @@ class PlayerService {
     // Headers must travel with the URL: WebDAV returns Basic auth and
     // ExoPlayer fetches the stream itself.
     if (song.sourcePackage == 'konnekted.progressive') {
-      final uri = DiscoveryProgressiveStreams.instance.resolve(song.filePath);
-      if (uri == null) {
+      final resolved = DiscoveryProgressiveStreams.instance.resolveRequest(
+        song.filePath,
+      );
+      if (resolved == null) {
         throw StateError('HTTP add-on stream expired. Select the song again.');
       }
-      return (uri: uri, headers: const <String, String>{});
+      return (uri: resolved.url, headers: resolved.headers);
     }
     if (song.isNetworkSource) {
       try {

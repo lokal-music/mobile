@@ -61,6 +61,7 @@ test/discovery/http_addon_atmos_test.dart
 test/discovery/http_addon_manifest_settings_test.dart
 test/features/player/lyrics_file_export_test.dart
 test/discovery/monochrome_source_test.dart
+test/discovery/kouzu_source_test.dart
 test/discovery/online_sources_test.dart
 test/discovery/discovery_sources_test.dart
 test/widgets/lokal/http_addons_settings_panel_test.dart

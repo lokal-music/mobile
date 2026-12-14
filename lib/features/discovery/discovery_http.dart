@@ -149,9 +149,14 @@ class DiscoveryHttp {
           final targetSoundCloudCdn =
               target.host.endsWith('.sndcdn.com') ||
               target.host.endsWith('.soundcloud.cloud');
+          final kouzuCdn =
+              url.host == 'data.kouzu.in' ||
+              url.host.endsWith('.workers.dev') ||
+              url.host.endsWith('.hf.space');
           final sameTrustedCdn =
               (googleVideo && target.host.endsWith('.googlevideo.com')) ||
-              (soundCloudCdn && targetSoundCloudCdn);
+              (soundCloudCdn && targetSoundCloudCdn) ||
+              (kouzuCdn && target.host == url.host);
           // Catalogue artwork can redirect on its own host, or from Cover Art
           // Archive to its Internet Archive storage. No general cross-site
           // redirect permission is added to audio/source requests.
