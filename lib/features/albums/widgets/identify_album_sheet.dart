@@ -205,7 +205,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
               Text(
                 l10n.identifyAlbum2,
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontSize: 20,
                   fontWeight: FontWeight.w700,
                   color: context.adaptiveTextPrimary,
@@ -215,7 +215,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
               Text(
                 l10n.matchByArtistAlbumAndTrack(widget.songs.length),
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontSize: 14,
                   color: context.adaptiveTextSecondary,
                 ),
@@ -272,14 +272,14 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
           : TextInputAction.search,
       onSubmitted: onSubmitted,
       style: TextStyle(
-        fontFamily: 'GoogleSansFlex',
+        fontFamily: 'CalSans',
         fontSize: 14,
         color: context.adaptiveTextPrimary,
       ),
       decoration: InputDecoration(
         labelText: label,
         labelStyle: TextStyle(
-          fontFamily: 'GoogleSansFlex',
+          fontFamily: 'CalSans',
           fontSize: 13,
           color: context.adaptiveTextTertiary,
         ),
@@ -313,7 +313,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
         child: Text(
           _error!,
           style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
+            fontFamily: 'CalSans',
             fontSize: 14,
             color: context.adaptiveTextSecondary,
           ),
@@ -327,7 +327,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
         child: Text(
           l10n.noAppleMusicReleaseFoundTry,
           style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
+            fontFamily: 'CalSans',
             fontSize: 14,
             color: context.adaptiveTextSecondary,
           ),
@@ -341,7 +341,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
         Text(
           l10n.matches,
           style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
+            fontFamily: 'CalSans',
             fontSize: 16,
             fontWeight: FontWeight.w700,
             color: context.adaptiveTextPrimary,
@@ -399,7 +399,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                             color: context.adaptiveTextPrimary,
@@ -411,7 +411,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                             fontSize: 13,
                             color: context.adaptiveTextTertiary,
                           ),
@@ -467,7 +467,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
       child: Text(
         candidate.matchedLabel,
         style: TextStyle(
-          fontFamily: 'GoogleSansFlex',
+          fontFamily: 'CalSans',
           fontSize: 11,
           fontWeight: FontWeight.w600,
           color: high ? AppColors.accent : context.adaptiveTextSecondary,
@@ -494,7 +494,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
               trackLabel ?? '–',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: track == null
@@ -513,7 +513,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontFamily: 'GoogleSansFlex',
+                    fontFamily: 'CalSans',
                     fontSize: 13,
                     color: track == null
                         ? context.adaptiveTextTertiary
@@ -526,7 +526,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
+                      fontFamily: 'CalSans',
                       fontSize: 11,
                       color: context.adaptiveTextTertiary,
                     ),
@@ -539,7 +539,7 @@ class _IdentifyAlbumSheetState extends ConsumerState<IdentifyAlbumSheet> {
             Text(
               _deltaLabel(suggestion.durationDeltaMs!),
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 11,
                 color: context.adaptiveTextTertiary,
               ),

@@ -58,7 +58,7 @@ void main() {
 
   setUpAll(() async {
     await (FontLoader(LokalTheme.sans)
-          ..addFont(rootBundle.load('assets/fonts/DMSans-Regular.ttf')))
+          ..addFont(rootBundle.load('assets/fonts/CalSansVF.ttf')))
         .load();
   });
 

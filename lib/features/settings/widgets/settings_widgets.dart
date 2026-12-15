@@ -546,7 +546,7 @@ class SliderSetting extends StatelessWidget {
                       Text(
                         displayValue,
                         style: TextStyle(
-                          fontFamily: 'GoogleSansFlex',
+                          fontFamily: 'CalSans',
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: context.adaptiveTextSecondary,

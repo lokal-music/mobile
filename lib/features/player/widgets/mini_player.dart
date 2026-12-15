@@ -64,7 +64,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
               Text(
                 '$queueCount',
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontWeight: FontWeight.w700,
                   fontSize: 12,
                   color: AppColors.textPrimary,
@@ -226,7 +226,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                               key: ValueKey('mini-title:${song.id}'),
                               title: song.title,
                               style: TextStyle(
-                                fontFamily: 'GoogleSansFlex',
+                                fontFamily: 'CalSans',
                                 fontWeight: FontWeight.w700,
                                 fontSize: 15.5,
                                 color: AppColors.textPrimary,
@@ -242,7 +242,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontFamily: 'GoogleSansFlex',
+                                      fontFamily: 'CalSans',
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w500,
                                       color: AppColors.textSecondary.withValues(

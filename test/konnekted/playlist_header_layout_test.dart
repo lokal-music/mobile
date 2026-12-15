@@ -196,10 +196,8 @@ void main() {
     for (var i = 0; i < pngs.length; i++) {
       File(_covers[i]).writeAsBytesSync(base64Decode(pngs[i]));
     }
-    await (FontLoader('DMSans')
-          ..addFont(rootBundle.load('assets/fonts/DMSans-Regular.ttf'))
-          ..addFont(rootBundle.load('assets/fonts/DMSans-Medium.ttf'))
-          ..addFont(rootBundle.load('assets/fonts/DMSans-SemiBold.ttf')))
+    await (FontLoader('CalSans')
+          ..addFont(rootBundle.load('assets/fonts/CalSansVF.ttf')))
         .load();
     await (FontLoader(
       'MaterialIcons',

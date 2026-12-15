@@ -29,10 +29,10 @@ void main() {
       ..physicalSize = const Size(412, 915)
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    for (final name in ['GoogleSansFlex', 'DMMono', 'DMSans']) {
-      final file = name == 'GoogleSansFlex'
-          ? 'GoogleSansFlex-Regular'
-          : '$name-Regular';
+    for (final (name, file) in [
+      ('CalSans', 'CalSansVF'),
+      ('DMMono', 'DMMono-Regular'),
+    ]) {
       final loader = FontLoader(name)
         ..addFont(rootBundle.load('assets/fonts/$file.ttf'));
       await loader.load();

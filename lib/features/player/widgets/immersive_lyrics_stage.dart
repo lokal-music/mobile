@@ -156,7 +156,7 @@ class ImmersiveLyricsSubtitle extends StatefulWidget {
 
 class _ImmersiveLyricsSubtitleState extends State<ImmersiveLyricsSubtitle>
     with SingleTickerProviderStateMixin {
-  static const _font = 'GoogleSansFlex';
+  static const _font = 'CalSans';
   static const _lyricStyle = playerLyricStyle;
 
   LyricsData? _preparedSource;

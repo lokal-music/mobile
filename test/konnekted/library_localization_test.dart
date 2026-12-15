@@ -17,8 +17,7 @@ void main() {
     // Measure the bundled app font; the test-only square font has different
     // word widths and cannot establish whether translated labels fit.
     final font = FontLoader(LokalTheme.sans)
-      ..addFont(rootBundle.load('assets/fonts/DMSans-Regular.ttf'))
-      ..addFont(rootBundle.load('assets/fonts/DMSans-SemiBold.ttf'));
+      ..addFont(rootBundle.load('assets/fonts/CalSansVF.ttf'));
     await font.load();
   });
   for (final width in [320.0, 393.0, 430.0]) {

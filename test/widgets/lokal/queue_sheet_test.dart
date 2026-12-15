@@ -150,7 +150,7 @@ void main() {
     if (scale != 1 || Platform.environment.containsKey('LOKAL_QUEUE_PREVIEW')) {
       await tester.runAsync(() async {
         for (final entry in {
-          'DMSans': 'assets/fonts/DMSans-Regular.ttf',
+          'CalSans': 'assets/fonts/CalSansVF.ttf',
           'DMMono': 'assets/fonts/DMMono-Regular.ttf',
           'NotoSansSC': 'assets/fonts/NotoSansSC-Regular.ttf',
           'MaterialIcons': 'fonts/MaterialIcons-Regular.otf',

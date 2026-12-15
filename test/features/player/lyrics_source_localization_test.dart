@@ -50,7 +50,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     final font = FontLoader(LokalTheme.sans)
-      ..addFont(rootBundle.load('assets/fonts/DMSans-Regular.ttf'));
+      ..addFont(rootBundle.load('assets/fonts/CalSansVF.ttf'));
     await font.load();
   });
 
@@ -98,6 +98,8 @@ void main() {
     await tester.tap(icon);
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.text('LyricsPlus'), 120);
+    await tester.ensureVisible(find.text('LyricsPlus'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('LyricsPlus'));
     await tester.pumpAndSettle();
     expect(selected, ['lyricsplus']);

@@ -378,7 +378,7 @@ class _MetadataEditorBottomSheetState
                 child: Text(
                   l10n.editMetadata,
                   style: TextStyle(
-                    fontFamily: 'GoogleSansFlex',
+                    fontFamily: 'CalSans',
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
                     color: accent,
@@ -563,7 +563,7 @@ class _MetadataEditorBottomSheetState
                   ? l10n.externalSongsCannotBeEdited2
                   : l10n.cueSheetTracksCannotBeEdited2,
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 13,
                 color: AppColors.textSecondary,
               ),
@@ -589,7 +589,7 @@ class _MetadataEditorBottomSheetState
             child: Text(
               _error!,
               style: const TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 13,
                 color: Colors.redAccent,
               ),
@@ -619,7 +619,7 @@ class _MetadataEditorBottomSheetState
           Text(
             label,
             style: TextStyle(
-              fontFamily: 'GoogleSansFlex',
+              fontFamily: 'CalSans',
               fontSize: 12,
               fontWeight: FontWeight.w600,
               color: context.adaptiveTextSecondary,
@@ -633,7 +633,7 @@ class _MetadataEditorBottomSheetState
             keyboardType: keyboardType,
             textInputAction: textInputAction,
             style: TextStyle(
-              fontFamily: 'GoogleSansFlex',
+              fontFamily: 'CalSans',
               fontSize: 15,
               color: enabled
                   ? context.adaptiveTextPrimary
@@ -671,7 +671,7 @@ class _MetadataEditorBottomSheetState
                 borderSide: BorderSide(color: Colors.redAccent, width: 1.5),
               ),
               errorStyle: const TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 11,
                 color: Colors.redAccent,
               ),
@@ -691,7 +691,7 @@ class _MetadataEditorBottomSheetState
         Text(
           l10n.fileInformation,
           style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
+            fontFamily: 'CalSans',
             fontSize: 14,
             fontWeight: FontWeight.w600,
             color: context.adaptiveTextSecondary,
@@ -720,7 +720,7 @@ class _MetadataEditorBottomSheetState
             child: Text(
               label,
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
                 color: context.adaptiveTextSecondary,
@@ -732,7 +732,7 @@ class _MetadataEditorBottomSheetState
             child: Text(
               value,
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 13,
                 color: context.adaptiveTextPrimary,
               ),
@@ -773,7 +773,7 @@ class _MetadataEditorBottomSheetState
             : Text(
                 l10n.saveChanges,
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
                 ),

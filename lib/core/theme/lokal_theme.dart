@@ -12,10 +12,10 @@ import 'lokal_tokens.dart';
 /// type and the [LokalTokens] extension come from the active Lokal theme,
 /// so `MaterialApp`'s theme animation cross-fades everything at once.
 abstract final class LokalTheme {
-  /// DM Sans: desktop Lokal's body face.
-  static const sans = 'DMSans';
+  /// Cal Sans Variable Full: Lokal's unified UI & display sans face.
+  static const sans = 'CalSans';
 
-  /// DM Mono: desktop Lokal's uppercase label face (`font-display`).
+  /// DM Mono: Lokal's uppercase label face (`font-display`).
   static const mono = 'DMMono';
 
   /// Desktop's `font-display text-xs uppercase tracking-wider` label.

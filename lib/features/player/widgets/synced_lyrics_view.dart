@@ -324,7 +324,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
         style: widget.fullPlayerTypography && (fontSize == 22 || fontSize == 17)
             ? _textStyle(maxLines == 3, 1)
             : TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontFamilyFallback: AppTheme.fontFamilyFallback,
                 fontSize: fontSize,
                 height: heightFactor,
@@ -490,7 +490,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
       );
     }
     return TextStyle(
-      fontFamily: 'GoogleSansFlex',
+      fontFamily: 'CalSans',
       fontSize: isActive ? 22 : 17,
       height: isActive ? 1.18 : 1.24,
       fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
@@ -503,7 +503,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
       return StrutStyle.fromTextStyle(_textStyle(isActive, 1));
     }
     return StrutStyle(
-      fontFamily: 'GoogleSansFlex',
+      fontFamily: 'CalSans',
       fontSize: isActive ? 22 : 17,
       height: isActive ? 1.18 : 1.24,
       forceStrutHeight: true,
@@ -664,7 +664,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                                                   !voice.standalone,
                                               textAlign: alignment.textAlign,
                                               style: const TextStyle(
-                                                fontFamily: 'GoogleSansFlex',
+                                                fontFamily: 'CalSans',
                                                 fontSize: 16,
                                                 height: 1.25,
                                                 fontWeight: FontWeight.w600,
@@ -694,7 +694,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                                                         '',
                                               textAlign: alignment.textAlign,
                                               style: TextStyle(
-                                                fontFamily: 'GoogleSansFlex',
+                                                fontFamily: 'CalSans',
                                                 fontSize: 16,
                                                 height: 1.25,
                                                 fontWeight: FontWeight.w600,

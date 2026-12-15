@@ -324,7 +324,7 @@ void main() {
           (_) async => null,
         );
     for (final (family, asset) in [
-      (LokalTheme.sans, 'assets/fonts/DMSans-Regular.ttf'),
+      (LokalTheme.sans, 'assets/fonts/CalSansVF.ttf'),
       (LokalTheme.mono, 'assets/fonts/DMMono-Regular.ttf'),
       ('MaterialIcons', 'fonts/MaterialIcons-Regular.otf'),
       (

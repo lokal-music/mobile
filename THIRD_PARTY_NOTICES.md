@@ -46,7 +46,7 @@ The Android build-script overlays for Rive Native 0.1.11 and Home Widget 0.10.0
 are described in `android/compat/README.md`. Original copyright/license notices
 for those adapted build configurations are retained in `android/compat/LICENSES.md`.
 
-Keep the license files distributed with `rust/vendor`, `rust_builder/cargokit`, and `assets/fonts`. Google Sans Flex and Noto Sans SC are SIL Open Font License fonts. Other third-party dependencies retain their respective licenses, available through Flutter's license registry and Cargo package metadata.
+Keep the license files distributed with `rust/vendor`, `rust_builder/cargokit`, and `assets/fonts`. Cal Sans v2 (`CalSans-OFL.txt`, from https://github.com/calcom/sans), DM Mono (`DMMono-OFL.txt`), and Noto Sans SC (`NotoSansSC-OFL.txt`) are SIL Open Font License 1.1 fonts. Other third-party dependencies retain their respective licenses, available through Flutter's license registry and Cargo package metadata.
 
 No affiliation with or endorsement by Google, YouTube, Spotify, Tidal, Deezer, Discord, Last.fm or ListenBrainz is implied.
 
