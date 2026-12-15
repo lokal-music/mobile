@@ -58,7 +58,7 @@ class AddToPlaylistSheet extends ConsumerWidget {
                     ? l10n.addToPlaylist2
                     : l10n.addSongsToPlaylist2(songs.length),
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                   color: context.adaptiveTextPrimary,
@@ -94,7 +94,7 @@ class AddToPlaylistSheet extends ConsumerWidget {
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: context.adaptiveTextTertiary,
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                           ),
                         ),
                       ),
@@ -148,14 +148,14 @@ class AddToPlaylistSheet extends ConsumerWidget {
                             playlist.name,
                             style: TextStyle(
                               color: context.adaptiveTextPrimary,
-                              fontFamily: 'GoogleSansFlex',
+                              fontFamily: 'CalSans',
                             ),
                           ),
                           subtitle: Text(
                             l10n.songs9(playlist.songIds.length),
                             style: TextStyle(
                               color: context.adaptiveTextTertiary,
-                              fontFamily: 'GoogleSansFlex',
+                              fontFamily: 'CalSans',
                             ),
                           ),
                           trailing: isAlreadyAdded

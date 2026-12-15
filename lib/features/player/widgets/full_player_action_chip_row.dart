@@ -155,7 +155,7 @@ class _ActionChip extends StatelessWidget {
                   Text(
                     label,
                     style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
+                      fontFamily: 'CalSans',
                       fontSize: context.responsive(13, 14, 15),
                       fontWeight: FontWeight.w500,
                       color: tokens.text,

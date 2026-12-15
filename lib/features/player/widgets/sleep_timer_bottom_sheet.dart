@@ -46,24 +46,28 @@ class _SleepTimerBottomSheetState extends State<SleepTimerBottomSheet> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    LucideIcons.moonStar,
-                    color: AppColors.accent,
-                    size: 24,
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    l10n.sleepTimer2,
-                    style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.textPrimary,
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(
+                      LucideIcons.moonStar,
+                      color: AppColors.accent,
+                      size: 24,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        l10n.sleepTimer2,
+                        style: TextStyle(
+                          fontFamily: 'CalSans',
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               ValueListenableBuilder<Duration?>(
                 valueListenable:
@@ -115,7 +119,7 @@ class _SleepTimerBottomSheetState extends State<SleepTimerBottomSheet> {
                         Text(
                           l10n.stoppingIn(formatDuration(remaining)),
                           style: TextStyle(
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                             fontSize: 14,
                             color: AppColors.accent,
                             fontWeight: FontWeight.w600,
@@ -135,7 +139,7 @@ class _SleepTimerBottomSheetState extends State<SleepTimerBottomSheet> {
               Text(
                 l10n.m(_min.round()),
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontSize: 14,
                   color: AppColors.textSecondary,
                 ),
@@ -164,7 +168,7 @@ class _SleepTimerBottomSheetState extends State<SleepTimerBottomSheet> {
               Text(
                 l10n.m2(_max.round()),
                 style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
+                  fontFamily: 'CalSans',
                   fontSize: 14,
                   color: AppColors.textSecondary,
                 ),
@@ -176,7 +180,7 @@ class _SleepTimerBottomSheetState extends State<SleepTimerBottomSheet> {
             child: Text(
               l10n.min(_value.round()),
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
                 color: AppColors.accent,

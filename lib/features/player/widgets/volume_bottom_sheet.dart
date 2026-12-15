@@ -73,7 +73,7 @@ class _VolumeBottomSheetState extends State<VolumeBottomSheet> {
                   Text(
                     l10n.volume,
                     style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
+                      fontFamily: 'CalSans',
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
                       color: AppColors.textPrimary,
@@ -83,7 +83,7 @@ class _VolumeBottomSheetState extends State<VolumeBottomSheet> {
                   Text(
                     '${(currentVolume * 100).round()}%',
                     style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
+                      fontFamily: 'CalSans',
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textSecondary,

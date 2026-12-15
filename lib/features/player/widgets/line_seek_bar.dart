@@ -203,7 +203,7 @@ class _LineSeekBarState extends State<LineSeekBar>
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
                 color: Colors.black,
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),

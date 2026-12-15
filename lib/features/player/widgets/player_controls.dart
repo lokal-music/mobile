@@ -595,7 +595,7 @@ class PlaybackTimeLabels extends StatelessWidget {
           Text(
             formatDuration(position),
             style: const TextStyle(
-              fontFamily: 'GoogleSansFlex',
+              fontFamily: 'CalSans',
               fontSize: 12,
               color: Colors.white,
               fontFeatures: [FontFeature.tabularFigures()],
@@ -604,7 +604,7 @@ class PlaybackTimeLabels extends StatelessWidget {
           Text(
             formatDuration(duration),
             style: const TextStyle(
-              fontFamily: 'GoogleSansFlex',
+              fontFamily: 'CalSans',
               fontSize: 12,
               color: Colors.white,
               fontFeatures: [FontFeature.tabularFigures()],

@@ -10,8 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def font(size, mono=False, bold=False):
-    name = 'DMMono-Medium.ttf' if mono else 'DMSans-SemiBold.ttf' if bold else 'DMSans-Regular.ttf'
-    return ImageFont.truetype(str(ROOT / 'assets/fonts' / name), size)
+    if mono:
+        return ImageFont.truetype(str(ROOT / 'assets/fonts/DMMono-Medium.ttf'), size)
+    ttf = ImageFont.truetype(str(ROOT / 'assets/fonts/CalSansVF.ttf'), size)
+    try:
+        opsz = max(8, min(45, size))
+        wght = 600 if bold else 400
+        ttf.set_variation_by_axes([opsz, 25, wght, 720, 0, 0])
+    except Exception:
+        pass
+    return ttf
 
 
 def render(version, channel, output, hero=False):

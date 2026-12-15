@@ -110,7 +110,7 @@ import 'package:flick/services/player_volume_control.dart';
 
 import '../widgets/playback_output_picker.dart';
 
-const String _font = 'GoogleSansFlex';
+const String _font = 'CalSans';
 
 /// Wave player: fluid artwork backdrop, big art, flowing lyrics, and labeled
 /// action chips. The same constructor keeps the mini-player and navigation

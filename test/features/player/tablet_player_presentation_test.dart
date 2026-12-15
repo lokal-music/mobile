@@ -26,7 +26,7 @@ class _Player extends Fake implements PlayerService {
 void main() {
   setUpAll(() async {
     for (final (family, asset) in [
-      ('GoogleSansFlex', 'assets/fonts/GoogleSansFlex-Bold.ttf'),
+      ('CalSans', 'assets/fonts/CalSansVF.ttf'),
       ('MaterialIcons', 'fonts/MaterialIcons-Regular.otf'),
     ]) {
       await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
@@ -52,7 +52,7 @@ void main() {
                 theme: ThemeData.dark().copyWith(
                   platform: platform,
                   textTheme: ThemeData.dark().textTheme.apply(
-                    fontFamily: 'GoogleSansFlex',
+                    fontFamily: 'CalSans',
                   ),
                 ),
                 home: RepaintBoundary(

@@ -153,51 +153,30 @@ flutter:
     - assets/icons/svg/shuffle_white.svg
     - assets/autoeq/autoeq_catalog.json
     - assets/autoeq/autoeq_brands.json
-    - assets/fonts/GoogleSansFlex-OFL.txt
+    - assets/fonts/CalSans-OFL.txt
     - assets/fonts/NotoSansSC-OFL.txt
-    - assets/fonts/DMSans-OFL.txt
     - assets/fonts/DMMono-OFL.txt
     - assets/branding/lokal_icon.png
     - assets/branding/lokal_icon_sticker.png
     - assets/branding/lokal_cd_monochrome.svg
 
   fonts:
-    # DM Sans and DM Mono are desktop Lokal's faces (body and uppercase
-    # labels). Static instances of the upstream variable fonts (SIL OFL 1.1);
-    # see DMSans-OFL.txt and DMMono-OFL.txt.
-    - family: DMSans
+    # Cal Sans Variable Full (v2.020, calsans-var-full): unified UI & display
+    # typeface across Lokal desktop, mobile, and web (opsz 8-45, GEOM 0-100
+    # defaulting to 25/UI, wght 400-700, YTAS, SHRP, ital). Licensed under the
+    # SIL Open Font License 1.1; see CalSans-OFL.txt.
+    - family: CalSans
       fonts:
-        - asset: assets/fonts/DMSans-Regular.ttf
-          weight: 400
-        - asset: assets/fonts/DMSans-Medium.ttf
-          weight: 500
-        - asset: assets/fonts/DMSans-SemiBold.ttf
-          weight: 600
+        - asset: assets/fonts/CalSansVF.ttf
+
+    # DM Mono: uppercase technical labels and timestamps. Static instances of
+    # the upstream variable font (SIL OFL 1.1); see DMMono-OFL.txt.
     - family: DMMono
       fonts:
         - asset: assets/fonts/DMMono-Regular.ttf
           weight: 400
         - asset: assets/fonts/DMMono-Medium.ttf
           weight: 500
-
-    # Google Sans Flex replaces Product Sans, which was not licensed for
-    # third-party redistribution. The four faces are instanced from the
-    # upstream variable font (SIL OFL 1.1, no Reserved Font Names) by
-    # tool/gen_app_font.py; see GoogleSansFlex-OFL.txt for the license.
-    - family: GoogleSansFlex
-      fonts:
-        - asset: assets/fonts/GoogleSansFlex-BoldItalic.ttf
-          weight: 700
-          style: italic
-        - asset: assets/fonts/GoogleSansFlex-Italic.ttf
-          weight: 400
-          style: italic
-        - asset: assets/fonts/GoogleSansFlex-Bold.ttf
-          weight: 700
-          style: normal
-        - asset: assets/fonts/GoogleSansFlex-Regular.ttf
-          weight: 400
-          style: normal
 
     # Simplified Chinese fallback.
     #

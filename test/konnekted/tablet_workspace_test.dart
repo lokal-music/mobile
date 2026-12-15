@@ -94,8 +94,7 @@ Widget _workspace({
 void main() {
   setUpAll(() async {
     for (final (family, asset) in [
-      (LokalTheme.sans, 'assets/fonts/DMSans-Regular.ttf'),
-      (LokalTheme.sans, 'assets/fonts/DMSans-SemiBold.ttf'),
+      (LokalTheme.sans, 'assets/fonts/CalSansVF.ttf'),
       (LokalTheme.mono, 'assets/fonts/DMMono-Regular.ttf'),
       ('MaterialIcons', 'fonts/MaterialIcons-Regular.otf'),
     ]) {

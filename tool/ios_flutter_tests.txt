@@ -185,6 +185,7 @@ test/features/whats_new
 test/providers/whats_new_provider_test.dart
 test/widgets/lokal/lokal_player_route_test.dart
 test/widgets/lokal/lokal_settings_reskin_test.dart
+test/core/theme/calsans_font_test.dart
 test/core/theme/lokal_appearance_test.dart
 test/konnekted/discovery_snapshot_cache_test.dart
 test/konnekted/discovery_spotify_cache_ownership_test.dart

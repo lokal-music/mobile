@@ -2,42 +2,49 @@ import 'package:flutter/material.dart';
 import 'package:flick/core/constants/app_constants.dart';
 import 'app_colors.dart';
 
-/// App theme configuration with Google Sans Flex font and dark theme.
+/// App theme configuration with Cal Sans Variable Full font and dark theme.
 class AppTheme {
   AppTheme._();
 
-  /// Google Sans Flex font family name
-  static const String _fontFamily = 'GoogleSansFlex';
+  /// Cal Sans Variable Full font family name
+  static const String _fontFamily = 'CalSans';
 
   /// Families tried, in order, for every style in [darkTheme].
   ///
-  /// Google Sans Flex has no CJK glyphs, so Chinese comes from the bundled
+  /// Cal Sans has no CJK glyphs, so Chinese comes from the bundled
   /// Noto Sans SC subset (see pubspec.yaml). Skia does not search bundled fonts
   /// for missing characters, so the fallback has to be declared explicitly
   /// here.
   static const List<String> fontFamilyFallback = <String>['NotoSansSC'];
 
-  /// Primary text theme using Google Sans Flex
+  static List<FontVariation> _opsz(double size) => <FontVariation>[
+    FontVariation('opsz', size.clamp(8.0, 45.0)),
+  ];
+
+  /// Primary text theme using Cal Sans Variable Full
   static TextTheme get _textTheme {
     return TextTheme(
       // Display styles
       displayLarge: TextStyle(
         fontFamily: _fontFamily,
         fontSize: 57,
-        fontWeight: FontWeight.w300,
+        fontWeight: FontWeight.w400,
         letterSpacing: -0.25,
+        fontVariations: _opsz(57),
         color: AppColors.textPrimary,
       ),
       displayMedium: TextStyle(
         fontFamily: _fontFamily,
         fontSize: 45,
-        fontWeight: FontWeight.w300,
+        fontWeight: FontWeight.w400,
+        fontVariations: _opsz(45),
         color: AppColors.textPrimary,
       ),
       displaySmall: TextStyle(
         fontFamily: _fontFamily,
         fontSize: 36,
         fontWeight: FontWeight.w400,
+        fontVariations: _opsz(36),
         color: AppColors.textPrimary,
       ),
 
@@ -46,18 +53,21 @@ class AppTheme {
         fontFamily: _fontFamily,
         fontSize: 32,
         fontWeight: FontWeight.w700,
+        fontVariations: _opsz(32),
         color: AppColors.textPrimary,
       ),
       headlineMedium: TextStyle(
         fontFamily: _fontFamily,
         fontSize: 28,
         fontWeight: FontWeight.w500,
+        fontVariations: _opsz(28),
         color: AppColors.textPrimary,
       ),
       headlineSmall: TextStyle(
         fontFamily: _fontFamily,
         fontSize: 24,
         fontWeight: FontWeight.w500,
+        fontVariations: _opsz(24),
         color: AppColors.textPrimary,
       ),
 
@@ -66,6 +76,7 @@ class AppTheme {
         fontFamily: _fontFamily,
         fontSize: 22,
         fontWeight: FontWeight.w700,
+        fontVariations: _opsz(22),
         color: AppColors.textPrimary,
       ),
       titleMedium: TextStyle(
@@ -73,6 +84,7 @@ class AppTheme {
         fontSize: 16,
         fontWeight: FontWeight.w500,
         letterSpacing: 0.15,
+        fontVariations: _opsz(16),
         color: AppColors.textPrimary,
       ),
       titleSmall: TextStyle(
@@ -80,6 +92,7 @@ class AppTheme {
         fontSize: 14,
         fontWeight: FontWeight.w500,
         letterSpacing: 0.1,
+        fontVariations: _opsz(14),
         color: AppColors.textPrimary,
       ),
 
@@ -89,6 +102,7 @@ class AppTheme {
         fontSize: 16,
         fontWeight: FontWeight.w400,
         letterSpacing: 0.5,
+        fontVariations: _opsz(16),
         color: AppColors.textPrimary,
       ),
       bodyMedium: TextStyle(
@@ -96,6 +110,7 @@ class AppTheme {
         fontSize: 14,
         fontWeight: FontWeight.w400,
         letterSpacing: 0.25,
+        fontVariations: _opsz(14),
         color: AppColors.textSecondary,
       ),
       bodySmall: TextStyle(
@@ -103,6 +118,7 @@ class AppTheme {
         fontSize: 12,
         fontWeight: FontWeight.w400,
         letterSpacing: 0.4,
+        fontVariations: _opsz(12),
         color: AppColors.textTertiary,
       ),
 
@@ -112,6 +128,7 @@ class AppTheme {
         fontSize: 14,
         fontWeight: FontWeight.w500,
         letterSpacing: 0.1,
+        fontVariations: _opsz(14),
         color: AppColors.textPrimary,
       ),
       labelMedium: TextStyle(
@@ -119,6 +136,7 @@ class AppTheme {
         fontSize: 12,
         fontWeight: FontWeight.w500,
         letterSpacing: 0.5,
+        fontVariations: _opsz(12),
         color: AppColors.textSecondary,
       ),
       labelSmall: TextStyle(
@@ -126,6 +144,7 @@ class AppTheme {
         fontSize: 11,
         fontWeight: FontWeight.w500,
         letterSpacing: 0.5,
+        fontVariations: _opsz(11),
         color: AppColors.textTertiary,
       ),
     ).apply(fontFamilyFallback: fontFamilyFallback);

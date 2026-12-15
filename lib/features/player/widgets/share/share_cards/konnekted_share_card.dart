@@ -142,7 +142,7 @@ class KonnektedShareCard extends StatelessWidget {
         aspectRatio: width / height,
         child: DefaultTextStyle(
           style: const TextStyle(
-            fontFamily: 'GoogleSansFlex',
+            fontFamily: 'CalSans',
             color: Colors.white,
             fontSize: 16,
             height: 1.25,

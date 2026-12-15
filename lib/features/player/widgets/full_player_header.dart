@@ -120,7 +120,7 @@ class FullPlayerHeader extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontFamily: 'GoogleSansFlex',
+                                fontFamily: 'CalSans',
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
                                 color: _foreground(brightness),

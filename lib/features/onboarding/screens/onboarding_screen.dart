@@ -672,11 +672,9 @@ class _OnlinePage extends ConsumerWidget {
             title: lokalText('Connect Your Music Accounts'),
             body:
                 'Sign in to YouTube Music for your mixes, or connect '
-                'ListenBrainz for free, keyless scrobbling, Discovery, '
-                'recommendations, and Daily/Weekly playlists. Last.fm is also '
-                'supported (free scrobbling with existing keys; new keys and '
-                'Discovery require Last.fm Pro). Everything stays off until '
-                'you turn it on, here or later in Data › Accounts.',
+                'ListenBrainz or Last.fm for scrobbling and Discovery. '
+                'Everything stays off until you turn it on, here or later in '
+                'Data › Accounts.',
           ),
         ),
         const SizedBox(height: 6),
@@ -688,9 +686,7 @@ class _OnlinePage extends ConsumerWidget {
               label: lokalText('ListenBrainz'),
               description: listenBrainz
                   ? lokalText('Connected')
-                  : lokalText(
-                      'Free, open scrobbling, Discovery and Daily/Weekly playlists',
-                    ),
+                  : lokalText('Scrobbling, Discovery and Daily/Weekly playlists'),
               icon: Icons.auto_awesome_rounded,
               value: listenBrainz,
               onChanged: (_) => _open(context, LokalDataSections.accounts),
@@ -699,9 +695,7 @@ class _OnlinePage extends ConsumerWidget {
               label: lokalText('Last.fm'),
               description: lastFm
                   ? lokalText('Connected')
-                  : lokalText(
-                      'Free scrobbling with existing keys; new keys & Discovery require Last.fm Pro',
-                    ),
+                  : lokalText('Scrobbling and Discovery'),
               icon: Icons.graphic_eq_rounded,
               value: lastFm,
               onChanged: (_) => _open(context, LokalDataSections.accounts),

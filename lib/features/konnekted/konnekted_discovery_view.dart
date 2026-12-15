@@ -693,9 +693,13 @@ class _KonnektedDiscoveryViewState
                   vertical: 12,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF87171).withValues(alpha: .1),
+                  color: discovery.proRequired
+                      ? t.surface2
+                      : const Color(0xFFF87171).withValues(alpha: .1),
                   border: Border.all(
-                    color: const Color(0xFFF87171).withValues(alpha: .25),
+                    color: discovery.proRequired
+                        ? t.border
+                        : const Color(0xFFF87171).withValues(alpha: .25),
                   ),
                   borderRadius: BorderRadius.circular(14),
                 ),
@@ -706,9 +710,11 @@ class _KonnektedDiscoveryViewState
                       discovery.error!,
                       style: TextStyle(
                         fontSize: 13,
-                        color: t.isLight
-                            ? const Color(0xFFB91C1C)
-                            : const Color(0xFFFECACA),
+                        color: discovery.proRequired
+                            ? t.muted
+                            : (t.isLight
+                                  ? const Color(0xFFB91C1C)
+                                  : const Color(0xFFFECACA)),
                       ),
                     ),
                     if (discovery.proRequired &&
@@ -736,7 +742,7 @@ class _KonnektedDiscoveryViewState
             child: KonnektedMessage(
               title: lokalText('Connect ListenBrainz for Discovery'),
               message: lokalText(
-                'Free, open Discovery with Daily & Weekly Jams, personalized recommendations, and top artists & albums — no API key required. Connect ListenBrainz in Data → Accounts.',
+                'Connect ListenBrainz in Data → Accounts for Daily & Weekly Jams, personalized recommendations, and top artists & albums.',
               ),
               icon: Icons.auto_awesome_rounded,
               actionLabel: 'Open Accounts',
@@ -769,7 +775,7 @@ class _KonnektedDiscoveryViewState
             child: KonnektedMessage(
               title: lokalText('Connect Last.fm for Discovery'),
               message: lokalText(
-                'Discovery recommends music from your Last.fm scrobbles (requires Last.fm Pro since Dec 2026). Sign in to Last.fm in Data → Accounts, or use ListenBrainz for free.',
+                'Sign in to Last.fm in Data → Accounts to see recommendations from your scrobbles.',
               ),
               icon: Icons.auto_awesome_rounded,
               actionLabel: 'Open Accounts',

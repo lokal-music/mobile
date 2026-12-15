@@ -220,7 +220,7 @@ void main() {
 
   setUpAll(() async {
     for (final (family, asset) in [
-      (LokalTheme.sans, 'assets/fonts/DMSans-Regular.ttf'),
+      (LokalTheme.sans, 'assets/fonts/CalSansVF.ttf'),
       ('NotoSansSC', 'assets/fonts/NotoSansSC-Regular.ttf'),
     ]) {
       await (FontLoader(family)..addFont(rootBundle.load(asset))).load();

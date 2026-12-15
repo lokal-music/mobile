@@ -43,13 +43,15 @@ class SpeedBottomSheet extends StatelessWidget {
                 size: 24,
               ),
               const SizedBox(width: 12),
-              Text(
-                l10n.playbackSpeed,
-                style: TextStyle(
-                  fontFamily: 'GoogleSansFlex',
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.textPrimary,
+              Expanded(
+                child: Text(
+                  l10n.playbackSpeed,
+                  style: TextStyle(
+                    fontFamily: 'CalSans',
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
               ),
             ],
@@ -66,7 +68,7 @@ class SpeedBottomSheet extends StatelessWidget {
                       Text(
                         l10n.x(min),
                         style: TextStyle(
-                          fontFamily: 'GoogleSansFlex',
+                          fontFamily: 'CalSans',
                           fontSize: 14,
                           color: AppColors.textSecondary,
                         ),
@@ -89,7 +91,7 @@ class SpeedBottomSheet extends StatelessWidget {
                       Text(
                         l10n.x2(max),
                         style: TextStyle(
-                          fontFamily: 'GoogleSansFlex',
+                          fontFamily: 'CalSans',
                           fontSize: 14,
                           color: AppColors.textSecondary,
                         ),
@@ -118,7 +120,7 @@ class SpeedBottomSheet extends StatelessWidget {
                           ),
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
                             color: AppColors.accent,

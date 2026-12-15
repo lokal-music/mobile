@@ -246,7 +246,7 @@ Future<void> _pump(
                         miniPlayerWidget: const DefaultTextStyle(
                           style: TextStyle(
                             color: ReplayStyle.paper,
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                             fontSize: 14,
                           ),
                           child: SizedBox(
@@ -335,9 +335,8 @@ void expectLokalRecapBrand() {
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    final fonts = FontLoader('GoogleSansFlex')
-      ..addFont(rootBundle.load('assets/fonts/GoogleSansFlex-Regular.ttf'))
-      ..addFont(rootBundle.load('assets/fonts/GoogleSansFlex-Bold.ttf'));
+    final fonts = FontLoader('CalSans')
+      ..addFont(rootBundle.load('assets/fonts/CalSansVF.ttf'));
     await fonts.load();
     await (FontLoader(
       'MaterialIcons',

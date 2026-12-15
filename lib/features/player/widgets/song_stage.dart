@@ -435,7 +435,7 @@ class SongStage extends ConsumerWidget {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontFamily: 'GoogleSansFlex',
+                          fontFamily: 'CalSans',
                           fontSize: context.responsiveText(
                             context.responsive(18.0, 19.0, 21.0) *
                                 immersiveTextScale,
@@ -455,7 +455,7 @@ class SongStage extends ConsumerWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontFamily: 'GoogleSansFlex',
+                            fontFamily: 'CalSans',
                             fontSize: context.responsiveText(
                               context.responsive(13.0, 14.0, 15.0) *
                                   immersiveTextScale,
@@ -490,7 +490,7 @@ class SongStage extends ConsumerWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontFamily: 'GoogleSansFlex',
+                    fontFamily: 'CalSans',
                     fontSize: context.responsiveText(
                       context.responsive(22.0, 24.0, 28.0) * immersiveTextScale,
                     ),
@@ -509,7 +509,7 @@ class SongStage extends ConsumerWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
+                      fontFamily: 'CalSans',
                       fontSize: context.responsiveText(
                         context.responsive(13.0, 14.0, 16.0) *
                             immersiveTextScale,
@@ -784,7 +784,7 @@ class SongStage extends ConsumerWidget {
             child: Text(
               '·',
               style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
+                fontFamily: 'CalSans',
                 fontSize: metadataSize,
                 color: Colors.white.withValues(alpha: .52),
               ),
@@ -802,7 +802,7 @@ class SongStage extends ConsumerWidget {
         maxLines: 1,
         softWrap: false,
         style: TextStyle(
-          fontFamily: 'GoogleSansFlex',
+          fontFamily: 'CalSans',
           fontSize: metadataSize,
           fontWeight: FontWeight.w500,
           color: Colors.white.withValues(alpha: .76),
@@ -826,7 +826,7 @@ class SongStage extends ConsumerWidget {
                   child: Text(
                     ', ',
                     style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
+                      fontFamily: 'CalSans',
                       fontSize: metadataSize,
                       color: Colors.white.withValues(alpha: .76),
                     ),
@@ -840,7 +840,7 @@ class SongStage extends ConsumerWidget {
                 child: Text(
                   artists[index],
                   style: TextStyle(
-                    fontFamily: 'GoogleSansFlex',
+                    fontFamily: 'CalSans',
                     fontSize: metadataSize,
                     fontWeight: FontWeight.w500,
                     color: Colors.white.withValues(alpha: .76),
@@ -871,7 +871,7 @@ class SongStage extends ConsumerWidget {
                   softWrap: false,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontFamily: 'GoogleSansFlex',
+                    fontFamily: 'CalSans',
                     fontSize: context.responsiveText(titleSize),
                     fontWeight: FontWeight.w700,
                     color: Colors.white,

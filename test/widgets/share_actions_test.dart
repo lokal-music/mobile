@@ -56,9 +56,8 @@ void main() {
   Object? shareError;
 
   setUpAll(() async {
-    await (FontLoader('GoogleSansFlex')
-          ..addFont(rootBundle.load('assets/fonts/GoogleSansFlex-Regular.ttf'))
-          ..addFont(rootBundle.load('assets/fonts/GoogleSansFlex-Bold.ttf')))
+    await (FontLoader('CalSans')
+          ..addFont(rootBundle.load('assets/fonts/CalSansVF.ttf')))
         .load();
     await (FontLoader(
       'NotoSansSC',
