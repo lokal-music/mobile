@@ -7,6 +7,7 @@ pub mod link_client;
 pub mod lyrics;
 pub mod quality;
 pub mod recap;
+pub mod shuffle;
 
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -19,11 +20,15 @@ use crate::link_client::{HandoffPushRequest, LinkDiscoveryManager, LinkHttpClien
 use crate::lyrics::{LyricsDocument, fetch_or_get_lyrics, find_active_lyric, parse_auto};
 use crate::quality::{SignalPathInput, classify_quality, evaluate_signal_path};
 use crate::recap::compute_recap;
+use crate::shuffle::{
+    MAX_SESSION_RECENT_IDS, ShuffleCandidate, merge_recent_ids, push_session_recent, smart_shuffle,
+};
 
 pub struct LokalCore {
     db: Mutex<LibraryDb>,
     discovery: LinkDiscoveryManager,
     http: LinkHttpClient,
+    session_recent_ids: Mutex<Vec<String>>,
 }
 
 static GLOBAL_CORE: OnceLock<Mutex<Option<LokalCore>>> = OnceLock::new();
@@ -65,6 +70,7 @@ impl LokalCore {
             db: Mutex::new(db),
             discovery: LinkDiscoveryManager::new(),
             http: LinkHttpClient::new(),
+            session_recent_ids: Mutex::new(Vec::new()),
         })
     }
 
@@ -138,7 +144,50 @@ impl LokalCore {
                     duration_played_ms,
                     played_at_ms,
                 )?;
+                push_session_recent(&mut self.session_recent_ids.lock(), track_id);
                 Ok(json!({ "recorded": true }))
+            }
+            "record_shuffle_visit" => {
+                let track_id = require_str(payload, "track_id")?;
+                let mut recent = self.session_recent_ids.lock();
+                push_session_recent(&mut recent, track_id);
+                Ok(json!({
+                    "recorded": true,
+                    "session_recent_count": recent.len()
+                }))
+            }
+            "reset_shuffle_cooldown" => {
+                self.session_recent_ids.lock().clear();
+                Ok(json!({ "reset": true }))
+            }
+            "smart_shuffle" => {
+                let candidates: Vec<ShuffleCandidate> = if let Some(arr) = payload.get("tracks") {
+                    serde_json::from_value(arr.clone())
+                        .map_err(|e| format!("invalid smart_shuffle tracks array: {e}"))?
+                } else {
+                    self.db
+                        .lock()
+                        .list_tracks(10_000, 0)?
+                        .into_iter()
+                        .map(|t| ShuffleCandidate {
+                            id: t.id,
+                            artist: t.artist,
+                        })
+                        .collect()
+                };
+                let pin_track_id = payload.get("pin_track_id").and_then(|v| v.as_str());
+                let extra_recent: Vec<String> = payload
+                    .get("recent_ids")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let db_recent = self
+                    .db
+                    .lock()
+                    .recent_play_history_ids(MAX_SESSION_RECENT_IDS)?;
+                let session_recent = self.session_recent_ids.lock().clone();
+                let merged_recent = merge_recent_ids(&session_recent, &db_recent, &extra_recent);
+                let res = smart_shuffle(&candidates, &merged_recent, pin_track_id);
+                Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
             }
             "recently_played" => {
                 let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
@@ -665,6 +714,136 @@ mod tests {
     }
 
     #[test]
+    fn lokal_link_v2_desktop_110_flat_handoff_and_wire_compat() {
+        // Verify POST /api/command always includes "cmd" alongside "command"
+        let cmd_body = link_client::build_command_payload("seek", Some(json!({"position_ms": 42000})));
+        assert_eq!(cmd_body["cmd"], "seek");
+        assert_eq!(cmd_body["command"], "seek");
+        assert_eq!(cmd_body["position_ms"], 42000);
+
+        // Verify POST /api/devices/register includes BOTH "device_id" and "id"
+        let reg_body = link_client::build_register_device_payload("phone-42", "Pixel 9 Pro", "android");
+        assert_eq!(reg_body["device_id"], "phone-42");
+        assert_eq!(reg_body["id"], "phone-42");
+        assert_eq!(reg_body["name"], "Pixel 9 Pro");
+        assert_eq!(reg_body["platform"], "android");
+
+        // Exact Desktop Lokal Rust 1.1.0 flat POST /api/handoff/pull payload
+        let desktop_110_flat = json!({
+            "track_id": "t1",
+            "title": "Midnight Signal",
+            "artist": "Kiasmos",
+            "album": "II",
+            "quality": "FLAC",
+            "position_ms": 42000,
+            "duration_ms": 215000,
+            "was_playing": true,
+            "shuffle": false,
+            "repeat": "off",
+            "stream_url": "http://192.168.1.42:47831/api/stream/t1",
+            "artwork_url": "http://192.168.1.42:47831/api/artwork/t1",
+            "queue": [
+                {
+                    "queue_index": 0,
+                    "track_id": "t1",
+                    "title": "Midnight Signal",
+                    "artist": "Kiasmos",
+                    "album": "II",
+                    "duration_secs": 215.0,
+                    "stream_url": "http://192.168.1.42:47831/api/stream/t1",
+                    "artwork_url": "http://192.168.1.42:47831/api/artwork/t1"
+                },
+                {
+                    "queue_index": 1,
+                    "track_id": "t2",
+                    "title": "Amber Drift",
+                    "artist": "Nils Frahm",
+                    "album": "All Melody",
+                    "duration_secs": 310.5,
+                    "stream_url": "/api/stream/t2",
+                    "artwork_url": "/api/artwork/t2"
+                }
+            ]
+        });
+
+        let pulled = link_client::parse_handoff_pull_response(
+            &desktop_110_flat,
+            "http://192.168.1.42:47831",
+            Some("654321"),
+        )
+        .expect("parse Desktop 1.1.0 flat handoff pull payload");
+
+        let active = pulled.track.expect("active handoff track must be populated");
+        assert_eq!(active.id, "t1");
+        assert_eq!(active.title, "Midnight Signal");
+        assert_eq!(active.artist, "Kiasmos");
+        assert_eq!(active.album, "II");
+        assert_eq!(active.duration_ms, 215000);
+        assert_eq!(active.codec.as_deref(), Some("flac"));
+        assert_eq!(pulled.position_ms, 42000);
+        assert!(pulled.playing);
+        assert_eq!(pulled.shuffle, Some(false));
+        assert_eq!(pulled.repeat.as_deref(), Some("off"));
+        assert_eq!(
+            pulled.stream_url.as_deref(),
+            Some("http://192.168.1.42:47831/api/stream/t1?pin=654321")
+        );
+        assert_eq!(
+            pulled.artwork_url.as_deref(),
+            Some("http://192.168.1.42:47831/api/artwork/t1?pin=654321")
+        );
+        assert_eq!(pulled.queue.len(), 2);
+        assert_eq!(pulled.queue[0].id, "t1");
+        assert_eq!(pulled.queue[0].duration_ms, 215000);
+        assert_eq!(pulled.queue[1].id, "t2");
+        assert_eq!(pulled.queue[1].duration_ms, 310500);
+        assert_eq!(
+            pulled.queue[1].stream_url.as_deref(),
+            Some("http://192.168.1.42:47831/api/stream/t2?pin=654321")
+        );
+    }
+
+    #[test]
+    fn smart_shuffle_dispatch_and_visit_roundtrip() {
+        let core = LokalCore::open(":memory:").unwrap();
+        let visit: Value = serde_json::from_str(
+            &core.dispatch(&json!({"op": "record_shuffle_visit", "payload": {"track_id": "t1"}}).to_string()),
+        )
+        .unwrap();
+        assert_eq!(visit["ok"], true);
+        assert_eq!(visit["data"]["session_recent_count"], 1);
+
+        let shuf: Value = serde_json::from_str(
+            &core.dispatch(
+                &json!({
+                    "op": "smart_shuffle",
+                    "payload": {
+                        "pin_track_id": "t2",
+                        "tracks": [
+                            {"id": "t1", "artist": "Kiasmos"},
+                            {"id": "t2", "artist": "Nils Frahm"},
+                            {"id": "t3", "artist": "Bonobo"},
+                            {"id": "t4", "artist": "Four Tet"}
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(shuf["ok"], true);
+        let ids = shuf["data"]["ordered_ids"].as_array().unwrap();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids[0], "t2");
+
+        let reset: Value = serde_json::from_str(
+            &core.dispatch(&json!({"op": "reset_shuffle_cooldown"}).to_string()),
+        )
+        .unwrap();
+        assert_eq!(reset["ok"], true);
+    }
+
+    #[test]
     fn c_ffi_init_dispatch_and_free_roundtrip() {
         let db_path = CString::new(":memory:").unwrap();
         let init_ptr = unsafe { ffi::lokal_core_init(db_path.as_ptr()) };
@@ -684,6 +863,6 @@ mod tests {
         let ver_ptr = ffi::lokal_core_version();
         let ver_str = unsafe { CStr::from_ptr(ver_ptr) }.to_str().unwrap().to_string();
         unsafe { ffi::lokal_core_free_string(ver_ptr) };
-        assert_eq!(ver_str, "1.0.0");
+        assert_eq!(ver_str, "1.1.0");
     }
 }

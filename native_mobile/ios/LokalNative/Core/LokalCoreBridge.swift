@@ -17,7 +17,7 @@ final class LokalCoreBridge: @unchecked Sendable {
     }
 
     func version() -> String {
-        consumeCString(lokal_core_version()) ?? "1.0.0"
+        consumeCString(lokal_core_version()) ?? "1.1.0"
     }
 
     func dispatchRaw(op: String, payload: [String: Any] = [:]) -> (ok: Bool, data: Any?, error: String?) {

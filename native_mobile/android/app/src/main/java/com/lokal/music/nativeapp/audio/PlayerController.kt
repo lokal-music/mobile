@@ -39,10 +39,12 @@ data class LokalUiState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
     val currentTrack: Track? = null,
+    val playingFrom: String = "Library",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
+    val shuffleStatusMessage: String? = null,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val playbackSpeed: Float = 1.0f,
     val sleepTimerRemainingSec: Int? = null,
@@ -62,6 +64,7 @@ data class LokalUiState(
 
     // Theme & Settings
     val accentTheme: AccentTheme = AccentTheme.ACID_LIME,
+    val linkAutoDiscovery: Boolean = false,
 
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Handoff)
     val linkDiscoveryRunning: Boolean = false,
@@ -88,6 +91,8 @@ class PlayerController(
     private var remotePollJob: Job? = null
     private var discoveryPollJob: Job? = null
     private var lastRecordedTrackId: String? = null
+    private var unshuffledQueue: List<Track> = emptyList()
+    private var isReshufflingCycle: Boolean = false
     private val deviceId: String = core.getSetting("device_id") ?: UUID.randomUUID().toString().also {
         core.setSetting("device_id", it)
     }
@@ -102,6 +107,7 @@ class PlayerController(
         scope.launch(Dispatchers.IO) {
             val savedAccent = AccentTheme.fromId(core.getSetting("accent_theme"))
             val lyricsOptIn = core.getSetting("lyrics_auto_fetch") == "true"
+            val linkAuto = core.getSetting("link_auto_discovery") == "true"
             val eqCatalog = core.eqCatalog()
             val tracks = core.listTracks()
             val recent = core.recentlyPlayed()
@@ -113,6 +119,7 @@ class PlayerController(
                 it.copy(
                     accentTheme = savedAccent,
                     lyricsAutoFetch = lyricsOptIn,
+                    linkAutoDiscovery = linkAuto,
                     eqCatalog = eqCatalog,
                     tracks = tracks,
                     filteredTracks = tracks,
@@ -121,6 +128,9 @@ class PlayerController(
                     playlists = playlists,
                     recap = recap
                 )
+            }
+            if (linkAuto) {
+                withContext(Dispatchers.Main) { startLinkDiscovery() }
             }
         }
     }
@@ -131,6 +141,8 @@ class PlayerController(
                 val token = SessionToken(context, ComponentName(context, AudioEngineService::class.java))
                 val controller = MediaController.Builder(context, token).buildAsync().await()
                 mediaController = controller
+                // Always keep Media3 native blind shuffle OFF; Rust Smart Shuffle orders the queue directly.
+                controller.shuffleModeEnabled = false
                 attachPlayerListener(controller)
             } catch (_: Throwable) {
                 // Service may connect on retry
@@ -145,8 +157,24 @@ class PlayerController(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isReshufflingCycle) return
+                val prevIdx = _state.value.currentIndex
                 val idx = player.currentMediaItemIndex
                 val q = _state.value.queue
+
+                // Detect Repeat-All cycle wrap-around while Smart Shuffle is active -> fresh Rust reshuffle!
+                if (_state.value.shuffleEnabled &&
+                    _state.value.repeatMode == RepeatMode.ALL &&
+                    q.size > 1 &&
+                    prevIdx == q.lastIndex &&
+                    idx == 0 &&
+                    (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+                ) {
+                    reshuffleCycleFromStart()
+                    return
+                }
+
                 val track = q.getOrNull(idx)
                 _state.update {
                     it.copy(
@@ -164,6 +192,12 @@ class PlayerController(
                 if (playbackState == Player.STATE_READY) {
                     val dur = player.duration.takeIf { it > 0 } ?: _state.value.currentTrack?.durationMs ?: 0L
                     _state.update { it.copy(durationMs = dur) }
+                } else if (playbackState == Player.STATE_ENDED &&
+                    _state.value.shuffleEnabled &&
+                    _state.value.repeatMode == RepeatMode.ALL &&
+                    unshuffledQueue.size > 1
+                ) {
+                    reshuffleCycleFromStart()
                 }
             }
         })
@@ -172,6 +206,10 @@ class PlayerController(
     private fun onActiveTrackChanged(track: Track) {
         updateSignalPath(track)
         loadLyricsForTrack(track, forceNetwork = false)
+        // Always notify Rust Smart Shuffle visit immediately (even for quick <3s skips).
+        scope.launch(Dispatchers.IO) {
+            core.recordShuffleVisit(track.id)
+        }
         if (lastRecordedTrackId != track.id) {
             lastRecordedTrackId = track.id
             scope.launch(Dispatchers.IO) {
@@ -292,12 +330,28 @@ class PlayerController(
         }
     }
 
-    fun playPlaylist(playlistId: String) {
+    fun playPlaylist(playlistId: String, playlistName: String = "Playlist") {
         scope.launch(Dispatchers.IO) {
             val tracks = core.playlistTracks(playlistId)
             if (tracks.isNotEmpty()) {
-                withContext(Dispatchers.Main) { playQueue(tracks, 0) }
+                withContext(Dispatchers.Main) { playQueue(tracks, 0, source = playlistName) }
             }
+        }
+    }
+
+    fun playPlaylistShuffled(playlistId: String, playlistName: String = "Playlist") {
+        scope.launch(Dispatchers.IO) {
+            val tracks = core.playlistTracks(playlistId)
+            if (tracks.isNotEmpty()) {
+                withContext(Dispatchers.Main) { playSmartShuffled(tracks, source = playlistName) }
+            }
+        }
+    }
+
+    fun loadPlaylistTracks(playlistId: String, onLoaded: (List<Track>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val tracks = core.playlistTracks(playlistId)
+            withContext(Dispatchers.Main) { onLoaded(tracks) }
         }
     }
 
@@ -314,19 +368,83 @@ class PlayerController(
         }
     }
 
-    // --- Playback & Queue ---
+    // --- Playback & Queue (Rust Smart Shuffle) ---
 
-    fun playQueue(tracks: List<Track>, startIndex: Int = 0, startPositionMs: Long = 0L, autoPlay: Boolean = true) {
+    fun playQueue(
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true,
+        source: String = "Library",
+        keepShuffleOrder: Boolean = false
+    ) {
         if (tracks.isEmpty()) return
+        if (!keepShuffleOrder) {
+            unshuffledQueue = tracks
+        }
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        val mediaItems = tracks.map { trackToMediaItem(it) }
         val active = tracks[safeIndex]
+
+        if (_state.value.shuffleEnabled && !keepShuffleOrder && tracks.size > 1) {
+            scope.launch(Dispatchers.IO) {
+                val ordered = core.smartShuffle(tracks, pinTrackId = active.id)
+                withContext(Dispatchers.Main) {
+                    applyQueueToMediaController(
+                        ordered = ordered,
+                        startIndex = 0,
+                        startPositionMs = startPositionMs,
+                        autoPlay = autoPlay,
+                        source = source
+                    )
+                }
+            }
+            return
+        }
+
+        applyQueueToMediaController(
+            ordered = tracks,
+            startIndex = safeIndex,
+            startPositionMs = startPositionMs,
+            autoPlay = autoPlay,
+            source = source
+        )
+    }
+
+    fun playSmartShuffled(tracks: List<Track>, source: String = "Smart Shuffle") {
+        if (tracks.isEmpty()) return
+        unshuffledQueue = tracks
+        _state.update { it.copy(shuffleEnabled = true, shuffleStatusMessage = null) }
+        scope.launch(Dispatchers.IO) {
+            val ordered = core.smartShuffle(tracks, pinTrackId = null)
+            withContext(Dispatchers.Main) {
+                applyQueueToMediaController(
+                    ordered = ordered,
+                    startIndex = 0,
+                    startPositionMs = 0L,
+                    autoPlay = true,
+                    source = source
+                )
+            }
+        }
+    }
+
+    private fun applyQueueToMediaController(
+        ordered: List<Track>,
+        startIndex: Int,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        source: String
+    ) {
+        val safeIndex = startIndex.coerceIn(0, ordered.lastIndex)
+        val mediaItems = ordered.map { trackToMediaItem(it) }
+        val active = ordered[safeIndex]
 
         _state.update {
             it.copy(
-                queue = tracks,
+                queue = ordered,
                 currentIndex = safeIndex,
                 currentTrack = active,
+                playingFrom = source,
                 positionMs = startPositionMs,
                 durationMs = active.durationMs
             )
@@ -334,12 +452,33 @@ class PlayerController(
 
         val controller = mediaController
         if (controller != null) {
+            controller.shuffleModeEnabled = false
             controller.setMediaItems(mediaItems, safeIndex, startPositionMs)
             controller.prepare()
             controller.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
             if (autoPlay) controller.play() else controller.pause()
         }
         onActiveTrackChanged(active)
+    }
+
+    private fun reshuffleCycleFromStart() {
+        val sourceList = unshuffledQueue.ifEmpty { _state.value.queue }
+        if (sourceList.size <= 1) return
+        isReshufflingCycle = true
+        val srcLabel = _state.value.playingFrom
+        scope.launch(Dispatchers.IO) {
+            val ordered = core.smartShuffle(sourceList, pinTrackId = null)
+            withContext(Dispatchers.Main) {
+                applyQueueToMediaController(
+                    ordered = ordered,
+                    startIndex = 0,
+                    startPositionMs = 0L,
+                    autoPlay = true,
+                    source = srcLabel
+                )
+                isReshufflingCycle = false
+            }
+        }
     }
 
     fun playNext(track: Track) {
@@ -392,6 +531,7 @@ class PlayerController(
 
     fun clearQueue() {
         mediaController?.clearMediaItems()
+        unshuffledQueue = emptyList()
         _state.update {
             it.copy(
                 queue = emptyList(),
@@ -410,10 +550,25 @@ class PlayerController(
     }
 
     fun nextTrack() {
+        val st = _state.value
+        st.currentTrack?.let { cur ->
+            scope.launch(Dispatchers.IO) { core.recordShuffleVisit(cur.id) }
+        }
+        if (st.shuffleEnabled &&
+            st.repeatMode == RepeatMode.ALL &&
+            st.queue.size > 1 &&
+            st.currentIndex >= st.queue.lastIndex
+        ) {
+            reshuffleCycleFromStart()
+            return
+        }
         mediaController?.seekToNextMediaItem()
     }
 
     fun previousTrack() {
+        _state.value.currentTrack?.let { cur ->
+            scope.launch(Dispatchers.IO) { core.recordShuffleVisit(cur.id) }
+        }
         mediaController?.seekToPreviousMediaItem()
     }
 
@@ -425,8 +580,88 @@ class PlayerController(
 
     fun toggleShuffle() {
         val next = !_state.value.shuffleEnabled
-        mediaController?.shuffleModeEnabled = next
         _state.update { it.copy(shuffleEnabled = next) }
+        val st = _state.value
+        val current = st.currentTrack
+        val sourceList = unshuffledQueue.ifEmpty { st.queue }
+        if (sourceList.size <= 1) return
+
+        scope.launch(Dispatchers.IO) {
+            val reordered = if (next) {
+                core.smartShuffle(sourceList, pinTrackId = current?.id)
+            } else {
+                sourceList
+            }
+            val targetIdx = if (current != null) {
+                reordered.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
+            } else 0
+
+            withContext(Dispatchers.Main) {
+                replaceQueuePreservingCurrentPlayback(reordered, targetIdx)
+            }
+        }
+    }
+
+    private fun replaceQueuePreservingCurrentPlayback(newQueue: List<Track>, newCurrentIndex: Int) {
+        val controller = mediaController
+        val oldIdx = _state.value.currentIndex
+        val current = newQueue.getOrNull(newCurrentIndex)
+        _state.update {
+            it.copy(
+                queue = newQueue,
+                currentIndex = newCurrentIndex,
+                currentTrack = current
+            )
+        }
+        if (controller == null) return
+        controller.shuffleModeEnabled = false
+        if (oldIdx >= 0 && oldIdx < controller.mediaItemCount && current != null) {
+            // Splice surrounding items without interrupting the currently playing audio buffer!
+            isReshufflingCycle = true
+            try {
+                if (oldIdx + 1 < controller.mediaItemCount) {
+                    controller.removeMediaItems(oldIdx + 1, controller.mediaItemCount)
+                }
+                if (oldIdx > 0) {
+                    controller.removeMediaItems(0, oldIdx)
+                }
+                val beforeItems = newQueue.take(newCurrentIndex).map { trackToMediaItem(it) }
+                val afterItems = newQueue.drop(newCurrentIndex + 1).map { trackToMediaItem(it) }
+                if (beforeItems.isNotEmpty()) {
+                    controller.addMediaItems(0, beforeItems)
+                }
+                if (afterItems.isNotEmpty()) {
+                    controller.addMediaItems(newCurrentIndex + 1, afterItems)
+                }
+            } finally {
+                isReshufflingCycle = false
+            }
+        } else {
+            val pos = controller.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = controller.isPlaying
+            controller.setMediaItems(newQueue.map { trackToMediaItem(it) }, newCurrentIndex, pos)
+            controller.prepare()
+            if (wasPlaying) controller.play()
+        }
+    }
+
+    fun resetShuffleCooldown() {
+        scope.launch(Dispatchers.IO) {
+            core.resetShuffleCooldown()
+            _state.update { it.copy(shuffleStatusMessage = "Shuffle cooldown reset") }
+        }
+    }
+
+    fun setLinkAutoDiscovery(enabled: Boolean) {
+        _state.update { it.copy(linkAutoDiscovery = enabled) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("link_auto_discovery", if (enabled) "true" else "false")
+        }
+        if (enabled && !_state.value.linkDiscoveryRunning) {
+            startLinkDiscovery()
+        } else if (!enabled && _state.value.linkDiscoveryRunning) {
+            stopLinkDiscovery()
+        }
     }
 
     fun cycleRepeat() {
@@ -698,13 +933,19 @@ class PlayerController(
                     val items = buildList {
                         for (i in 0 until arr.length()) {
                             val item = arr.optJSONObject(i) ?: continue
+                            val itemId = item.optString("id").ifBlank { item.optString("track_id", "$i") }
+                            val durMs = if (item.has("duration_ms") && !item.isNull("duration_ms")) {
+                                item.optLong("duration_ms", 0L)
+                            } else {
+                                (item.optDouble("duration_secs", 0.0) * 1000.0).toLong()
+                            }
                             add(
                                 DesktopQueueItem(
-                                    id = item.optString("id"),
+                                    id = itemId,
                                     title = item.optString("title", "Unknown"),
                                     artist = item.optString("artist", ""),
                                     album = item.optString("album", ""),
-                                    durationMs = item.optLong("duration_ms", 0L),
+                                    durationMs = durMs.coerceAtLeast(0L),
                                     artworkUrl = resolveRemoteUrl(baseUrl, item.optString("artwork_url").takeIf { it.isNotBlank() }, p),
                                     isCurrent = i == currentIdx || item.optBoolean("is_current", false)
                                 )
@@ -738,13 +979,19 @@ class PlayerController(
             val items = buildList {
                 for (i in 0 until arr.length()) {
                     val t = arr.optJSONObject(i) ?: continue
+                    val itemId = t.optString("id").ifBlank { t.optString("track_id", "$i") }
+                    val durMs = if (t.has("duration_ms") && !t.isNull("duration_ms")) {
+                        t.optLong("duration_ms", 0L)
+                    } else {
+                        (t.optDouble("duration_secs", 0.0) * 1000.0).toLong()
+                    }
                     add(
                         DesktopQueueItem(
-                            id = t.optString("id"),
+                            id = itemId,
                             title = t.optString("title", "Unknown"),
                             artist = t.optString("artist", ""),
                             album = t.optString("album", ""),
-                            durationMs = t.optLong("duration_ms", 0L),
+                            durationMs = durMs.coerceAtLeast(0L),
                             artworkUrl = resolveRemoteUrl(remote.baseUrl, t.optString("artwork_url").takeIf { it.isNotBlank() }, pin)
                         )
                     )
@@ -771,7 +1018,14 @@ class PlayerController(
                         }
                     }
                     if (tracks.isNotEmpty()) {
-                        playQueue(tracks, startIndex = 0, startPositionMs = pulled.positionMs, autoPlay = true)
+                        playQueue(
+                            tracks = tracks,
+                            startIndex = 0,
+                            startPositionMs = pulled.positionMs,
+                            autoPlay = true,
+                            source = "Remote Desktop",
+                            keepShuffleOrder = true
+                        )
                         _state.update {
                             it.copy(
                                 isHandoffBusy = false,

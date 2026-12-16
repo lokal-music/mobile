@@ -1,7 +1,9 @@
 package com.lokal.music.nativeapp.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,8 +20,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,8 +37,8 @@ import com.lokal.music.nativeapp.model.RepeatMode
 import com.lokal.music.nativeapp.model.SignalPathVerdict
 import com.lokal.music.nativeapp.ui.components.QualityBadge
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
-import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
-import com.lokal.music.nativeapp.ui.theme.obsidianGlassCard
+import com.lokal.music.nativeapp.ui.theme.*
+import kotlin.math.abs
 
 @Composable
 fun FloatingMiniPlayer(
@@ -45,6 +50,9 @@ fun FloatingMiniPlayer(
 ) {
     val track = state.currentTrack ?: return
     val palette = LocalLokalPalette.current
+    val ambient = remember(track.id, palette.accent) {
+        ambientColorForSeed("${track.artist}:${track.album}", palette.accent)
+    }
     val progress = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
@@ -52,62 +60,74 @@ fun FloatingMiniPlayer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .obsidianGlassCard(cornerRadius = 20.dp, highlightAccent = state.isPlaying)
+            .liquidGlass(cornerRadius = 22.dp, highlightColor = if (state.isPlaying) ambient else null)
             .clickable(onClick = onExpand)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TrackArtwork(track.artworkUri, size = 44.dp, cornerRadius = 10.dp)
-            Spacer(Modifier.width(12.dp))
+            TrackArtwork(
+                artworkUri = track.artworkUri,
+                size = 44.dp,
+                cornerRadius = 11.dp,
+                seed = "${track.artist}:${track.album}"
+            )
+            Spacer(Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
                     color = palette.textPrimary,
-                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${track.artist} • ${track.qualityTier}",
+                    text = "${track.artist} · ${track.qualityTier}",
                     color = palette.textSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onTogglePlayPause) {
+            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Play/Pause",
                     tint = palette.accent,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }
-            IconButton(onClick = onNext) {
+            IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = "Next",
                     tint = palette.textPrimary,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
-        LinearProgressIndicator(
-            progress = { progress },
+        // Thin live progress bar along bottom edge
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.5.dp),
-            color = palette.accent,
-            trackColor = Color.White.copy(alpha = 0.08f)
-        )
+                .height(2.5.dp)
+                .background(Color.White.copy(alpha = 0.08f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress)
+                    .fillMaxHeight()
+                    .background(palette.accent)
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingFullSheet(
     state: LokalUiState,
@@ -117,151 +137,444 @@ fun NowPlayingFullSheet(
 ) {
     val palette = LocalLokalPalette.current
     val track = state.currentTrack
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Player, 1 = Lyrics, 2 = Queue, 3 = Signal Path
-    var showEqDialog by remember { mutableStateOf(false) }
+    var stageMode by remember { mutableIntStateOf(0) } // 0 = Cover, 1 = Lyrics, 2 = Up Next
+    var showEqSheet by remember { mutableStateOf(false) }
+    var showSignalSheet by remember { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var showSleepSheet by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+
+    val ambientColor = remember(track?.id, palette.accent) {
+        ambientColorForSeed(track?.let { "${it.artist}:${it.album}" }, palette.accent)
+    }
+
+    // Subtle breathing glow animation when playing
+    val infiniteTransition = rememberInfiniteTransition(label = "ambientBreath")
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.18f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3600, easing = FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+        ),
+        label = "glowAlpha"
+    )
+    val effectiveGlow = if (state.isPlaying) glowAlpha else 0.14f
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        palette.accent.copy(alpha = 0.16f),
-                        palette.obsidianBg,
-                        palette.obsidianBg
+            .background(palette.obsidianBg)
+    ) {
+        // Adaptive Radial Ambient Halo behind stage
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(460.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            ambientColor.copy(alpha = effectiveGlow),
+                            ambientColor.copy(alpha = effectiveGlow * 0.35f),
+                            Color.Transparent
+                        ),
+                        radius = 780f
                     )
                 )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
         ) {
-            // Top Bar
+            // Drag Handle
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f))
+                        .clickable(onClick = onCollapse)
+                )
+            }
+
+            // Clean Top Header: Collapse · Playing From + Honest Signal Pill · More Menu
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onCollapse) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Collapse", tint = palette.textPrimary, modifier = Modifier.size(30.dp))
+                IconButton(onClick = onCollapse, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Collapse",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(30.dp)
+                    )
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("NOW PLAYING", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Text(
-                        text = if (track?.isRemoteStream == true) "Lokal Link Handoff Stream" else "Local Device",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary
+                        text = if (track?.isRemoteStream == true) "PLAYING FROM REMOTE DESKTOP"
+                        else "PLAYING FROM ${state.playingFrom.uppercase()}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.1.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (track != null) {
+                        Spacer(Modifier.height(4.dp))
+                        // Tappable Quality + Honest Signal Path Pill
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                .clickable { showSignalSheet = true }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            QualityBadge(track.qualityTier)
+                            Text(
+                                text = state.signalPath?.let {
+                                    if (it.isBitPerfect) "Exclusive" else "OS Mixed · Non-BP"
+                                } ?: "Signal Path",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.warning,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
-                Row {
-                    IconButton(onClick = { showEqDialog = true }) {
+
+                Box {
+                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(40.dp)) {
                         Icon(
-                            Icons.Default.GraphicEq,
-                            contentDescription = "10-Band EQ",
-                            tint = if (state.eqEnabled) palette.accent else palette.textSecondary
+                            Icons.Default.MoreHoriz,
+                            contentDescription = "More",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                    IconButton(onClick = {
-                        onCollapse()
-                        onOpenDevices()
-                    }) {
-                        Icon(
-                            Icons.Default.Devices,
-                            contentDescription = "Devices & Handoff",
-                            tint = if (state.remoteState.connected) palette.success else palette.textSecondary
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = Color(0xFF1A1A26)
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.GraphicEq, null, tint = palette.warning, modifier = Modifier.size(18.dp)) },
+                            text = { Text("Honest Signal Path Inspector", color = palette.textPrimary) },
+                            onClick = {
+                                showMoreMenu = false
+                                showSignalSheet = true
+                            }
                         )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Lyrics, null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
+                            text = { Text("Fetch Online Lyrics", color = palette.textPrimary) },
+                            onClick = {
+                                showMoreMenu = false
+                                stageMode = 1
+                                track?.let { controller.loadLyricsForTrack(it, forceNetwork = true) }
+                            }
+                        )
+                        if (state.remoteState.connected && track != null) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.DesktopMac, null, tint = palette.secondaryAccent, modifier = Modifier.size(18.dp)) },
+                                text = { Text("Send to ${state.remoteState.deviceName}", color = palette.textPrimary) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    controller.handoffPushToDesktop()
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            // Tab Pills
+            Spacer(Modifier.height(8.dp))
+
+            // 3-Mode Integrated Stage Switcher (Cover · Lyrics · Up Next)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .liquidGlass(cornerRadius = 50.dp)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                listOf("Player", "Lyrics", "Queue", "Signal").forEachIndexed { idx, label ->
-                    FilterChip(
-                        selected = activeTab == idx,
-                        onClick = { activeTab = idx },
-                        label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = palette.accent,
-                            selectedLabelColor = Color(0xFF0D0D12),
-                            containerColor = palette.surfaceElevated,
-                            labelColor = palette.textSecondary
+                listOf("Cover", "Lyrics", "Up Next").forEachIndexed { idx, label ->
+                    val selected = stageMode == idx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) palette.accent else Color.Transparent)
+                            .clickable { stageMode = idx }
+                            .padding(horizontal = 18.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) Color(0xFF0A0A0F) else palette.textSecondary
                         )
-                    )
+                    }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
             if (track == null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("No track playing", color = palette.textSecondary)
                 }
             } else {
-                when (activeTab) {
-                    0 -> PlayerMainTab(state = state, controller = controller)
-                    1 -> SyncedLyricsTab(state = state, controller = controller)
-                    2 -> UpNextQueueTab(state = state, controller = controller)
-                    else -> SignalPathTab(verdict = state.signalPath)
+                // Active Stage (Cover / Synced Lyrics / Up Next)
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (stageMode) {
+                        0 -> CoverStageContent(state = state, controller = controller, ambientColor = ambientColor)
+                        1 -> KaraokeLyricsStage(state = state, controller = controller)
+                        else -> UpNextStage(state = state, controller = controller)
+                    }
+                }
+
+                // Persistent Transport Deck (Scrubber + Smart Shuffle / Prev / Play / Next / Repeat)
+                TransportDeck(state = state, controller = controller)
+
+                Spacer(Modifier.height(10.dp))
+
+                // Bottom Quick-Action Bar (EQ · Speed · Sleep Timer · Devices/Handoff)
+                val activeDeviceLabel = if (state.remoteState.connected) {
+                    state.remoteState.deviceName.take(10)
+                } else {
+                    "This Phone"
+                }
+                val sleepBadge = state.sleepTimerRemainingSec?.let { "${(it + 59) / 60}m" }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickActionPill(
+                        icon = Icons.Default.GraphicEq,
+                        label = if (state.eqEnabled) "EQ On" else "EQ",
+                        active = state.eqEnabled,
+                        onClick = { showEqSheet = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickActionPill(
+                        icon = Icons.Default.Speed,
+                        label = "${"%.2g".format(state.playbackSpeed)}×",
+                        active = abs(state.playbackSpeed - 1.0f) > 0.01f,
+                        onClick = { showSpeedSheet = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickActionPill(
+                        icon = Icons.Default.Bedtime,
+                        label = sleepBadge ?: "Sleep",
+                        active = sleepBadge != null,
+                        onClick = { showSleepSheet = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickActionPill(
+                        icon = Icons.Default.Devices,
+                        label = activeDeviceLabel,
+                        active = state.remoteState.connected,
+                        onClick = onOpenDevices,
+                        modifier = Modifier.weight(1.3f)
+                    )
                 }
             }
         }
     }
 
-    if (showEqDialog) {
-        EqBottomDialog(
-            state = state,
-            controller = controller,
-            onDismiss = { showEqDialog = false }
-        )
+    // 10-Band Visual Graphic EQ Modal Sheet
+    if (showEqSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showEqSheet = false },
+            containerColor = Color(0xFF101018),
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.25f)) }
+        ) {
+            GraphicEqSheetContent(state = state, controller = controller)
+        }
+    }
+
+    // Honest Signal Path Inspector Modal Sheet
+    if (showSignalSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSignalSheet = false },
+            containerColor = Color(0xFF101018),
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.25f)) }
+        ) {
+            SignalPathInspectorContent(verdict = state.signalPath)
+        }
+    }
+
+    // Playback Speed Selector Sheet
+    if (showSpeedSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSpeedSheet = false },
+            containerColor = Color(0xFF101018),
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.25f)) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("Playback Speed", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                        val selected = abs(state.playbackSpeed - spd) < 0.01f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) palette.accent else palette.surfaceCard)
+                                .border(1.dp, if (selected) palette.accent else palette.cardBorderTop, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    controller.setPlaybackSpeed(spd)
+                                    showSpeedSheet = false
+                                }
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "${"%.2g".format(spd)}×",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) Color(0xFF0A0A0F) else palette.textPrimary
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // Sleep Timer Selector Sheet
+    if (showSleepSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSleepSheet = false },
+            containerColor = Color(0xFF101018),
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.25f)) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                val activeText = state.sleepTimerRemainingSec?.let { "Active: ${it / 60}m ${it % 60}s left" } ?: "Timer Off"
+                Text("Sleep Timer", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                Text(activeText, style = MaterialTheme.typography.bodyMedium, color = palette.secondaryAccent)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(null to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
+                        val selected = (mins == null && state.sleepTimerRemainingSec == null)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) palette.accent else palette.surfaceCard)
+                                .border(1.dp, if (selected) palette.accent else palette.cardBorderTop, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    controller.setSleepTimerMinutes(mins)
+                                    showSleepSheet = false
+                                }
+                                .padding(vertical = 13.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) Color(0xFF0A0A0F) else palette.textPrimary
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
     }
 }
 
 @Composable
-private fun PlayerMainTab(
+private fun CoverStageContent(
     state: LokalUiState,
-    controller: PlayerController
+    controller: PlayerController,
+    ambientColor: Color
 ) {
     val palette = LocalLokalPalette.current
     val track = state.currentTrack ?: return
-    var draggingPos by remember(track.id) { mutableStateOf<Float?>(null) }
-    val duration = state.durationMs.coerceAtLeast(1L)
-    val sliderVal = draggingPos ?: (state.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val artScale by animateFloatAsState(
+        targetValue = if (state.isPlaying) 1.0f else 0.92f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "artSpringScale"
+    )
+    val heartScale by animateFloatAsState(
+        targetValue = if (track.liked) 1.16f else 1.0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "npHeartScale"
+    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly
     ) {
-        Spacer(Modifier.height(10.dp))
-        // Artwork with ambient radial halo
         Box(
             modifier = Modifier
-                .size(292.dp)
-                .background(
-                    Brush.radialGradient(
-                        listOf(palette.accent.copy(alpha = 0.25f), Color.Transparent)
-                    )
+                .padding(vertical = 8.dp)
+                .scale(artScale)
+                .shadow(
+                    elevation = if (state.isPlaying) 28.dp else 10.dp,
+                    shape = RoundedCornerShape(28.dp),
+                    ambientColor = ambientColor,
+                    spotColor = ambientColor
                 ),
             contentAlignment = Alignment.Center
         ) {
-            TrackArtwork(track.artworkUri, size = 264.dp, cornerRadius = 26.dp)
+            TrackArtwork(
+                artworkUri = track.artworkUri,
+                size = 286.dp,
+                cornerRadius = 28.dp,
+                seed = "${track.artist}:${track.album}"
+            )
         }
 
-        Spacer(Modifier.height(22.dp))
-
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -273,9 +586,9 @@ private fun PlayerMainTab(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "${track.artist} • ${track.album}",
+                    text = if (track.album.isNotBlank()) "${track.artist} · ${track.album}" else track.artist,
                     style = MaterialTheme.typography.bodyLarge,
                     color = palette.textSecondary,
                     maxLines = 1,
@@ -287,28 +600,27 @@ private fun PlayerMainTab(
                     imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = "Like",
                     tint = if (track.liked) palette.accent else palette.textSecondary,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier
+                        .size(27.dp)
+                        .scale(heartScale)
                 )
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            QualityBadge(track.qualityTier)
-            state.signalPath?.let { sp ->
-                Text(
-                    text = sp.verdictTitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.warning
-                )
-            }
-        }
+@Composable
+private fun TransportDeck(
+    state: LokalUiState,
+    controller: PlayerController
+) {
+    val palette = LocalLokalPalette.current
+    val track = state.currentTrack ?: return
+    var draggingPos by remember(track.id) { mutableStateOf<Float?>(null) }
+    val duration = state.durationMs.coerceAtLeast(1L)
+    val sliderVal = draggingPos ?: (state.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
 
-        Spacer(Modifier.height(14.dp))
+    Column(modifier = Modifier.fillMaxWidth()) {
         Slider(
             value = sliderVal,
             onValueChange = { draggingPos = it },
@@ -317,39 +629,59 @@ private fun PlayerMainTab(
                 draggingPos = null
             },
             colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
+                thumbColor = palette.textPrimary,
                 activeTrackColor = palette.accent,
-                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                inactiveTrackColor = Color.White.copy(alpha = 0.14f)
             )
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset(y = (-6).dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(formatTimeMs((sliderVal * duration).toLong()), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-            Text(formatTimeMs(state.durationMs), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+            Text(
+                text = formatTimeMs((sliderVal * duration).toLong()),
+                style = TabularNumStyle,
+                color = palette.textSecondary
+            )
+            Text(
+                text = formatTimeMs(state.durationMs),
+                style = TabularNumStyle,
+                color = palette.textSecondary
+            )
         }
 
-        Spacer(Modifier.height(14.dp))
-        // Transport controls
+        Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Smart Shuffle toggle with active dot badge
             IconButton(onClick = { controller.toggleShuffle() }) {
-                Icon(
-                    Icons.Default.Shuffle,
-                    contentDescription = "Shuffle",
-                    tint = if (state.shuffleEnabled) palette.accent else palette.textSecondary
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.Shuffle,
+                        contentDescription = "Smart Shuffle",
+                        tint = if (state.shuffleEnabled) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (state.shuffleEnabled) {
+                        Spacer(Modifier.height(2.dp))
+                        Box(Modifier.size(4.dp).clip(CircleShape).background(palette.accent))
+                    }
+                }
             }
-            IconButton(onClick = { controller.previousTrack() }, modifier = Modifier.size(48.dp)) {
+
+            IconButton(onClick = { controller.previousTrack() }, modifier = Modifier.size(50.dp)) {
                 Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = palette.textPrimary, modifier = Modifier.size(34.dp))
             }
+
             Box(
                 modifier = Modifier
                     .size(68.dp)
+                    .shadow(14.dp, CircleShape, ambientColor = palette.accent, spotColor = palette.accent)
                     .clip(CircleShape)
                     .background(palette.accent)
                     .clickable { controller.togglePlayPause() },
@@ -358,42 +690,35 @@ private fun PlayerMainTab(
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Play/Pause",
-                    tint = Color(0xFF0D0D12),
-                    modifier = Modifier.size(38.dp)
+                    tint = Color(0xFF0A0A0F),
+                    modifier = Modifier.size(36.dp)
                 )
             }
-            IconButton(onClick = { controller.nextTrack() }, modifier = Modifier.size(48.dp)) {
+
+            IconButton(onClick = { controller.nextTrack() }, modifier = Modifier.size(50.dp)) {
                 Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = palette.textPrimary, modifier = Modifier.size(34.dp))
             }
-            IconButton(onClick = { controller.cycleRepeat() }) {
-                Icon(
-                    imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                    contentDescription = "Repeat",
-                    tint = if (state.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary
-                )
-            }
-        }
 
-        // Quick Handoff Send button if connected to Desktop
-        if (state.remoteState.connected) {
-            Spacer(Modifier.height(18.dp))
-            OutlinedButton(
-                onClick = { controller.handoffPushToDesktop() },
-                enabled = !state.isHandoffBusy,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.DesktopMac, contentDescription = null, tint = palette.secondaryAccent, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Send Playback to ${state.remoteState.deviceName}", color = palette.textPrimary)
+            IconButton(onClick = { controller.cycleRepeat() }) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (state.repeatMode != RepeatMode.OFF) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (state.repeatMode != RepeatMode.OFF) {
+                        Spacer(Modifier.height(2.dp))
+                        Box(Modifier.size(4.dp).clip(CircleShape).background(palette.accent))
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun SyncedLyricsTab(
+private fun KaraokeLyricsStage(
     state: LokalUiState,
     controller: PlayerController
 ) {
@@ -423,65 +748,82 @@ private fun SyncedLyricsTab(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(Icons.Default.Lyrics, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(44.dp))
+            Icon(Icons.Default.Lyrics, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(46.dp))
             Spacer(Modifier.height(12.dp))
-            Text("No cached lyrics for this track", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+            Text("No lyrics cached yet", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Online lyrics lookup (BetterLyrics TTML / LyricsPlus / LRCLIB) is opt-in and cached locally in Rust SQLite.",
+                "Opt-in online lookup checks BetterLyrics TTML, LyricsPlus & LRCLIB and saves locally in Rust SQLite.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             Button(
                 onClick = { state.currentTrack?.let { controller.loadLyricsForTrack(it, forceNetwork = true) } },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF0D0D12)),
-                shape = RoundedCornerShape(14.dp)
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF0A0A0F)),
+                shape = RoundedCornerShape(50)
             ) {
-                Text("Fetch Synced Lyrics Now", fontWeight = FontWeight.Bold)
+                Text("Fetch Online Lyrics", fontWeight = FontWeight.Bold)
             }
         }
         return
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "Provider: ${doc.provider} • ${if (doc.wordSynced) "Word-Synced" else if (doc.synced) "Line-Synced" else "Plain"}",
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.secondaryAccent,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${doc.provider.uppercase()} · ${if (doc.wordSynced) "WORD-SYNCED" else if (doc.synced) "SYNCED" else "PLAIN"}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.sp,
+                color = palette.secondaryAccent
+            )
+            Text(
+                text = "Tap any line to seek",
+                fontSize = 11.sp,
+                color = palette.textMuted
+            )
+        }
+
         if (doc.lines.isNotEmpty()) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(vertical = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(vertical = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 itemsIndexed(doc.lines) { idx, line ->
                     val isCurrent = idx == state.activeLyricLineIndex
                     val color by animateColorAsState(
-                        if (isCurrent) palette.accent else palette.textSecondary.copy(alpha = 0.65f),
-                        label = "lyricColor"
+                        if (isCurrent) palette.textPrimary else palette.textPrimary.copy(alpha = 0.38f),
+                        label = "karaokeColor"
                     )
                     Text(
                         text = line.text,
                         color = color,
-                        fontSize = if (isCurrent) 22.sp else 17.sp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = if (isCurrent) 24.sp else 18.sp,
+                        lineHeight = if (isCurrent) 31.sp else 24.sp,
+                        fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { controller.seekTo(line.startMs) }
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 4.dp, horizontal = 4.dp)
                     )
                 }
             }
         } else {
             Text(
                 text = doc.plainText,
-                color = palette.textPrimary,
-                style = MaterialTheme.typography.bodyLarge,
+                color = palette.textPrimary.copy(alpha = 0.9f),
+                fontSize = 17.sp,
+                lineHeight = 26.sp,
                 modifier = Modifier.verticalScroll(rememberScrollState())
             )
         }
@@ -489,24 +831,30 @@ private fun SyncedLyricsTab(
 }
 
 @Composable
-private fun UpNextQueueTab(
+private fun UpNextStage(
     state: LokalUiState,
     controller: PlayerController
 ) {
     val palette = LocalLokalPalette.current
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Up Next (${state.queue.size})", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+            Text(
+                text = "Up Next (${state.queue.size})${if (state.shuffleEnabled) " · Smart Shuffled" else ""}",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary
+            )
             TextButton(onClick = { controller.clearQueue() }) {
-                Text("Clear", color = palette.danger)
+                Text("Clear Queue", color = palette.danger, fontWeight = FontWeight.SemiBold)
             }
         }
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             itemsIndexed(state.queue) { idx, track ->
@@ -514,31 +862,37 @@ private fun UpNextQueueTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianGlassCard(cornerRadius = 14.dp, highlightAccent = isCurrent)
+                        .obsidianCard(cornerRadius = 15.dp, highlightAccent = isCurrent)
                         .clickable { controller.jumpToQueueIndex(idx) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TrackArtwork(track.artworkUri, size = 40.dp, cornerRadius = 8.dp)
+                    TrackArtwork(
+                        artworkUri = track.artworkUri,
+                        size = 42.dp,
+                        cornerRadius = 10.dp,
+                        seed = "${track.artist}:${track.album}"
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             track.title,
                             color = if (isCurrent) palette.accent else palette.textPrimary,
-                            style = MaterialTheme.typography.bodyLarge,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             track.artist,
                             color = palette.textSecondary,
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = { controller.removeFromQueue(idx) }) {
-                        Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = { controller.removeFromQueue(idx) }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textMuted, modifier = Modifier.size(17.dp))
                     }
                 }
             }
@@ -547,130 +901,199 @@ private fun UpNextQueueTab(
 }
 
 @Composable
-private fun SignalPathTab(verdict: SignalPathVerdict?) {
+private fun QuickActionPill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLokalPalette.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) palette.accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+            .border(
+                1.dp,
+                if (active) palette.accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.10f),
+                RoundedCornerShape(50)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (active) palette.accent else palette.textSecondary,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) palette.accent else palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun GraphicEqSheetContent(
+    state: LokalUiState,
+    controller: PlayerController
+) {
     val palette = LocalLokalPalette.current
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (verdict == null) {
-            Text("Play a track to inspect the honest audio signal path.", color = palette.textSecondary)
-            return
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .obsidianGlassCard(cornerRadius = 20.dp, highlightAccent = false)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = verdict.verdictTitle,
-                style = MaterialTheme.typography.titleLarge,
-                color = if (verdict.isBitPerfect) palette.success else palette.warning
-            )
-            Text(verdict.verdictDetail, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-            Text(
-                text = "Bit-Perfect Claim: ${if (verdict.isBitPerfect) "Verified Exclusive" else "NO — Honest OS Mixer / DSP Path"}",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.textPrimary
-            )
+            Column {
+                Text("10-Band Graphic EQ", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                Text("DSP-processed · Non-Bit-Perfect", fontSize = 12.sp, color = palette.warning)
+            }
+            Switch(checked = state.eqEnabled, onCheckedChange = { controller.setEqEnabled(it) })
         }
 
-        verdict.stages.forEachIndexed { idx, stage ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianGlassCard(cornerRadius = 16.dp)
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(if (stage.altersSignal) palette.warning.copy(alpha = 0.2f) else palette.accent.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("${idx + 1}", color = if (stage.altersSignal) palette.warning else palette.accent, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(stage.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Text(stage.detail, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+        // Preset chips
+        state.eqCatalog.presets.chunked(3).forEach { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                rowPresets.forEach { preset ->
+                    val selected = state.activeEqPresetId == preset.id
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) palette.accent else palette.surfaceCard)
+                            .border(1.dp, if (selected) palette.accent else palette.cardBorderTop, RoundedCornerShape(50))
+                            .clickable { controller.selectEqPreset(preset) }
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            preset.name,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) Color(0xFF0A0A0F) else palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
 
-        verdict.warnings.forEach { warn ->
-            Text("• $warn", style = MaterialTheme.typography.bodyMedium, color = palette.warning)
+        // 10 Band Sliders
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .obsidianCard(cornerRadius = 18.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            state.eqCatalog.bands.forEach { band ->
+                val gain = state.customEqGainsDb.getOrElse(band.index) { 0f }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(band.label, color = palette.textSecondary, modifier = Modifier.width(38.dp), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = gain,
+                        onValueChange = { controller.setEqBandGain(band.index, it) },
+                        valueRange = -12f..12f,
+                        modifier = Modifier.weight(1f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.accent,
+                            activeTrackColor = palette.accent,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.12f)
+                        )
+                    )
+                    Text(
+                        "%+.1f".format(gain),
+                        style = TabularNumStyle,
+                        color = palette.accent,
+                        modifier = Modifier.width(42.dp),
+                        textAlign = TextAlign.End
+                    )
+                }
+            }
         }
+        Spacer(Modifier.height(20.dp))
     }
 }
 
 @Composable
-private fun EqBottomDialog(
-    state: LokalUiState,
-    controller: PlayerController,
-    onDismiss: () -> Unit
-) {
+private fun SignalPathInspectorContent(verdict: SignalPathVerdict?) {
     val palette = LocalLokalPalette.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF14141E),
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("10-Band EQ (DSP)", color = palette.textPrimary)
-                Switch(checked = state.eqEnabled, onCheckedChange = { controller.setEqEnabled(it) })
-            }
-        },
-        text = {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Honest Signal Path Inspector", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+        if (verdict == null) {
+            Text("Play any track to inspect the active audio signal path.", color = palette.textSecondary)
+        } else {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .obsidianCard(cornerRadius = 18.dp, highlightAccent = true, accentOverride = if (verdict.isBitPerfect) palette.success else palette.warning)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    "Note: Enabling EQ processes audio via Android DSP (non-bit-perfect).",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.warning
+                    text = verdict.verdictTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (verdict.isBitPerfect) palette.success else palette.warning
                 )
-                // Presets
-                state.eqCatalog.presets.chunked(2).forEach { rowPresets ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        rowPresets.forEach { preset ->
-                            FilterChip(
-                                selected = state.activeEqPresetId == preset.id,
-                                onClick = { controller.selectEqPreset(preset) },
-                                label = { Text(preset.name, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                Text(verdict.verdictDetail, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                Text(
+                    text = "Bit-Perfect: ${if (verdict.isBitPerfect) "Verified Exclusive" else "NO — Android Media3 OS Mixer / DSP"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textPrimary
+                )
+            }
+
+            verdict.stages.forEachIndexed { idx, stage ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .obsidianCard(cornerRadius = 15.dp)
+                        .padding(13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (stage.altersSignal) palette.warning.copy(alpha = 0.2f) else palette.accent.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("${idx + 1}", color = if (stage.altersSignal) palette.warning else palette.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
-                }
-                // 10 Band sliders
-                state.eqCatalog.bands.forEach { band ->
-                    val gain = state.customEqGainsDb.getOrElse(band.index) { 0f }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(band.label, color = palette.textSecondary, modifier = Modifier.width(38.dp), fontSize = 11.sp)
-                        Slider(
-                            value = gain,
-                            onValueChange = { controller.setEqBandGain(band.index, it) },
-                            valueRange = -12f..12f,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text("%+.1f".format(gain), color = palette.accent, modifier = Modifier.width(42.dp), fontSize = 11.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(stage.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        Text(stage.detail, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done", color = palette.accent) }
+
+            verdict.warnings.forEach { warn ->
+                Text("• $warn", style = MaterialTheme.typography.bodyMedium, color = palette.warning)
+            }
         }
-    )
+        Spacer(Modifier.height(20.dp))
+    }
 }

@@ -406,6 +406,37 @@ impl LibraryDb {
             .map_err(|e| format!("recently_played map: {e}"))
     }
 
+    pub fn recent_play_history_ids(&self, limit: usize) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT track_id
+                FROM play_history
+                ORDER BY played_at DESC
+                LIMIT ?1
+                ",
+            )
+            .map_err(|e| format!("prepare recent_play_history_ids: {e}"))?;
+
+        let rows = stmt
+            .query_map(params![(limit * 3).max(limit) as i64], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("query recent_play_history_ids: {e}"))?;
+
+        let mut seen = std::collections::HashSet::with_capacity(limit);
+        let mut out = Vec::with_capacity(limit);
+        for row in rows {
+            let id = row.map_err(|e| format!("recent_play_history_ids row: {e}"))?;
+            if seen.insert(id.clone()) {
+                out.push(id);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn smart_mixes(&self) -> Result<Vec<SmartMix>, String> {
         let mut mixes = Vec::new();
 

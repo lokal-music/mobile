@@ -3,34 +3,83 @@ import SwiftUI
 struct DevicesLinkView: View {
     @EnvironmentObject var app: AppState
     @State private var manualHost = ""
+    @State private var manualExpanded = false
     @State private var desktopSearch = ""
     @State private var remoteSubTab = 0
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
-        ScrollView {
+        let cardFill = app.accentTheme.cardColor
+        let activeOutputTitle = (app.remoteState.connected && app.remoteState.playing && !app.isPlaying)
+            ? app.remoteState.deviceName
+            : "This iPhone"
+        let activeOutputSub: String = {
+            if app.remoteState.connected && app.remoteState.playing && !app.isPlaying {
+                return "Controlling \(app.remoteState.deviceName) over LAN"
+            } else if app.currentTrack?.isRemoteStream == true {
+                return "Streaming Handoff from Desktop · Local Output"
+            } else if app.isPlaying {
+                return "Playing locally via AVFoundation · CoreAudio Mixer"
+            }
+            return "Ready for local playback or Desktop Handoff"
+        }()
+
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
+                // Header + Discover Button
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Devices & Handoff")
-                            .font(.system(size: 28, weight: .bold))
+                        Text("Devices & Link")
+                            .font(.system(size: 30, weight: .bold))
                             .foregroundColor(.white)
-                        Text("Lokal Link v2 • Opt-in LAN Discovery & Remote")
+                        Text("Lokal Link v2 · Morneye Handoff")
                             .font(.system(size: 12))
-                            .foregroundColor(.gray)
+                            .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
                     }
                     Spacer()
                     Button {
                         app.toggleLinkDiscovery()
                     } label: {
-                        Label(app.linkDiscoveryRunning ? "Listening" : "Discover", systemImage: "dot.radiowaves.left.and.right")
+                        Label(app.linkDiscoveryRunning ? "Scanning" : "Discover", systemImage: "dot.radiowaves.left.and.right")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundColor(app.linkDiscoveryRunning ? .green : accent)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 13)
                             .padding(.vertical, 8)
-                            .obsidianGlass(cornerRadius: 14, highlight: app.linkDiscoveryRunning ? .green : accent)
+                            .background((app.linkDiscoveryRunning ? Color.green : accent).opacity(0.16))
+                            .overlay(Capsule().stroke((app.linkDiscoveryRunning ? Color.green : accent).opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
+
+                // Active Output Header Card
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill((app.remoteState.connected ? Color.green : accent).opacity(0.16))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: activeOutputTitle == "This iPhone" ? "iphone" : "desktopcomputer")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(app.remoteState.connected ? .green : accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ACTIVE OUTPUT")
+                            .font(.system(size: 10, weight: .heavy))
+                            .tracking(1.1)
+                            .foregroundColor(accent)
+                        Text("Playing on: \(activeOutputTitle)")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(activeOutputSub)
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .obsidianCard(cornerRadius: 22, highlight: app.remoteState.connected ? .green : accent, fill: cardFill)
 
                 if let msg = app.linkStatusMessage {
                     Text(msg)
@@ -38,135 +87,213 @@ struct DevicesLinkView: View {
                         .foregroundColor(.cyan)
                 }
 
-                // Connected Desktop Remote + 1-Tap Seamless Handoff
+                // Connected Desktop Remote Deck + 1-Tap Seamless Handoff Banner
                 if app.remoteState.connected {
-                    connectedDesktopCard(accent: accent)
+                    connectedDesktopCard(accent: accent, cardFill: cardFill)
                 }
 
-                // Discovered LAN Devices
-                Text("Discovered on LAN (UDP 47832)")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(.white)
+                // Discovered LAN Desktops (UDP 47832)
+                HStack {
+                    Text("Discovered on Wi-Fi")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text("UDP 47832")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                }
 
                 if app.discoveredDevices.isEmpty {
-                    Text("Tap Discover to listen for Lokal Desktop 1.1.0 beacons on your Wi-Fi network, or connect manually below.")
-                        .font(.system(size: 13))
-                        .foregroundColor(.gray)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(app.linkDiscoveryRunning ? "Listening for Lokal Desktop on Wi-Fi…" : "No Desktop beacons yet")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text("Tap Discover to auto-find Lokal Desktop 1.1.0 on the same LAN, or expand Manual Connection below.")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .obsidianCard(cornerRadius: 18, fill: cardFill)
                 } else {
                     ForEach(app.discoveredDevices) { dev in
                         HStack(spacing: 12) {
-                            Image(systemName: "desktopcomputer")
-                                .font(.system(size: 24))
-                                .foregroundColor(accent)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(accent.opacity(0.14))
+                                    .frame(width: 44, height: 44)
+                                Image(systemName: "desktopcomputer")
+                                    .font(.system(size: 19))
+                                    .foregroundColor(accent)
+                            }
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(dev.name).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
-                                Text("\(dev.host):\(dev.port) • \(dev.title ?? "Ready")\(dev.pinRequired ? " • PIN" : "")")
+                                Text(dev.name)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(.white)
+                                Text(deviceLiveSubtitle(dev))
                                     .font(.system(size: 12))
-                                    .foregroundColor(.gray)
+                                    .foregroundColor(dev.playing ? accent : Color(red: 0.58, green: 0.60, blue: 0.68))
                                     .lineLimit(1)
                             }
                             Spacer()
-                            Text("CONNECT")
+                            Text("Connect")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(accent)
+                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(accent)
+                                .clipShape(Capsule())
                         }
                         .padding(14)
-                        .obsidianGlass(cornerRadius: 16)
+                        .obsidianCard(cornerRadius: 18, highlight: dev.playing ? accent : nil, fill: cardFill)
                         .onTapGesture { app.connectDesktop(hostOrUrl: dev.baseUrl) }
                     }
                 }
 
-                // Manual Connection
+                // Collapsible Manual IP + Optional 6-Digit PIN Card
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Manual Desktop Connection")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.white)
-                    TextField("192.168.1.42 or 192.168.1.42:47831", text: $manualHost)
-                        .textFieldStyle(.plain)
-                        .foregroundColor(.white)
-                        .padding(12)
-                        .background(Color.white.opacity(0.06))
-                        .cornerRadius(12)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-
-                    TextField("Optional 6-digit PIN", text: $app.remotePin)
-                        .textFieldStyle(.plain)
-                        .foregroundColor(.white)
-                        .padding(12)
-                        .background(Color.white.opacity(0.06))
-                        .cornerRadius(12)
-                        .keyboardType(.numberPad)
-
                     Button {
-                        app.connectDesktop(hostOrUrl: manualHost, pin: app.remotePin)
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                            manualExpanded.toggle()
+                        }
                     } label: {
-                        Text("Connect to Desktop")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.black)
-                            .frame(maxWidth: .infinity)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Manual IP & PIN Connection")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text("Connect directly if UDP broadcast is blocked")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                            }
+                            Spacer()
+                            Image(systemName: manualExpanded ? "chevron.up" : "chevron.down")
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if manualExpanded {
+                        TextField("192.168.1.42 or 192.168.1.42:47831", text: $manualHost)
+                            .textFieldStyle(.plain)
+                            .foregroundColor(.white)
                             .padding(12)
-                            .background(accent)
-                            .cornerRadius(14)
+                            .background(Color.white.opacity(0.06))
+                            .cornerRadius(12)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+
+                        TextField("Optional 6-digit PIN", text: $app.remotePin)
+                            .textFieldStyle(.plain)
+                            .foregroundColor(.white)
+                            .padding(12)
+                            .background(Color.white.opacity(0.06))
+                            .cornerRadius(12)
+                            .keyboardType(.numberPad)
+
+                        Button {
+                            app.connectDesktop(hostOrUrl: manualHost, pin: app.remotePin)
+                        } label: {
+                            Text("Connect to Desktop")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
-                .obsidianGlass(cornerRadius: 20)
+                .obsidianCard(cornerRadius: 20, fill: cardFill)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .padding(.bottom, 130)
+            .padding(.bottom, 165)
         }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
     }
 
     @ViewBuilder
-    private func connectedDesktopCard(accent: Color) -> some View {
+    private func connectedDesktopCard(accent: Color, cardFill: Color) -> some View {
         let rs = app.remoteState
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Circle().fill(Color.green).frame(width: 9, height: 9)
                 VStack(alignment: .leading) {
-                    Text(rs.deviceName).font(.system(size: 16, weight: .bold)).foregroundColor(.white)
-                    Text(rs.baseUrl).font(.system(size: 11)).foregroundColor(.gray)
+                    Text(rs.deviceName)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(rs.baseUrl)
+                        .font(.system(size: 11))
+                        .foregroundColor(.gray)
                 }
                 Spacer()
                 Button("Disconnect") { app.disconnectDesktop() }
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12, weight: .bold))
                     .foregroundColor(.red)
             }
 
-            // 1-Tap Seamless Handoff Bar
-            HStack(spacing: 10) {
-                Button {
-                    app.handoffPullToPhone()
-                } label: {
-                    Label("Play on iPhone", systemImage: "iphone")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(accent)
-                        .cornerRadius(12)
-                }
-                .disabled(app.isHandoffBusy)
+            // Glowing 1-Tap Seamless Handoff Banner
+            VStack(alignment: .leading, spacing: 8) {
+                Text("1-TAP SEAMLESS HANDOFF")
+                    .font(.system(size: 10, weight: .heavy))
+                    .tracking(1.0)
+                    .foregroundColor(accent)
+                HStack(spacing: 8) {
+                    Button {
+                        app.handoffPullToPhone()
+                    } label: {
+                        Label("Hand Off to Phone", systemImage: "iphone")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(accent)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(app.isHandoffBusy)
 
-                Button {
-                    app.handoffPushToDesktop()
-                } label: {
-                    Label("Send to Desktop", systemImage: "desktopcomputer")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .obsidianGlass(cornerRadius: 12, highlight: .cyan)
+                    Button {
+                        app.handoffPushToDesktop()
+                    } label: {
+                        Label("Send to Desktop", systemImage: "desktopcomputer")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.08))
+                            .overlay(Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(app.isHandoffBusy || app.currentTrack == nil)
                 }
-                .disabled(app.isHandoffBusy || app.currentTrack == nil)
             }
+            .padding(12)
+            .background(
+                LinearGradient(
+                    colors: [accent.opacity(0.16), app.accentTheme.secondaryColor.opacity(0.08)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(accent.opacity(0.35), lineWidth: 1))
+            .cornerRadius(16)
 
-            // Live Desktop Track + Smooth Timeline Scrubber
+            // Live Desktop Track
             HStack(spacing: 12) {
-                TrackArtworkView(urlString: rs.artworkUrl, size: 54, cornerRadius: 12, accent: accent)
+                TrackArtworkView(
+                    urlString: rs.artworkUrl,
+                    size: 56,
+                    cornerRadius: 12,
+                    accent: accent,
+                    seed: "\(rs.artist):\(rs.album)"
+                )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rs.title.isEmpty ? "Idle on Desktop" : rs.title)
                         .font(.system(size: 15, weight: .bold))
@@ -184,6 +311,7 @@ struct DevicesLinkView: View {
                 }
             }
 
+            // 60fps Interpolated Desktop Scrubber
             TimelineView(.periodic(from: .now, by: 0.05)) { context in
                 let elapsedMs = rs.playing ? Int64(max(0, context.date.timeIntervalSince(rs.syncedAt) * 1000.0 * Double(rs.speed))) : 0
                 let displayPos = min(max(rs.durationMs, rs.positionMs), rs.positionMs + elapsedMs)
@@ -202,14 +330,19 @@ struct DevicesLinkView: View {
                     )
                     .tint(accent)
                     HStack {
-                        Text(formatTimeMs(displayPos)).font(.system(size: 11)).foregroundColor(.gray)
+                        Text(formatTimeMs(displayPos))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(.gray)
                         Spacer()
-                        Text(formatTimeMs(rs.durationMs)).font(.system(size: 11)).foregroundColor(.gray)
+                        Text(formatTimeMs(rs.durationMs))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(.gray)
                     }
                 }
             }
 
-            HStack(spacing: 26) {
+            // Transport Controls
+            HStack(spacing: 24) {
                 Button { app.sendDesktopCommand("toggle_shuffle") } label: {
                     Image(systemName: "shuffle").foregroundColor(rs.shuffle ? accent : .gray)
                 }
@@ -217,9 +350,12 @@ struct DevicesLinkView: View {
                     Image(systemName: "backward.fill").font(.system(size: 22)).foregroundColor(.white)
                 }
                 Button { app.sendDesktopCommand("toggle") } label: {
-                    Image(systemName: rs.playing ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 46))
-                        .foregroundColor(accent)
+                    ZStack {
+                        Circle().fill(accent).frame(width: 50, height: 50)
+                        Image(systemName: rs.playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                    }
                 }
                 Button { app.sendDesktopCommand("next") } label: {
                     Image(systemName: "forward.fill").font(.system(size: 22)).foregroundColor(.white)
@@ -230,6 +366,7 @@ struct DevicesLinkView: View {
             }
             .frame(maxWidth: .infinity)
 
+            // Desktop Volume Slider
             HStack {
                 Image(systemName: "speaker.wave.2.fill").foregroundColor(.gray)
                 Slider(
@@ -240,22 +377,58 @@ struct DevicesLinkView: View {
                     in: 0...1
                 )
                 .tint(accent)
-                Text("\(Int(rs.volume * 100))%").font(.system(size: 11)).foregroundColor(.gray)
+                Text("\(Int(rs.volume * 100))%")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundColor(.gray)
             }
 
-            Picker("Remote View", selection: $remoteSubTab) {
-                Text("Remote").tag(0)
-                Text("Queue (\(app.remoteQueue.count))").tag(1)
-                Text("Desktop Library").tag(2)
+            // Segmented Sub-Tab (Deck · Queue · Library)
+            let subLabels = ["Deck", "Queue (\(app.remoteQueue.count))", "Library"]
+            HStack(spacing: 4) {
+                ForEach(0..<subLabels.count, id: \.self) { idx in
+                    let sel = remoteSubTab == idx
+                    Button {
+                        remoteSubTab = idx
+                    } label: {
+                        Text(subLabels[idx])
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(sel ? Color(red: 0.04, green: 0.04, blue: 0.06) : .gray)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(sel ? accent : Color.clear))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .pickerStyle(.segmented)
+            .padding(3)
+            .background(app.accentTheme.elevatedColor)
+            .clipShape(Capsule())
 
             if remoteSubTab == 1 {
+                if !app.remoteQueue.isEmpty {
+                    HStack {
+                        Text("Desktop Queue")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button("Clear Queue") {
+                            app.sendDesktopCommand("queue_clear")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.red)
+                    }
+                }
                 ForEach(Array(app.remoteQueue.enumerated()), id: \.offset) { idx, item in
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(item.title).foregroundColor(item.isCurrent ? accent : .white).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            Text(item.artist).foregroundColor(.gray).font(.system(size: 11)).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .foregroundColor(item.isCurrent ? accent : .white)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                            Text(item.artist)
+                                .foregroundColor(.gray)
+                                .font(.system(size: 11))
+                                .lineLimit(1)
                         }
                         Spacer()
                         Button { app.sendDesktopCommand("queue_remove", args: ["index": idx]) } label: {
@@ -264,7 +437,7 @@ struct DevicesLinkView: View {
                     }
                     .padding(10)
                     .background(Color.white.opacity(0.04))
-                    .cornerRadius(10)
+                    .cornerRadius(11)
                     .onTapGesture { app.sendDesktopCommand("queue_jump", args: ["index": idx]) }
                 }
             } else if remoteSubTab == 2 {
@@ -273,26 +446,44 @@ struct DevicesLinkView: View {
                     .foregroundColor(.white)
                     .padding(10)
                     .background(Color.white.opacity(0.06))
-                    .cornerRadius(10)
+                    .cornerRadius(12)
                     .onChange(of: desktopSearch) { q in app.searchDesktopLibrary(q) }
 
                 ForEach(app.remoteLibraryResults) { item in
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(item.title).foregroundColor(.white).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            Text(item.artist).foregroundColor(.gray).font(.system(size: 11)).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .foregroundColor(.white)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                            Text("\(item.artist) · \(item.album)")
+                                .foregroundColor(.gray)
+                                .font(.system(size: 11))
+                                .lineLimit(1)
                         }
                         Spacer()
                         Image(systemName: "play.fill").foregroundColor(accent)
                     }
                     .padding(10)
                     .background(Color.white.opacity(0.04))
-                    .cornerRadius(10)
+                    .cornerRadius(11)
                     .onTapGesture { app.sendDesktopCommand("play_track_id", args: ["track_id": item.id]) }
                 }
             }
         }
         .padding(16)
-        .obsidianGlass(cornerRadius: 22, highlight: accent)
+        .obsidianCard(cornerRadius: 24, highlight: accent, fill: cardFill)
+    }
+
+    private func deviceLiveSubtitle(_ dev: DiscoveredDevice) -> String {
+        let base: String
+        if let title = dev.title, !title.isEmpty {
+            let prefix = dev.playing ? "▶ " : ""
+            let art = dev.artist.map { " · \($0)" } ?? ""
+            base = "\(prefix)\(title)\(art)"
+        } else {
+            base = "\(dev.host):\(dev.port) · Ready"
+        }
+        return base + (dev.pinRequired ? " · PIN" : "")
     }
 }

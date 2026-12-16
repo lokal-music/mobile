@@ -1,7 +1,50 @@
 import SwiftUI
 
-struct ObsidianGlassCardModifier: ViewModifier {
+/// Deterministic rich saturated ambient color derived from a track or album seed string.
+func ambientColorForSeed(_ seed: String?, fallback: Color) -> Color {
+    guard let s = seed, !s.isEmpty else { return fallback }
+    var hash: UInt64 = 2166136261
+    for scalar in s.unicodeScalars {
+        hash = (hash ^ UInt64(scalar.value)) &* 16777619
+    }
+    let hue = Double(hash % 360) / 360.0
+    return Color(hue: hue, saturation: 0.72, brightness: 0.84)
+}
+
+/// Crisp solid Spatial Obsidian content card with subtle 1px top-edge light catch.
+/// Keeps text and artwork razor-sharp (never muddy glass-on-glass).
+struct ObsidianCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 20
+    var highlightColor: Color? = nil
+    var cardFill: Color = Color(red: 0.075, green: 0.075, blue: 0.106)
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(cardFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                (highlightColor ?? .white).opacity(highlightColor == nil ? 0.10 : 0.55),
+                                Color.white.opacity(0.02)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+            )
+    }
+}
+
+/// Translucent Frosted Liquid Glass surface — strictly reserved for floating chrome:
+/// floating pill navigation dock, floating mini-player capsule, and floating action pills.
+struct LiquidGlassModifier: ViewModifier {
+    var cornerRadius: CGFloat = 28
     var highlightColor: Color? = nil
 
     func body(content: Content) -> some View {
@@ -11,7 +54,7 @@ struct ObsidianGlassCardModifier: ViewModifier {
                     .fill(.ultraThinMaterial)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(Color(red: 0.09, green: 0.09, blue: 0.14).opacity(0.75))
+                            .fill(Color(red: 0.07, green: 0.07, blue: 0.11).opacity(0.76))
                     )
             )
             .overlay(
@@ -19,7 +62,7 @@ struct ObsidianGlassCardModifier: ViewModifier {
                     .stroke(
                         LinearGradient(
                             colors: [
-                                (highlightColor ?? .white).opacity(highlightColor == nil ? 0.22 : 0.65),
+                                (highlightColor ?? .white).opacity(highlightColor == nil ? 0.22 : 0.58),
                                 Color.white.opacity(0.05)
                             ],
                             startPoint: .topLeading,
@@ -32,8 +75,20 @@ struct ObsidianGlassCardModifier: ViewModifier {
 }
 
 extension View {
+    func obsidianCard(
+        cornerRadius: CGFloat = 20,
+        highlight: Color? = nil,
+        fill: Color = Color(red: 0.075, green: 0.075, blue: 0.106)
+    ) -> some View {
+        modifier(ObsidianCardModifier(cornerRadius: cornerRadius, highlightColor: highlight, cardFill: fill))
+    }
+
+    func liquidGlass(cornerRadius: CGFloat = 28, highlight: Color? = nil) -> some View {
+        modifier(LiquidGlassModifier(cornerRadius: cornerRadius, highlightColor: highlight))
+    }
+
     func obsidianGlass(cornerRadius: CGFloat = 20, highlight: Color? = nil) -> some View {
-        modifier(ObsidianGlassCardModifier(cornerRadius: cornerRadius, highlightColor: highlight))
+        obsidianCard(cornerRadius: cornerRadius, highlight: highlight)
     }
 }
 
@@ -42,17 +97,22 @@ struct QualityPillView: View {
     let accent: Color
 
     var body: some View {
-        let isHiRes = tier.lowercased().contains("hi-res")
-        let isLossless = tier.lowercased().contains("lossless")
-        let tint: Color = isHiRes ? accent : (isLossless ? Color(red: 0.0, green: 0.94, blue: 1.0) : .gray)
-        Text(tier.uppercased())
-            .font(.system(size: 9, weight: .bold))
-            .tracking(0.5)
+        let lower = tier.lowercased()
+        let isHiRes = lower.contains("hi-res")
+        let isLossless = lower.contains("lossless")
+        let label = isHiRes ? "HI-RES" : (isLossless ? "LOSSLESS" : (lower.contains("high") ? "HIGH" : String(tier.uppercased().prefix(8))))
+        let tint: Color = isHiRes
+            ? Color(red: 1.0, green: 0.82, blue: 0.40)
+            : (isLossless ? Color(red: 0.0, green: 0.90, blue: 1.0) : Color(red: 0.58, green: 0.60, blue: 0.68))
+
+        Text(label)
+            .font(.system(size: 9, weight: .heavy))
+            .tracking(0.6)
             .foregroundColor(tint)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(tint.opacity(0.15))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint.opacity(0.45), lineWidth: 0.75))
+            .background(tint.opacity(0.14))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(tint.opacity(0.42), lineWidth: 0.75))
             .cornerRadius(6)
     }
 }
@@ -62,17 +122,19 @@ struct TrackArtworkView: View {
     let size: CGFloat
     var cornerRadius: CGFloat = 12
     let accent: Color
+    var seed: String? = nil
 
     var body: some View {
+        let tint = ambientColorForSeed(seed, fallback: accent)
         ZStack {
             LinearGradient(
-                colors: [accent.opacity(0.24), Color(red: 0.12, green: 0.12, blue: 0.18)],
+                colors: [tint.opacity(0.36), Color(red: 0.11, green: 0.11, blue: 0.17), Color(red: 0.06, green: 0.06, blue: 0.09)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             Image(systemName: "music.note")
                 .font(.system(size: size * 0.36, weight: .semibold))
-                .foregroundColor(accent.opacity(0.8))
+                .foregroundColor(tint.opacity(0.85))
 
             if let urlStr = urlString, let url = URL(string: urlStr) {
                 AsyncImage(url: url) { phase in
@@ -86,7 +148,7 @@ struct TrackArtworkView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                .stroke(Color.white.opacity(0.11), lineWidth: 1)
         )
     }
 }
@@ -99,10 +161,28 @@ struct TrackRowView: View {
     let onLike: () -> Void
     let onPlayNext: () -> Void
     let onAddQueue: () -> Void
+    var onViewAlbum: ((String) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            TrackArtworkView(urlString: track.artworkUri, size: 48, cornerRadius: 10, accent: accent)
+            ZStack {
+                TrackArtworkView(
+                    urlString: track.artworkUri,
+                    size: 48,
+                    cornerRadius: 11,
+                    accent: accent,
+                    seed: "\(track.artist):\(track.album)"
+                )
+                if isActive {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.black.opacity(0.45))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "waveform")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(accent)
+                }
+            }
+
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
                     .font(.system(size: 15, weight: .semibold))
@@ -110,33 +190,63 @@ struct TrackRowView: View {
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     QualityPillView(tier: track.qualityTier, accent: accent)
-                    Text("\(track.artist) • \(formatTimeMs(track.durationMs))")
+                    Text(subtitleText)
                         .font(.system(size: 12))
-                        .foregroundColor(.gray)
+                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
                         .lineLimit(1)
                 }
             }
+
             Spacer()
-            Button(action: onLike) {
+
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.62)) {
+                    onLike()
+                }
+            } label: {
                 Image(systemName: track.liked ? "heart.fill" : "heart")
-                    .foregroundColor(track.liked ? accent : .gray)
+                    .font(.system(size: 16))
+                    .foregroundColor(track.liked ? accent : Color(red: 0.55, green: 0.57, blue: 0.65))
+                    .scaleEffect(track.liked ? 1.12 : 1.0)
             }
             .buttonStyle(.plain)
 
             Menu {
-                Button("Play Next", action: onPlayNext)
-                Button("Add to Queue", action: onAddQueue)
+                Button {
+                    onPlayNext()
+                } label: {
+                    Label("Play Next", systemImage: "text.insert")
+                }
+                Button {
+                    onAddQueue()
+                } label: {
+                    Label("Add to Queue", systemImage: "text.append")
+                }
+                if let viewAlbum = onViewAlbum, !track.album.isEmpty {
+                    Button {
+                        viewAlbum(track.album)
+                    } label: {
+                        Label("View Album", systemImage: "square.stack")
+                    }
+                }
             } label: {
                 Image(systemName: "ellipsis")
-                    .foregroundColor(.gray)
-                    .padding(6)
+                    .foregroundColor(Color(red: 0.55, green: 0.57, blue: 0.65))
+                    .frame(width: 28, height: 28)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(isActive ? accent.opacity(0.10) : Color.clear)
-        .cornerRadius(14)
+        .cornerRadius(15)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
+    }
+
+    private var subtitleText: String {
+        var parts = [track.artist]
+        if !track.album.isEmpty { parts.append(track.album) }
+        if track.durationMs > 0 { parts.append(formatTimeMs(track.durationMs)) }
+        return parts.joined(separator: " · ")
     }
 }

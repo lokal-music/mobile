@@ -37,7 +37,7 @@ class LokalCoreClient {
         val raw = LokalCoreBridge.nativeInit(dbPath)
         val obj = JSONObject(raw)
         return if (obj.optBoolean("ok", false)) {
-            Result.success(obj.optJSONObject("data")?.optString("version", "1.0.0") ?: "1.0.0")
+            Result.success(obj.optJSONObject("data")?.optString("version", "1.1.0") ?: "1.1.0")
         } else {
             Result.failure(RuntimeException(obj.optString("error", "init failed")))
         }
@@ -109,6 +109,43 @@ class LokalCoreClient {
                 .put("artist", track.artist)
                 .put("duration_played_ms", durationPlayedMs)
         )
+    }
+
+    fun recordShuffleVisit(trackId: String) {
+        if (trackId.isBlank()) return
+        dispatchRaw("record_shuffle_visit", JSONObject().put("track_id", trackId))
+    }
+
+    fun resetShuffleCooldown() {
+        dispatchRaw("reset_shuffle_cooldown")
+    }
+
+    fun smartShuffle(tracks: List<Track>, pinTrackId: String? = null): List<Track> {
+        if (tracks.size <= 1) return tracks
+        val arr = JSONArray()
+        val byId = LinkedHashMap<String, ArrayDeque<Track>>()
+        for (t in tracks) {
+            arr.put(JSONObject().put("id", t.id).put("artist", t.artist))
+            byId.getOrPut(t.id) { ArrayDeque() }.addLast(t)
+        }
+        val payload = JSONObject().put("tracks", arr)
+        if (!pinTrackId.isNullOrBlank()) {
+            payload.put("pin_track_id", pinTrackId)
+        }
+        val obj = dispatchRaw("smart_shuffle", payload).getOrNull() as? JSONObject ?: return tracks
+        val ids = obj.optJSONArray("ordered_ids") ?: return tracks
+        val out = ArrayList<Track>(tracks.size)
+        for (i in 0 until ids.length()) {
+            val id = ids.optString(i)
+            val bucket = byId[id]
+            if (bucket != null && bucket.isNotEmpty()) {
+                out.add(bucket.removeFirst())
+            }
+        }
+        for (remaining in byId.values) {
+            while (remaining.isNotEmpty()) out.add(remaining.removeFirst())
+        }
+        return out
     }
 
     fun recentlyPlayed(limit: Int = 20): List<Track> {
@@ -453,20 +490,28 @@ class LokalCoreClient {
             ?.takeIf { it.isNotBlank() } ?: fallbackStream ?: return null
         val art = (if (obj.isNull("artwork_url")) null else obj.optString("artwork_url"))
             ?.takeIf { it.isNotBlank() } ?: fallbackArt
-        val codec = obj.optString("codec", "audio").ifBlank { "audio" }
+        val codec = obj.optString("codec").ifBlank { obj.optString("quality", "audio") }.ifBlank { "audio" }.lowercase()
+        val id = obj.optString("id").ifBlank { obj.optString("track_id") }.ifBlank { stream }
+        val durationMs = if (obj.has("duration_ms") && !obj.isNull("duration_ms")) {
+            obj.optLong("duration_ms", 0L)
+        } else if (obj.has("duration_secs") && !obj.isNull("duration_secs")) {
+            (obj.optDouble("duration_secs", 0.0) * 1000.0).toLong()
+        } else {
+            0L
+        }
         return Track(
-            id = obj.optString("id").ifBlank { stream },
+            id = id,
             title = obj.optString("title", "Unknown Track"),
             artist = obj.optString("artist", "Unknown Artist"),
             album = obj.optString("album", "Desktop Handoff"),
-            durationMs = obj.optLong("duration_ms", 0L),
+            durationMs = durationMs.coerceAtLeast(0L),
             uri = stream,
             artworkUri = art,
             codec = codec,
             sampleRateHz = if (obj.isNull("sample_rate_hz")) null else obj.optInt("sample_rate_hz"),
             bitDepth = if (obj.isNull("bit_depth")) null else obj.optInt("bit_depth"),
             bitrateKbps = if (obj.isNull("bitrate_kbps")) null else obj.optInt("bitrate_kbps"),
-            qualityTier = if (codec.lowercase() in listOf("flac", "alac", "wav")) "Lossless" else "High",
+            qualityTier = if (codec in listOf("flac", "alac", "wav", "aiff", "dsf")) "Lossless" else "High",
             isRemoteStream = true
         )
     }

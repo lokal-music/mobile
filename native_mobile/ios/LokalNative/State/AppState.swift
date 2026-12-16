@@ -24,12 +24,15 @@ final class AppState: ObservableObject {
     @Published var queue: [Track] = []
     @Published var currentIndex: Int = -1
     @Published var currentTrack: Track? = nil
+    @Published var playingFrom: String = "Library"
     @Published var isPlaying: Bool = false
     @Published var positionMs: Int64 = 0
     @Published var durationMs: Int64 = 0
     @Published var shuffleEnabled: Bool = false
+    @Published var shuffleStatusMessage: String? = nil
     @Published var repeatMode: RepeatMode = .off
     @Published var playbackSpeed: Float = 1.0
+    @Published var sleepTimerRemainingSec: Int? = nil
     @Published var showNowPlayingSheet: Bool = false
 
     // EQ & Honest Signal Path
@@ -45,8 +48,9 @@ final class AppState: ObservableObject {
     @Published var lyricsDocument: LyricsDocument? = nil
     @Published var activeLyricLineIndex: Int? = nil
 
-    // Theme
+    // Theme & Settings
     @Published var accentTheme: AccentTheme = .acidLime
+    @Published var linkAutoDiscovery: Bool = false
 
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Seamless Handoff)
     @Published var linkDiscoveryRunning: Bool = false
@@ -60,6 +64,8 @@ final class AppState: ObservableObject {
 
     private var remoteTimer: Timer?
     private var discoveryTimer: Timer?
+    private var sleepTimer: Timer?
+    private var unshuffledQueue: [Track] = []
     private var deviceId: String = UUID().uuidString
 
     init() {
@@ -95,6 +101,7 @@ final class AppState: ObservableObject {
             let core = LokalCoreBridge.shared
             let accentStr = Self.getSettingSync("accent_theme")
             let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") == "true"
+            let linkAuto = Self.getSettingSync("link_auto_discovery") == "true"
             let savedDevId = Self.getSettingSync("device_id") ?? UUID().uuidString
             _ = core.dispatchRaw(op: "set_setting", payload: ["key": "device_id", "value": savedDevId])
 
@@ -110,6 +117,7 @@ final class AppState: ObservableObject {
                 self.deviceId = savedDevId
                 self.accentTheme = AccentTheme(rawValue: accentStr ?? "") ?? .acidLime
                 self.lyricsAutoFetch = lyricsOptIn
+                self.linkAutoDiscovery = linkAuto
                 self.eqCatalog = eq
                 self.tracks = allTracks
                 self.filteredTracks = allTracks
@@ -117,6 +125,9 @@ final class AppState: ObservableObject {
                 self.smartMixes = mixes
                 self.playlists = pls
                 self.recap = recapStats
+                if linkAuto && !self.linkDiscoveryRunning {
+                    self.toggleLinkDiscovery()
+                }
             }
         }
     }
@@ -125,6 +136,37 @@ final class AppState: ObservableObject {
         let res = LokalCoreBridge.shared.dispatchRaw(op: "get_setting", payload: ["key": key])
         guard let dict = res.data as? [String: Any] else { return nil }
         return dict["value"] as? String
+    }
+
+    nonisolated private static func smartShuffleSync(_ tracks: [Track], pinTrackId: String?) -> [Track] {
+        guard tracks.count > 1 else { return tracks }
+        let candidates: [[String: Any]] = tracks.map { ["id": $0.id, "artist": $0.artist] }
+        var payload: [String: Any] = ["tracks": candidates]
+        if let pin = pinTrackId, !pin.isEmpty {
+            payload["pin_track_id"] = pin
+        }
+        let res = LokalCoreBridge.shared.dispatchRaw(op: "smart_shuffle", payload: payload)
+        guard res.ok,
+              let dict = res.data as? [String: Any],
+              let orderedIds = dict["ordered_ids"] as? [String] else {
+            return tracks
+        }
+        var buckets: [String: [Track]] = [:]
+        for t in tracks {
+            buckets[t.id, default: []].append(t)
+        }
+        var out: [Track] = []
+        out.reserveCapacity(tracks.count)
+        for id in orderedIds {
+            if var list = buckets[id], !list.isEmpty {
+                out.append(list.removeFirst())
+                buckets[id] = list
+            }
+        }
+        for remaining in buckets.values {
+            out.append(contentsOf: remaining)
+        }
+        return out
     }
 
     // --- Library & Files Import ---
@@ -192,6 +234,9 @@ final class AppState: ObservableObject {
                     cur.liked = liked
                     self.currentTrack = cur
                 }
+                self.queue = self.queue.map { t in
+                    var m = t; if m.id == trackId { m.liked = liked }; return m
+                }
             }
         }
     }
@@ -207,25 +252,87 @@ final class AppState: ObservableObject {
         }
     }
 
-    func playPlaylist(_ playlistId: String) {
+    func loadPlaylistTracks(_ playlistId: String, completion: @escaping ([Track]) -> Void) {
         bgQueue.async { [weak self] in
             guard let self else { return }
             let tracks = self.core.dispatchDecode(op: "playlist_tracks", payload: ["playlist_id": playlistId], as: [Track].self) ?? []
+            DispatchQueue.main.async { completion(tracks) }
+        }
+    }
+
+    func playPlaylist(_ playlistId: String, name: String = "Playlist") {
+        loadPlaylistTracks(playlistId) { [weak self] tracks in
             if !tracks.isEmpty {
-                DispatchQueue.main.async { self.playQueue(tracks, startIndex: 0) }
+                self?.playQueue(tracks, startIndex: 0, source: name)
             }
         }
     }
 
-    // --- Playback & Queue ---
+    func playPlaylistShuffled(_ playlistId: String, name: String = "Playlist") {
+        loadPlaylistTracks(playlistId) { [weak self] tracks in
+            if !tracks.isEmpty {
+                self?.playSmartShuffled(tracks, source: name)
+            }
+        }
+    }
 
-    func playQueue(_ items: [Track], startIndex: Int = 0, startPositionMs: Int64 = 0, autoPlay: Bool = true) {
+    // --- Playback & Queue (Rust Smart Shuffle) ---
+
+    func playQueue(
+        _ items: [Track],
+        startIndex: Int = 0,
+        startPositionMs: Int64 = 0,
+        autoPlay: Bool = true,
+        source: String = "Library",
+        keepShuffleOrder: Bool = false
+    ) {
+        guard !items.isEmpty else { return }
+        if !keepShuffleOrder {
+            unshuffledQueue = items
+        }
+        let idx = max(0, min(startIndex, items.count - 1))
+        let active = items[idx]
+
+        if shuffleEnabled && !keepShuffleOrder && items.count > 1 {
+            bgQueue.async { [weak self] in
+                let ordered = Self.smartShuffleSync(items, pinTrackId: active.id)
+                DispatchQueue.main.async {
+                    self?.applyQueue(ordered, startIndex: 0, startPositionMs: startPositionMs, autoPlay: autoPlay, source: source)
+                }
+            }
+            return
+        }
+
+        applyQueue(items, startIndex: idx, startPositionMs: startPositionMs, autoPlay: autoPlay, source: source)
+    }
+
+    func playSmartShuffled(_ items: [Track], source: String = "Smart Shuffle") {
+        guard !items.isEmpty else { return }
+        unshuffledQueue = items
+        shuffleEnabled = true
+        shuffleStatusMessage = nil
+        bgQueue.async { [weak self] in
+            let ordered = Self.smartShuffleSync(items, pinTrackId: nil)
+            DispatchQueue.main.async {
+                self?.applyQueue(ordered, startIndex: 0, startPositionMs: 0, autoPlay: true, source: source)
+            }
+        }
+    }
+
+    private func applyQueue(
+        _ items: [Track],
+        startIndex: Int,
+        startPositionMs: Int64,
+        autoPlay: Bool,
+        source: String
+    ) {
         guard !items.isEmpty else { return }
         let idx = max(0, min(startIndex, items.count - 1))
         let track = items[idx]
         queue = items
         currentIndex = idx
         currentTrack = track
+        playingFrom = source
         positionMs = startPositionMs
         durationMs = track.durationMs
         isPlaying = autoPlay
@@ -253,7 +360,7 @@ final class AppState: ObservableObject {
 
     func jumpToQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
-        playQueue(queue, startIndex: index)
+        applyQueue(queue, startIndex: index, startPositionMs: 0, autoPlay: true, source: playingFrom)
     }
 
     func removeFromQueue(_ index: Int) {
@@ -268,12 +375,13 @@ final class AppState: ObservableObject {
             currentIndex -= 1
         } else if index == currentIndex {
             let nextIdx = min(index, queue.count - 1)
-            playQueue(queue, startIndex: nextIdx)
+            applyQueue(queue, startIndex: nextIdx, startPositionMs: 0, autoPlay: true, source: playingFrom)
         }
     }
 
     func clearQueue() {
         engine.pause()
+        unshuffledQueue = []
         queue = []
         currentIndex = -1
         currentTrack = nil
@@ -294,17 +402,25 @@ final class AppState: ObservableObject {
 
     func nextTrack() {
         guard !queue.isEmpty else { return }
-        let nextIdx: Int
-        if shuffleEnabled && queue.count > 1 {
-            nextIdx = Int.random(in: 0..<queue.count)
-        } else if currentIndex + 1 < queue.count {
-            nextIdx = currentIndex + 1
-        } else if repeatMode == .all {
-            nextIdx = 0
-        } else {
-            return
+        if let cur = currentTrack {
+            recordShuffleVisit(cur.id)
         }
-        playQueue(queue, startIndex: nextIdx)
+        if currentIndex + 1 < queue.count {
+            applyQueue(queue, startIndex: currentIndex + 1, startPositionMs: 0, autoPlay: true, source: playingFrom)
+        } else if repeatMode == .all {
+            if shuffleEnabled && unshuffledQueue.count > 1 {
+                let sourceList = unshuffledQueue
+                let srcLabel = playingFrom
+                bgQueue.async { [weak self] in
+                    let fresh = Self.smartShuffleSync(sourceList, pinTrackId: nil)
+                    DispatchQueue.main.async {
+                        self?.applyQueue(fresh, startIndex: 0, startPositionMs: 0, autoPlay: true, source: srcLabel)
+                    }
+                }
+            } else {
+                applyQueue(queue, startIndex: 0, startPositionMs: 0, autoPlay: true, source: playingFrom)
+            }
+        }
     }
 
     func previousTrack() {
@@ -313,8 +429,11 @@ final class AppState: ObservableObject {
             seek(to: 0)
             return
         }
+        if let cur = currentTrack {
+            recordShuffleVisit(cur.id)
+        }
         let prevIdx = currentIndex > 0 ? currentIndex - 1 : (repeatMode == .all ? queue.count - 1 : 0)
-        playQueue(queue, startIndex: prevIdx)
+        applyQueue(queue, startIndex: prevIdx, startPositionMs: 0, autoPlay: true, source: playingFrom)
     }
 
     func seek(to ms: Int64) {
@@ -323,7 +442,41 @@ final class AppState: ObservableObject {
         engine.seek(to: clamped)
     }
 
-    func toggleShuffle() { shuffleEnabled.toggle() }
+    func toggleShuffle() {
+        shuffleEnabled.toggle()
+        let isNowShuffled = shuffleEnabled
+        let sourceList = unshuffledQueue.isEmpty ? queue : unshuffledQueue
+        let current = currentTrack
+        guard sourceList.count > 1 else { return }
+
+        bgQueue.async { [weak self] in
+            let reordered = isNowShuffled
+                ? Self.smartShuffleSync(sourceList, pinTrackId: current?.id)
+                : sourceList
+            let newIdx = current.flatMap { cur in reordered.firstIndex(where: { $0.id == cur.id }) } ?? 0
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.queue = reordered
+                self.currentIndex = newIdx
+            }
+        }
+    }
+
+    func resetShuffleCooldown() {
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "reset_shuffle_cooldown")
+            DispatchQueue.main.async {
+                self?.shuffleStatusMessage = "Shuffle cooldown reset"
+            }
+        }
+    }
+
+    private func recordShuffleVisit(_ trackId: String) {
+        guard !trackId.isEmpty else { return }
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "record_shuffle_visit", payload: ["track_id": trackId])
+        }
+    }
 
     func cycleRepeat() {
         switch repeatMode {
@@ -339,6 +492,33 @@ final class AppState: ObservableObject {
         if let cur = currentTrack { updateSignalPath(for: cur) }
     }
 
+    func setSleepTimerMinutes(_ minutes: Int?) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        guard let mins = minutes, mins > 0 else {
+            sleepTimerRemainingSec = nil
+            return
+        }
+        sleepTimerRemainingSec = mins * 60
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+            DispatchQueue.main.async {
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                if let rem = self.sleepTimerRemainingSec, rem > 1 {
+                    self.sleepTimerRemainingSec = rem - 1
+                } else {
+                    timer.invalidate()
+                    self.sleepTimer = nil
+                    self.sleepTimerRemainingSec = nil
+                    self.engine.pause()
+                    self.isPlaying = false
+                }
+            }
+        }
+    }
+
     private func handleTrackEnded() {
         if repeatMode == .one, let cur = currentTrack {
             engine.loadAndPlay(track: cur, startPositionMs: 0, autoPlay: true)
@@ -350,6 +530,7 @@ final class AppState: ObservableObject {
     private func onActiveTrackChanged(_ track: Track) {
         updateSignalPath(for: track)
         loadLyrics(for: track, forceNetwork: false)
+        recordShuffleVisit(track.id)
         bgQueue.async { [weak self] in
             guard let self else { return }
             _ = self.core.dispatchRaw(op: "record_play", payload: [
@@ -378,6 +559,14 @@ final class AppState: ObservableObject {
         activeEqPresetId = preset.id
         customEqGainsDb = preset.gainsDb
         if preset.id != "flat" { eqEnabled = true }
+        if let cur = currentTrack { updateSignalPath(for: cur) }
+    }
+
+    func setEqBandGain(index: Int, gainDb: Float) {
+        guard customEqGainsDb.indices.contains(index) else { return }
+        customEqGainsDb[index] = max(-12, min(12, gainDb))
+        activeEqPresetId = "custom"
+        eqEnabled = true
         if let cur = currentTrack { updateSignalPath(for: cur) }
     }
 
@@ -450,12 +639,24 @@ final class AppState: ObservableObject {
         return max(0, lo - 1)
     }
 
-    // --- Theme ---
+    // --- Theme & Auto Discovery ---
 
     func setAccentTheme(_ theme: AccentTheme) {
         accentTheme = theme
         bgQueue.async { [weak self] in
             _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "accent_theme", "value": theme.rawValue])
+        }
+    }
+
+    func setLinkAutoDiscovery(_ enabled: Bool) {
+        linkAutoDiscovery = enabled
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "link_auto_discovery", "value": enabled ? "true" : "false"])
+        }
+        if enabled && !linkDiscoveryRunning {
+            toggleLinkDiscovery()
+        } else if !enabled && linkDiscoveryRunning {
+            toggleLinkDiscovery()
         }
     }
 
@@ -570,11 +771,14 @@ final class AppState: ObservableObject {
                     let rep = (st["repeat"] as? String) ?? "off"
                     let liked = (st["liked"] as? Bool) ?? false
                     let spd = (st["speed"] as? NSNumber)?.floatValue ?? 1.0
+                    let rawArt = (trackDict?["artwork_url"] as? String) ?? (st["artwork_url"] as? String)
+                    let resolvedArt = Self.resolveRemoteUrl(baseUrl: baseUrl, path: rawArt, pin: pin)
                     DispatchQueue.main.async {
                         self.remoteState.playing = playing
                         self.remoteState.title = title
                         self.remoteState.artist = artist
                         self.remoteState.album = album
+                        self.remoteState.artworkUrl = resolvedArt
                         self.remoteState.positionMs = posMs
                         self.remoteState.durationMs = durMs
                         self.remoteState.volume = vol
@@ -590,12 +794,15 @@ final class AppState: ObservableObject {
                    let arr = (qDict["queue"] as? [[String: Any]]) ?? (qDict["items"] as? [[String: Any]]) {
                     let curIdx = (qDict["current_index"] as? Int) ?? -1
                     let items = arr.enumerated().map { (idx, it) in
-                        DesktopQueueItem(
-                            id: (it["id"] as? String) ?? "\(idx)",
+                        let durMs = (it["duration_ms"] as? NSNumber)?.int64Value
+                            ?? ((it["duration_secs"] as? NSNumber).map { Int64($0.doubleValue * 1000.0) })
+                            ?? 0
+                        return DesktopQueueItem(
+                            id: (it["id"] as? String) ?? (it["track_id"] as? String) ?? "\(idx)",
                             title: (it["title"] as? String) ?? "Unknown",
                             artist: (it["artist"] as? String) ?? "",
                             album: (it["album"] as? String) ?? "",
-                            durationMs: (it["duration_ms"] as? NSNumber)?.int64Value ?? 0,
+                            durationMs: max(0, durMs),
                             isCurrent: idx == curIdx || ((it["is_current"] as? Bool) ?? false)
                         )
                     }
@@ -628,12 +835,15 @@ final class AppState: ObservableObject {
             if let dict = self.core.dispatchRaw(op: "link_library", payload: payload).data as? [String: Any],
                let arr = (dict["tracks"] as? [[String: Any]]) ?? (dict["items"] as? [[String: Any]]) {
                 let items = arr.enumerated().map { (idx, t) in
-                    DesktopQueueItem(
-                        id: (t["id"] as? String) ?? "\(idx)",
+                    let durMs = (t["duration_ms"] as? NSNumber)?.int64Value
+                        ?? ((t["duration_secs"] as? NSNumber).map { Int64($0.doubleValue * 1000.0) })
+                        ?? 0
+                    return DesktopQueueItem(
+                        id: (t["id"] as? String) ?? (t["track_id"] as? String) ?? "\(idx)",
                         title: (t["title"] as? String) ?? "Unknown",
                         artist: (t["artist"] as? String) ?? "",
                         album: (t["album"] as? String) ?? "",
-                        durationMs: (t["duration_ms"] as? NSNumber)?.int64Value ?? 0,
+                        durationMs: max(0, durMs),
                         isCurrent: false
                     )
                 }
@@ -680,7 +890,14 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 self.isHandoffBusy = false
                 if !handoffTracks.isEmpty {
-                    self.playQueue(handoffTracks, startIndex: 0, startPositionMs: posMs, autoPlay: true)
+                    self.playQueue(
+                        handoffTracks,
+                        startIndex: 0,
+                        startPositionMs: posMs,
+                        autoPlay: true,
+                        source: "Remote Desktop",
+                        keepShuffleOrder: true
+                    )
                     self.linkStatusMessage = "Playing on iPhone from \(formatTimeMs(posMs))"
                 } else {
                     self.linkStatusMessage = "No active streamable track on Desktop"
@@ -722,25 +939,46 @@ final class AppState: ObservableObject {
         }
     }
 
-    private static func parseHandoffTrack(_ dict: [String: Any], fallbackStream: String?, fallbackArt: String?) -> Track? {
+    nonisolated private static func resolveRemoteUrl(baseUrl: String, path: String?, pin: String) -> String? {
+        guard let raw = path?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        var full: String
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
+            full = raw
+        } else {
+            let cleanBase = baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let cleanPath = raw.hasPrefix("/") ? raw : "/\(raw)"
+            full = cleanBase + cleanPath
+        }
+        if !pin.isEmpty && !full.contains("pin=") {
+            full += (full.contains("?") ? "&" : "?") + "pin=" + pin
+        }
+        return full
+    }
+
+    nonisolated private static func parseHandoffTrack(_ dict: [String: Any], fallbackStream: String?, fallbackArt: String?) -> Track? {
         guard let stream = (dict["stream_url"] as? String) ?? fallbackStream, !stream.isEmpty else {
             return nil
         }
-        let codec = (dict["codec"] as? String) ?? "audio"
+        let codec = ((dict["codec"] as? String) ?? (dict["quality"] as? String) ?? "audio").lowercased()
+        let durMs = (dict["duration_ms"] as? NSNumber)?.int64Value
+            ?? ((dict["duration_secs"] as? NSNumber).map { Int64($0.doubleValue * 1000.0) })
+            ?? 0
         return Track(
-            id: (dict["id"] as? String) ?? stream,
+            id: (dict["id"] as? String) ?? (dict["track_id"] as? String) ?? stream,
             title: (dict["title"] as? String) ?? "Unknown Track",
             artist: (dict["artist"] as? String) ?? "Unknown Artist",
             album: (dict["album"] as? String) ?? "Desktop Handoff",
             genre: "",
-            durationMs: (dict["duration_ms"] as? NSNumber)?.int64Value ?? 0,
+            durationMs: max(0, durMs),
             uri: stream,
             artworkUri: (dict["artwork_url"] as? String) ?? fallbackArt,
             codec: codec,
             sampleRateHz: (dict["sample_rate_hz"] as? NSNumber)?.intValue,
             bitDepth: (dict["bit_depth"] as? NSNumber)?.intValue,
             bitrateKbps: (dict["bitrate_kbps"] as? NSNumber)?.intValue,
-            qualityTier: ["flac", "alac", "wav"].contains(codec.lowercased()) ? "Lossless" : "High",
+            qualityTier: ["flac", "alac", "wav", "aiff", "dsf"].contains(codec) ? "Lossless" : "High",
             liked: false,
             playCount: 0,
             lastPlayedAt: nil,

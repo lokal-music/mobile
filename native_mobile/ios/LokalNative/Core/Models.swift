@@ -35,7 +35,7 @@ struct Track: Identifiable, Codable, Equatable {
     }
 }
 
-struct PlaylistModel: Identifiable, Codable {
+struct PlaylistModel: Identifiable, Codable, Equatable {
     let id: String
     let name: String
     let description: String
@@ -284,11 +284,21 @@ enum AccentTheme: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .acidLime: return "Acid Lime"
+        case .acidLime: return "Lokal Acid"
         case .electricViolet: return "Electric Violet"
         case .cyberCyan: return "Cyber Cyan"
         case .roseGold: return "Rose Gold"
-        case .oled: return "OLED Pure"
+        case .oled: return "Pure OLED"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .acidLime: return "Acid"
+        case .electricViolet: return "Violet"
+        case .cyberCyan: return "Cyan"
+        case .roseGold: return "Rose"
+        case .oled: return "OLED"
         }
     }
 
@@ -302,8 +312,26 @@ enum AccentTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    var secondaryColor: Color {
+        switch self {
+        case .acidLime: return Color(red: 0.0, green: 0.94, blue: 1.0)
+        case .electricViolet: return Color(red: 0.0, green: 0.94, blue: 1.0)
+        case .cyberCyan: return Color(red: 0.61, green: 0.43, blue: 1.0)
+        case .roseGold: return Color(red: 1.0, green: 0.72, blue: 0.42)
+        case .oled: return Color(red: 0.62, green: 0.62, blue: 0.70)
+        }
+    }
+
     var backgroundColor: Color {
-        self == .oled ? .black : Color(red: 0.051, green: 0.051, blue: 0.071)
+        self == .oled ? .black : Color(red: 0.039, green: 0.039, blue: 0.059) // #0A0A0F
+    }
+
+    var cardColor: Color {
+        self == .oled ? Color(red: 0.043, green: 0.043, blue: 0.063) : Color(red: 0.075, green: 0.075, blue: 0.106) // #13131B
+    }
+
+    var elevatedColor: Color {
+        self == .oled ? Color(red: 0.071, green: 0.071, blue: 0.102) : Color(red: 0.102, green: 0.102, blue: 0.149) // #1A1A26
     }
 }
 

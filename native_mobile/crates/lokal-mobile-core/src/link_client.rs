@@ -91,6 +91,10 @@ pub struct HandoffPullResponse {
     pub queue: Vec<HandoffTrack>,
     #[serde(default)]
     pub playing: bool,
+    #[serde(default)]
+    pub shuffle: Option<bool>,
+    #[serde(default)]
+    pub repeat: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,7 +229,7 @@ impl LinkHttpClient {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(6))
-            .user_agent("LokalNative/1.0.0")
+            .user_agent(concat!("LokalNative/", env!("CARGO_PKG_VERSION")))
             .build();
         Self { agent }
     }
@@ -304,12 +308,7 @@ impl LinkHttpClient {
             base_url,
             "/api/devices/register",
             pin,
-            json!({
-                "id": device_id,
-                "name": device_name,
-                "platform": platform,
-                "version": env!("CARGO_PKG_VERSION"),
-            }),
+            build_register_device_payload(device_id, device_name, platform),
         )
     }
 
@@ -320,13 +319,8 @@ impl LinkHttpClient {
         command: &str,
         args: Option<Value>,
     ) -> Result<Value, String> {
-        let mut payload = match args {
-            Some(Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
-        payload.insert("command".to_string(), Value::String(command.to_string()));
-        payload.insert("action".to_string(), Value::String(command.to_string()));
-        self.post_json(base_url, "/api/command", pin, Value::Object(payload))
+        let body = build_command_payload(command, args);
+        self.post_json(base_url, "/api/command", pin, body)
     }
 
     /// Morneye-style Seamless Playback Handoff: pull active playback + queue from Desktop.
@@ -352,6 +346,30 @@ impl LinkHttpClient {
     }
 }
 
+/// Build `/api/devices/register` body compatible with Desktop 1.1.0 (`device_id`) and legacy (`id`).
+pub fn build_register_device_payload(device_id: &str, device_name: &str, platform: &str) -> Value {
+    json!({
+        "device_id": device_id,
+        "id": device_id,
+        "name": device_name,
+        "platform": platform,
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// Build `/api/command` body compatible with Desktop 1.1.0 (`#[serde(tag = "cmd", rename_all = "snake_case")]`)
+/// alongside legacy `command` and `action` fields.
+pub fn build_command_payload(command: &str, args: Option<Value>) -> Value {
+    let mut payload = match args {
+        Some(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    payload.insert("cmd".to_string(), Value::String(command.to_string()));
+    payload.insert("command".to_string(), Value::String(command.to_string()));
+    payload.insert("action".to_string(), Value::String(command.to_string()));
+    Value::Object(payload)
+}
+
 pub fn resolve_remote_url(base_url: &str, path_or_url: Option<&str>, pin: Option<&str>) -> Option<String> {
     let raw = path_or_url?.trim();
     if raw.is_empty() {
@@ -375,28 +393,180 @@ pub fn resolve_remote_url(base_url: &str, path_or_url: Option<&str>, pin: Option
     Some(full)
 }
 
+fn extract_duration_ms(obj: &Value) -> i64 {
+    if let Some(ms) = obj.get("duration_ms").and_then(Value::as_i64) {
+        return ms.max(0);
+    }
+    if let Some(secs) = obj.get("duration_secs").and_then(Value::as_f64) {
+        if secs.is_finite() && secs > 0.0 {
+            return (secs * 1000.0).round() as i64;
+        }
+    }
+    0
+}
+
+fn extract_codec(obj: &Value) -> Option<String> {
+    obj.get("codec")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| {
+            obj.get("quality")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+        })
+}
+
+fn parse_handoff_track_value(
+    obj: &Value,
+    base_url: &str,
+    pin: Option<&str>,
+    fallback_stream: Option<&str>,
+    fallback_art: Option<&str>,
+) -> Option<HandoffTrack> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("track_id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let title = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if id.is_none() && title.is_none() {
+        return None;
+    }
+
+    let stream_url = resolve_remote_url(
+        base_url,
+        obj.get("stream_url").and_then(Value::as_str),
+        pin,
+    )
+    .or_else(|| fallback_stream.map(str::to_string));
+
+    let artwork_url = resolve_remote_url(
+        base_url,
+        obj.get("artwork_url").and_then(Value::as_str),
+        pin,
+    )
+    .or_else(|| fallback_art.map(str::to_string));
+
+    Some(HandoffTrack {
+        id: id.or_else(|| stream_url.clone()).unwrap_or_default(),
+        title: title.unwrap_or_else(|| "Unknown Track".to_string()),
+        artist: obj
+            .get("artist")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown Artist")
+            .to_string(),
+        album: obj
+            .get("album")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        duration_ms: extract_duration_ms(obj),
+        stream_url,
+        artwork_url,
+        codec: extract_codec(obj),
+        sample_rate_hz: obj
+            .get("sample_rate_hz")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32),
+        bit_depth: obj
+            .get("bit_depth")
+            .and_then(Value::as_u64)
+            .map(|v| v as u16),
+        bitrate_kbps: obj
+            .get("bitrate_kbps")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32),
+    })
+}
+
+/// Parses BOTH Desktop 1.1.0 flat `/api/handoff/pull` payloads (`track_id`, `was_playing`,
+/// `quality`, `duration_secs` on queue items) AND nested `{ "track": { ... } }` payloads.
 pub fn parse_handoff_pull_response(
     raw: &Value,
     base_url: &str,
     pin: Option<&str>,
 ) -> Result<HandoffPullResponse, String> {
-    let mut parsed: HandoffPullResponse = serde_json::from_value(raw.clone())
-        .map_err(|e| format!("invalid handoff pull payload: {e}"))?;
-
-    parsed.stream_url = resolve_remote_url(base_url, parsed.stream_url.as_deref(), pin);
-    parsed.artwork_url = resolve_remote_url(base_url, parsed.artwork_url.as_deref(), pin);
-
-    if let Some(ref mut track) = parsed.track {
-        track.stream_url = resolve_remote_url(base_url, track.stream_url.as_deref(), pin)
-            .or_else(|| parsed.stream_url.clone());
-        track.artwork_url = resolve_remote_url(base_url, track.artwork_url.as_deref(), pin)
-            .or_else(|| parsed.artwork_url.clone());
+    if !raw.is_object() {
+        return Err("invalid handoff pull payload: expected JSON object".to_string());
     }
 
-    for item in &mut parsed.queue {
-        item.stream_url = resolve_remote_url(base_url, item.stream_url.as_deref(), pin);
-        item.artwork_url = resolve_remote_url(base_url, item.artwork_url.as_deref(), pin);
+    let top_stream_url =
+        resolve_remote_url(base_url, raw.get("stream_url").and_then(Value::as_str), pin);
+    let top_artwork_url =
+        resolve_remote_url(base_url, raw.get("artwork_url").and_then(Value::as_str), pin);
+
+    let position_ms = raw
+        .get("position_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+
+    let playing = raw
+        .get("was_playing")
+        .and_then(Value::as_bool)
+        .or_else(|| raw.get("playing").and_then(Value::as_bool))
+        .or_else(|| raw.get("is_playing").and_then(Value::as_bool))
+        .unwrap_or(false);
+
+    let shuffle = raw.get("shuffle").and_then(Value::as_bool);
+    let repeat = raw
+        .get("repeat")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let track = if let Some(nested) = raw.get("track").filter(|v| v.is_object()) {
+        parse_handoff_track_value(
+            nested,
+            base_url,
+            pin,
+            top_stream_url.as_deref(),
+            top_artwork_url.as_deref(),
+        )
+    } else {
+        parse_handoff_track_value(
+            raw,
+            base_url,
+            pin,
+            top_stream_url.as_deref(),
+            top_artwork_url.as_deref(),
+        )
+    };
+
+    let mut queue = Vec::new();
+    if let Some(arr) = raw.get("queue").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(parsed) = parse_handoff_track_value(item, base_url, pin, None, None) {
+                queue.push(parsed);
+            }
+        }
     }
 
-    Ok(parsed)
+    let resolved_top_stream = top_stream_url
+        .or_else(|| track.as_ref().and_then(|t| t.stream_url.clone()));
+    let resolved_top_art = top_artwork_url
+        .or_else(|| track.as_ref().and_then(|t| t.artwork_url.clone()));
+
+    Ok(HandoffPullResponse {
+        track,
+        position_ms,
+        stream_url: resolved_top_stream,
+        artwork_url: resolved_top_art,
+        queue,
+        playing,
+        shuffle,
+        repeat,
+    })
 }
