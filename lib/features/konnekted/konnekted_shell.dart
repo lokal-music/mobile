@@ -583,6 +583,9 @@ class _KonnektedShellState extends ConsumerState<KonnektedShell>
                                     valueListenable: _tab,
                                     builder: (_, tab, _) =>
                                         LokalNavigationSwitcher(
+                                          key: const ValueKey(
+                                            'konnekted-shell-navigation',
+                                          ),
                                           direction: _tabMotionDirection,
                                           retainVisitedTabs: true,
                                           child: KeyedSubtree(

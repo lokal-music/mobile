@@ -644,7 +644,7 @@ void main() {
     await tester.pump();
 
     final switcher = tester.widget<LokalNavigationSwitcher>(
-      find.byType(LokalNavigationSwitcher),
+      find.byKey(const ValueKey('konnekted-shell-navigation')),
     );
     expect(switcher.retainVisitedTabs, isTrue);
     expect(
@@ -679,7 +679,9 @@ void main() {
         KonnektedTab.explore,
       ]);
       final dock = find.byType(KonnektedDock);
-      final switcherFinder = find.byType(LokalNavigationSwitcher);
+      final switcherFinder = find.byKey(
+        const ValueKey('konnekted-shell-navigation'),
+      );
       final library = find.byKey(const ValueKey(KonnektedTab.library));
       final search = find.byKey(const ValueKey(KonnektedTab.explore));
 

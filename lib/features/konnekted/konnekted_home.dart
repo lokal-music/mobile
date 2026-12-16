@@ -1,5 +1,6 @@
 import 'package:flick/core/utils/lokal_layout.dart';
 import 'package:flick/features/flow/flow_screen.dart';
+import 'package:flick/core/navigation/lokal_navigation_switcher.dart';
 import 'package:flick/l10n/l10n.dart';
 import 'package:flick/core/theme/lokal_appearance.dart';
 import 'package:flick/core/theme/lokal_theme.dart';
@@ -66,10 +67,16 @@ class _KonnektedHomeState extends ConsumerState<KonnektedHome> {
               ?.readState(context, identifier: 'konnekted-home-tab')
           as KonnektedHomeTab? ??
       KonnektedHomeTab.local;
+  var _tabMotionDirection = 1;
 
   void _select(KonnektedHomeTab tab) {
     if (tab == _tab) return;
     HapticFeedback.selectionClick();
+    _tabMotionDirection =
+        KonnektedHomeTab.values.indexOf(tab) >
+            KonnektedHomeTab.values.indexOf(_tab)
+        ? 1
+        : -1;
     PageStorage.maybeOf(context)
         ?.writeState(context, tab, identifier: 'konnekted-home-tab');
     setState(() => _tab = tab);
@@ -79,7 +86,15 @@ class _KonnektedHomeState extends ConsumerState<KonnektedHome> {
   void Function(Song song, List<Song> shelf) get onPlay => widget.onPlay;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LokalNavigationSwitcher(
+    direction: _tabMotionDirection,
+    child: KeyedSubtree(
+      key: ValueKey('home-mode-${_tab.name}'),
+      child: _buildModePage(context),
+    ),
+  );
+
+  Widget _buildModePage(BuildContext context) {
     final library = ref.watch(konnektedLibraryProvider);
     final topBar = KonnektedHomeTopBar(
       greeting: ref.watch(konnektedGreetingProvider).value,

@@ -122,7 +122,7 @@ class _HttpAddonsSettingsPanelState extends State<HttpAddonsSettingsPanel> {
 
       final host = Uri.parse(endpoint).host
           .toLowerCase()
-          .replaceFirst(RegExp(r'^www\\.'), '');
+          .replaceFirst(RegExp(r'^www\.'), '');
       final baseLabel = _manifestLabel(
         health.name,
         host.isEmpty ? 'Music source' : host,
