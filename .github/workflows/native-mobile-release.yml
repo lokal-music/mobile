@@ -249,13 +249,17 @@ jobs:
           Installs side-by-side alongside Flutter Lokal (\`com.lokal.music.native\` on Android, \`app.lokal.mobile.native\` on iOS).
 
           ### What's New in ${NATIVE_VERSION}
+          - **Full-Player Cover Framing & Edge-to-Edge Continuous Blurred Backdrop (Android & iOS):**
+            - **Continuous Edge-to-Edge Blurred Backdrop:** Overscaled full-viewport Gaussian-blurred album artwork now flows continuously edge-to-edge behind the player instead of looking squeezed in the center.
+            - **Balanced Normal Cover Mode:** Tight, balanced \`14dp / 14pt\` responsive side margins replace fixed narrow artwork boxes, keeping 100% of the cover visible without wide empty side gaps.
+            - **Un-cropped Immersive Full-Width Cover Mode:** Tap the artwork (or switch via the \`...\` menu) to expand the complete \`1:1\` cover edge-to-edge without over-zooming, with a smooth bottom alpha dissolve seamlessly blending into the blurred backdrop.
           - **Fixed 180-Song Shuffle Repeat Bug (Continuous Weighted Smart Shuffle):** Replaced rigid fixed-size recency bucket walls with an Efraimidis-Spirakis exponential-race weighted sampler, adaptive cooldown window scaling smoothly to library size (up to 60 songs), O(N) artist de-clumping, instant cooldown on skipped tracks (< 3s), and fresh reshuffle on Repeat-All wrap-around.
           - **Lokal Link v2 Cross-Repo Wire Alignment:** 100% aligned with Lokal Desktop 1.1.0 (\`cmd\` command tags, \`device_id\` registration, and flat/nested \`/api/handoff/pull\` parsing with millisecond seek + queue transfer).
           - **Complete 2026 Spatial Obsidian + Liquid Glass UI/UX Rework (Android & iOS):**
             - Floating Liquid Glass pill navigation dock & docked mini-player capsule with thin live progress edge.
             - Editorial Home screen with adaptive ambient hero banner (Resume + 1-tap Smart Shuffle), stylized Personal Mixes, Recently Played shelf, Quick Stats strip, and live Lokal Link discovery pill.
             - Fast Library with 2-column visual Albums grid + Album/Artist/Playlist Detail Sheets.
-            - Flagship Full-Screen Now Playing stage with breathing adaptive radial halo, 3-mode switcher (\`Cover · Lyrics · Up Next\`), karaoke tap-to-seek synced lyrics, interactive 10-Band Graphic EQ sheet, Speed & Sleep Timer pickers, and Honest Signal Path Inspector.
+            - Flagship Full-Screen Now Playing stage with 3-mode switcher (\`Cover · Lyrics · Up Next\`), karaoke tap-to-seek synced lyrics, interactive 10-Band Graphic EQ sheet, Speed & Sleep Timer pickers, and Honest Signal Path Inspector.
             - Visual Listening Recap with ranked Top Artist bars, 24-Hour Listening Clock, Accent Theme swatches, and Smart Shuffle Cooldown Reset.
           - **Artifacts:** \`Lokal-Native-${NATIVE_VERSION}-android-arm64.apk\` (16 KB page-aligned) & \`Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa\` (Xcode 26 unsigned sideload IPA).
           - **Honest Audio Signal Path:** OS-mixed (Media3 AudioFlinger / CoreAudio AVAudioSession) and EQ/speed-processed playback is always explicitly labeled **Non-Bit-Perfect**. USB UAC2 transport is never mocked.

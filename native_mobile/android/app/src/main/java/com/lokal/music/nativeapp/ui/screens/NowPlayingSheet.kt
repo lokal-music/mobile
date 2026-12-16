@@ -20,10 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -35,7 +39,9 @@ import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.RepeatMode
 import com.lokal.music.nativeapp.model.SignalPathVerdict
+import com.lokal.music.nativeapp.ui.components.FullBleedBlurredBackdrop
 import com.lokal.music.nativeapp.ui.components.QualityBadge
+import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.theme.*
 import kotlin.math.abs
@@ -138,6 +144,7 @@ fun NowPlayingFullSheet(
     val palette = LocalLokalPalette.current
     val track = state.currentTrack
     var stageMode by remember { mutableIntStateOf(0) } // 0 = Cover, 1 = Lyrics, 2 = Up Next
+    var immersiveCover by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
     var showSignalSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
@@ -148,39 +155,17 @@ fun NowPlayingFullSheet(
         ambientColorForSeed(track?.let { "${it.artist}:${it.album}" }, palette.accent)
     }
 
-    // Subtle breathing glow animation when playing
-    val infiniteTransition = rememberInfiniteTransition(label = "ambientBreath")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.18f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3600, easing = FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "glowAlpha"
-    )
-    val effectiveGlow = if (state.isPlaying) glowAlpha else 0.14f
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.obsidianBg)
     ) {
-        // Adaptive Radial Ambient Halo behind stage
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(460.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            ambientColor.copy(alpha = effectiveGlow),
-                            ambientColor.copy(alpha = effectiveGlow * 0.35f),
-                            Color.Transparent
-                        ),
-                        radius = 780f
-                    )
-                )
+        // Continuous edge-to-edge blurred artwork backdrop (never squeezed in the center)
+        FullBleedBlurredBackdrop(
+            artworkUri = track?.artworkUri,
+            ambientColor = ambientColor,
+            isPlaying = state.isPlaying,
+            modifier = Modifier.fillMaxSize()
         )
 
         Column(
@@ -188,7 +173,6 @@ fun NowPlayingFullSheet(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
         ) {
             // Drag Handle
             Box(
@@ -202,7 +186,7 @@ fun NowPlayingFullSheet(
                         .width(38.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f))
+                        .background(Color.White.copy(alpha = 0.24f))
                         .clickable(onClick = onCollapse)
                 )
             }
@@ -211,7 +195,7 @@ fun NowPlayingFullSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -280,6 +264,27 @@ fun NowPlayingFullSheet(
                         containerColor = Color(0xFF1A1A26)
                     ) {
                         DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    if (immersiveCover) Icons.Default.CropSquare else Icons.Default.Fullscreen,
+                                    null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    if (immersiveCover) "Framed Cover Mode" else "Immersive Full-Width Cover",
+                                    color = palette.textPrimary
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                stageMode = 0
+                                immersiveCover = !immersiveCover
+                            }
+                        )
+                        DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.GraphicEq, null, tint = palette.warning, modifier = Modifier.size(18.dp)) },
                             text = { Text("Honest Signal Path Inspector", color = palette.textPrimary) },
                             onClick = {
@@ -310,7 +315,7 @@ fun NowPlayingFullSheet(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
             // 3-Mode Integrated Stage Switcher (Cover · Lyrics · Up Next)
             Row(
@@ -339,24 +344,36 @@ fun NowPlayingFullSheet(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             if (track == null) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("No track playing", color = palette.textSecondary)
                 }
             } else {
-                // Active Stage (Cover / Synced Lyrics / Up Next)
+                // Active Stage (Cover spans full width; Lyrics & Up Next keep 18.dp side gutters)
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (stageMode) {
-                        0 -> CoverStageContent(state = state, controller = controller, ambientColor = ambientColor)
-                        1 -> KaraokeLyricsStage(state = state, controller = controller)
-                        else -> UpNextStage(state = state, controller = controller)
+                        0 -> CoverStageContent(
+                            state = state,
+                            controller = controller,
+                            ambientColor = ambientColor,
+                            immersiveCover = immersiveCover,
+                            onToggleImmersive = { immersiveCover = !immersiveCover }
+                        )
+                        1 -> Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+                            KaraokeLyricsStage(state = state, controller = controller)
+                        }
+                        else -> Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+                            UpNextStage(state = state, controller = controller)
+                        }
                     }
                 }
 
                 // Persistent Transport Deck (Scrubber + Smart Shuffle / Prev / Play / Next / Repeat)
-                TransportDeck(state = state, controller = controller)
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                    TransportDeck(state = state, controller = controller)
+                }
 
                 Spacer(Modifier.height(10.dp))
 
@@ -370,6 +387,7 @@ fun NowPlayingFullSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
                         .padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -529,12 +547,14 @@ fun NowPlayingFullSheet(
 private fun CoverStageContent(
     state: LokalUiState,
     controller: PlayerController,
-    ambientColor: Color
+    ambientColor: Color,
+    immersiveCover: Boolean,
+    onToggleImmersive: () -> Unit
 ) {
     val palette = LocalLokalPalette.current
     val track = state.currentTrack ?: return
     val artScale by animateFloatAsState(
-        targetValue = if (state.isPlaying) 1.0f else 0.92f,
+        targetValue = if (immersiveCover) 1.0f else if (state.isPlaying) 1.0f else 0.94f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
         label = "artSpringScale"
     )
@@ -544,66 +564,108 @@ private fun CoverStageContent(
         label = "npHeartScale"
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(vertical = 8.dp)
-                .scale(artScale)
-                .shadow(
-                    elevation = if (state.isPlaying) 28.dp else 10.dp,
-                    shape = RoundedCornerShape(28.dp),
-                    ambientColor = ambientColor,
-                    spotColor = ambientColor
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            TrackArtwork(
-                artworkUri = track.artworkUri,
-                size = 286.dp,
-                cornerRadius = 28.dp,
-                seed = "${track.artist}:${track.album}"
-            )
-        }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val reservedMetadataHeight = 82.dp
+        val maxArtHeight = (maxHeight - reservedMetadataHeight).coerceAtLeast(180.dp)
+        // Tight 14.dp side margins in Normal (Framed) mode; full screen width in Immersive mode (never over-zoomed!)
+        val framedSide = minOf(maxWidth - 28.dp, maxArtHeight).coerceAtLeast(180.dp)
+        val immersiveSide = minOf(maxWidth, maxArtHeight + 10.dp).coerceAtLeast(190.dp)
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = if (track.album.isNotBlank()) "${track.artist} · ${track.album}" else track.artist,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (immersiveCover) {
+                    // Full-width un-cropped 1:1 cover with soft bottom dissolve into the edge-to-edge blurred backdrop
+                    ResponsiveTrackArtwork(
+                        artworkUri = track.artworkUri,
+                        cornerRadius = 0.dp,
+                        seed = "${track.artist}:${track.album}",
+                        showBorder = false,
+                        modifier = Modifier
+                            .size(immersiveSide)
+                            .clickable(onClick = onToggleImmersive)
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.00f to Color.Black,
+                                        0.72f to Color.Black,
+                                        1.00f to Color.Transparent
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                    )
+                } else {
+                    // Balanced Normal Cover: tight 14.dp side margins, 100% of cover visible, soft colored depth
+                    Box(
+                        modifier = Modifier
+                            .size(framedSide)
+                            .scale(artScale)
+                            .shadow(
+                                elevation = if (state.isPlaying) 26.dp else 10.dp,
+                                shape = RoundedCornerShape(22.dp),
+                                ambientColor = ambientColor,
+                                spotColor = ambientColor
+                            )
+                            .clickable(onClick = onToggleImmersive),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ResponsiveTrackArtwork(
+                            artworkUri = track.artworkUri,
+                            cornerRadius = 22.dp,
+                            seed = "${track.artist}:${track.album}",
+                            showBorder = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
-            IconButton(onClick = { controller.toggleLike(track.id) }) {
-                Icon(
-                    imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Like",
-                    tint = if (track.liked) palette.accent else palette.textSecondary,
-                    modifier = Modifier
-                        .size(27.dp)
-                        .scale(heartScale)
-                )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(top = 6.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = if (track.album.isNotBlank()) "${track.artist} · ${track.album}" else track.artist,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { controller.toggleLike(track.id) }) {
+                    Icon(
+                        imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Like",
+                        tint = if (track.liked) palette.accent else palette.textSecondary,
+                        modifier = Modifier
+                            .size(27.dp)
+                            .scale(heartScale)
+                    )
+                }
             }
         }
     }

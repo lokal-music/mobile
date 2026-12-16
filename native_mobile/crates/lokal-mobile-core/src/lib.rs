@@ -863,6 +863,6 @@ mod tests {
         let ver_ptr = ffi::lokal_core_version();
         let ver_str = unsafe { CStr::from_ptr(ver_ptr) }.to_str().unwrap().to_string();
         unsafe { ffi::lokal_core_free_string(ver_ptr) };
-        assert_eq!(ver_str, "1.1.0");
+        assert_eq!(ver_str, env!("CARGO_PKG_VERSION"));
     }
 }

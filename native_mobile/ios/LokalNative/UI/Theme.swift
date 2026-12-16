@@ -153,6 +153,92 @@ struct TrackArtworkView: View {
     }
 }
 
+/// Edge-to-edge continuous blurred album-cover backdrop (never squeezed in the center).
+struct FullBleedBlurredBackdropView: View {
+    let urlString: String?
+    let ambient: Color
+    let background: Color
+    let isPlaying: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                background
+
+                if let urlStr = urlString, let url = URL(string: urlStr) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width * 1.24, height: geo.size.height * 1.24)
+                                .blur(radius: 56)
+                                .saturation(1.32)
+                                .opacity(isPlaying ? 0.62 : 0.44)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                }
+
+                // Seamless full-width color wash & obsidian vertical transition
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(red: 0.03, green: 0.03, blue: 0.05).opacity(0.42), location: 0.00),
+                        .init(color: ambient.opacity(isPlaying ? 0.22 : 0.14), location: 0.28),
+                        .init(color: Color(red: 0.04, green: 0.04, blue: 0.06).opacity(0.74), location: 0.62),
+                        .init(color: background.opacity(0.97), location: 1.00)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// Full-cover artwork container that always preserves the complete cover without over-zooming.
+struct ResponsiveTrackArtworkView: View {
+    let urlString: String?
+    var cornerRadius: CGFloat = 22
+    let accent: Color
+    var seed: String? = nil
+    var showBorder: Bool = true
+
+    var body: some View {
+        let tint = ambientColorForSeed(seed, fallback: accent)
+        ZStack {
+            LinearGradient(
+                colors: [tint.opacity(0.36), Color(red: 0.11, green: 0.11, blue: 0.17), Color(red: 0.06, green: 0.06, blue: 0.09)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Image(systemName: "music.note")
+                .font(.system(size: 64, weight: .semibold))
+                .foregroundColor(tint.opacity(0.85))
+
+            if let urlStr = urlString, let url = URL(string: urlStr) {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(Color.white.opacity(showBorder ? 0.12 : 0.0), lineWidth: 1)
+        )
+    }
+}
+
 struct TrackRowView: View {
     let track: Track
     let isActive: Bool

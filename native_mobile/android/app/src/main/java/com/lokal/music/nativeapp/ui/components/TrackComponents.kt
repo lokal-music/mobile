@@ -15,6 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -69,6 +71,105 @@ fun TrackArtwork(
                 model = artworkUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+/**
+ * Full-bleed edge-to-edge blurred artwork backdrop that flows continuously across the entire
+ * viewport (never squeezed in the center), with a gentle vertical scrim for control legibility.
+ */
+@Composable
+fun FullBleedBlurredBackdrop(
+    artworkUri: String?,
+    ambientColor: Color,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLokalPalette.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.obsidianBg)
+    ) {
+        // Edge-to-edge blurred album cover continuation (overscaled 1.24x so blur never vignettes inward)
+        if (!artworkUri.isNullOrBlank()) {
+            val artModifier = Modifier
+                .fillMaxSize()
+                .scale(1.24f)
+                .let { base ->
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        base.blur(58.dp).alpha(if (isPlaying) 0.72f else 0.54f)
+                    } else {
+                        base.alpha(if (isPlaying) 0.30f else 0.20f)
+                    }
+                }
+            AsyncImage(
+                model = artworkUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = artModifier
+            )
+        }
+        // Seamless full-width color wash + vertical obsidian scrim so the cover melts into the controls
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color(0xFF08080D).copy(alpha = 0.38f),
+                        0.28f to ambientColor.copy(alpha = if (isPlaying) 0.24f else 0.16f),
+                        0.60f to Color(0xFF0A0A10).copy(alpha = 0.72f),
+                        1.00f to palette.obsidianBg.copy(alpha = 0.96f)
+                    )
+                )
+        )
+    }
+}
+
+/**
+ * Responsive full-width square artwork that shows the ENTIRE album cover (ContentScale.Fit)
+ * without over-zooming or leaving wide side gaps.
+ */
+@Composable
+fun ResponsiveTrackArtwork(
+    artworkUri: String?,
+    cornerRadius: Dp,
+    seed: String? = null,
+    showBorder: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLokalPalette.current
+    val tint = remember(seed, palette.accent) { ambientColorForSeed(seed, palette.accent) }
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        tint.copy(alpha = 0.36f),
+                        palette.surfaceElevated,
+                        Color(0xFF101018)
+                    )
+                )
+            )
+            .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.12f), shape) else m },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.MusicNote,
+            contentDescription = null,
+            tint = tint.copy(alpha = 0.85f),
+            modifier = Modifier.fillMaxSize(0.34f)
+        )
+        if (!artworkUri.isNullOrBlank()) {
+            AsyncImage(
+                model = artworkUri,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -1,4 +1,4 @@
-# Lokal Native 1.1.0 — Mobile Architecture & Validation Ledger
+# Lokal Native 1.1.1 — Mobile Architecture & Validation Ledger
 
 > **Status:** Side-by-side next-generation native rewrite (`feat/native-rust-mobile`, `native_mobile/`).
 > The existing Flutter application on `main` (`lib/`, `android/`, `ios/`, `rust/`) remains untouched for parallel comparison and zero-regression rollout.
@@ -19,21 +19,24 @@ For an audiophile, offline-first music player with real-time LAN device handoff,
 
 ---
 
-## 2. What's New in Lokal Native 1.1.0
+## 2. What's New in Lokal Native 1.1.1
 
-1. **Continuous Weighted Smart Shuffle (`src/shuffle.rs` + `lib/services/fewer_repeats_shuffle.dart`):**
+1. **Full-Player Cover Framing & Edge-to-Edge Continuous Blurred Backdrop (`NowPlayingSheet.kt` / `NowPlayingSheet.swift`):**
+   - **Continuous edge-to-edge blurred artwork backdrop** (`FullBleedBlurredBackdrop` / `FullBleedBlurredBackdropView`): overscaled `1.24×` Gaussian-blurred album art spans the full viewport width and height so the background melts seamlessly from the cover (never squeezed into a centered rectangle/circle).
+   - **Balanced Normal (Framed) Cover Mode**: replaces hardcoded `286.dp`/`274pt` boxes with responsive viewport geometry (`14.dp`/`14pt` tight side margins) and `ContentScale.Fit` / `.scaledToFit()` so 100% of the album cover is visible with zero wide side voids.
+   - **Un-cropped Immersive Full-Width Cover Mode** (tap cover or switch from the `...` menu): displays the complete `1:1` album art edge-to-edge without over-zooming, with a smooth bottom vertical alpha dissolve into the continuous blurred backdrop.
+2. **Continuous Weighted Smart Shuffle (`src/shuffle.rs` + `lib/services/fewer_repeats_shuffle.dart`):**
    - Fixes the ~180-song stuck-subset repeat bug caused by rigid hard-coded recency bucket walls (`rank >= 100`, `rank >= 20`).
    - Uses **Efraimidis-Spirakis exponential-race weighted sampling** (`k = -ln(U) / w`) seeded with OS/time + counter `SplitMix64` entropy.
    - Adaptive cooldown scales to library size (`min(recent.len(), round(n * 0.35).clamp(1, 60))`), smooth quadratic cooldown penalty (`0.04 + 0.36 * (rank / cooldown)^2`), neutral weight `1.0` outside cooldown, and gentle `1.22` freshness boost for unplayed tracks.
    - **O(N) Artist De-Clumping** pass breaks consecutive identical artists via 14-slot local lookahead.
    - **In-memory `session_recent_ids`** merged ahead of SQLite `play_history` ensures tracks skipped in `< 3s` immediately enter cooldown, and Repeat-All wrap-around triggers a fresh cycle reshuffle.
-2. **Lokal Link v2 Cross-Repo Wire Alignment (`src/link_client.rs`):**
+3. **Lokal Link v2 Cross-Repo Wire Alignment (`src/link_client.rs`):**
    - `POST /api/command` sends `"cmd"` (matching Desktop 1.1.0 `#[serde(tag = "cmd", rename_all = "snake_case")]`) alongside `"command"` and `"action"`.
    - `POST /api/devices/register` sends both `"device_id"` and `"id"`.
    - `POST /api/handoff/pull` seamlessly parses both Desktop 1.1.0 flat payloads (`track_id`, `was_playing`, `quality`, `duration_secs` queue items) and nested `{ "track": { ... } }` payloads.
-3. **Complete 2026 Spatial Obsidian + Liquid Glass UI/UX Rework (Android Jetpack Compose & iOS SwiftUI):**
+4. **Complete 2026 Spatial Obsidian + Liquid Glass UI/UX Rework (Android Jetpack Compose & iOS SwiftUI):**
    - Crisp solid obsidian content cards (`#0A0A0F` / `#13131B`) with 1px top-edge light catch; frosted Liquid Glass strictly reserved for floating chrome (pill navigation dock, mini-player capsule, floating pills).
-   - Adaptive track/album ambient radial glow halos behind the Home hero card and Full-Screen Now Playing stage.
    - Full-featured Library with 2-column visual Albums grid + Album/Artist/Playlist Detail Sheets, 3-mode Now Playing stage (`Cover · Lyrics · Up Next`), interactive 10-Band Visual EQ sheet, Speed & Sleep Timer pickers, Morneye Handoff deck, and Visual Listening Recap with ranked Top Artist bars and 24-hour clock.
 
 ---

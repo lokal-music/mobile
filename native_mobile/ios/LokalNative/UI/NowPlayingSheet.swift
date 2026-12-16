@@ -89,10 +89,10 @@ struct NowPlayingSheet: View {
     var onOpenDevices: () -> Void = {}
 
     @State private var stageMode = 0 // 0 = Cover, 1 = Lyrics, 2 = Up Next
+    @State private var immersiveCover = false
     @State private var isDraggingSlider = false
     @State private var dragFraction: Double = 0
     @State private var activeSubSheet: NowPlayingSubSheet? = nil
-    @State private var pulseGlow = false
 
     private let modes = ["Cover", "Lyrics", "Up Next"]
 
@@ -102,30 +102,18 @@ struct NowPlayingSheet: View {
         let ambient = ambientColorForSeed(track.map { "\($0.artist):\($0.album)" }, fallback: accent)
 
         ZStack(alignment: .top) {
-            app.accentTheme.backgroundColor.ignoresSafeArea()
-
-            // Breathing Adaptive Radial Ambient Halo
-            RadialGradient(
-                colors: [
-                    ambient.opacity(app.isPlaying ? (pulseGlow ? 0.30 : 0.18) : 0.14),
-                    ambient.opacity(0.06),
-                    .clear
-                ],
-                center: .top,
-                startRadius: 20,
-                endRadius: 360
+            // Edge-to-edge continuous blurred artwork backdrop (never squeezed in the center)
+            FullBleedBlurredBackdropView(
+                urlString: track?.artworkUri,
+                ambient: ambient,
+                background: app.accentTheme.backgroundColor,
+                isPlaying: app.isPlaying
             )
-            .ignoresSafeArea()
-            .onAppear {
-                withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
-                    pulseGlow = true
-                }
-            }
 
             VStack(spacing: 10) {
                 // Drag Handle
                 Capsule()
-                    .fill(Color.white.opacity(0.22))
+                    .fill(Color.white.opacity(0.24))
                     .frame(width: 38, height: 4)
                     .padding(.top, 10)
 
@@ -171,6 +159,17 @@ struct NowPlayingSheet: View {
 
                     Menu {
                         Button {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                                stageMode = 0
+                                immersiveCover.toggle()
+                            }
+                        } label: {
+                            Label(
+                                immersiveCover ? "Framed Cover Mode" : "Immersive Full-Width Cover",
+                                systemImage: immersiveCover ? "rectangle.inset.filled" : "arrow.up.left.and.arrow.down.right"
+                            )
+                        }
+                        Button {
                             activeSubSheet = .signalPath
                         } label: {
                             Label("Honest Signal Path Inspector", systemImage: "waveform.path.ecg")
@@ -197,7 +196,7 @@ struct NowPlayingSheet: View {
                             .frame(width: 36, height: 36)
                     }
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
 
                 // 3-Mode Integrated Stage Switcher (Cover · Lyrics · Up Next)
                 HStack(spacing: 4) {
@@ -235,7 +234,7 @@ struct NowPlayingSheet: View {
 
                     // Transport Deck
                     transportDeck(accent: accent)
-                        .padding(.horizontal, 22)
+                        .padding(.horizontal, 18)
 
                     // Bottom Quick-Action Bar (EQ · Speed · Sleep · Devices)
                     bottomQuickActionBar(accent: accent)
@@ -264,46 +263,88 @@ struct NowPlayingSheet: View {
 
     @ViewBuilder
     private func coverStage(track: Track, accent: Color, ambient: Color) -> some View {
-        VStack(spacing: 18) {
-            Spacer(minLength: 4)
-            TrackArtworkView(
-                urlString: track.artworkUri,
-                size: 274,
-                cornerRadius: 26,
-                accent: accent,
-                seed: "\(track.artist):\(track.album)"
-            )
-            .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
-            .scaleEffect(app.isPlaying ? 1.0 : 0.92)
-            .animation(.spring(response: 0.42, dampingFraction: 0.74), value: app.isPlaying)
+        GeometryReader { geo in
+            let maxArtHeight = max(180, geo.size.height - 80)
+            // Tight 14pt side margins in Normal (Framed) mode; full-width un-cropped 1:1 in Immersive mode
+            let framedSide = max(180, min(geo.size.width - 28, maxArtHeight))
+            let immersiveSide = max(190, min(geo.size.width, maxArtHeight + 10))
 
-            Spacer(minLength: 4)
+            VStack(spacing: 10) {
+                Spacer(minLength: 2)
 
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(track.title)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    Text(track.album.isEmpty ? track.artist : "\(track.artist) · \(track.album)")
-                        .font(.system(size: 15))
-                        .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
-                        .lineLimit(1)
-                }
-                Spacer()
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) {
-                        app.toggleLike(track.id)
+                if immersiveCover {
+                    ResponsiveTrackArtworkView(
+                        urlString: track.artworkUri,
+                        cornerRadius: 0,
+                        accent: accent,
+                        seed: "\(track.artist):\(track.album)",
+                        showBorder: false
+                    )
+                    .frame(width: immersiveSide, height: immersiveSide)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0.00),
+                                .init(color: .black, location: 0.72),
+                                .init(color: .clear, location: 1.00)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            immersiveCover.toggle()
+                        }
                     }
-                } label: {
-                    Image(systemName: track.liked ? "heart.fill" : "heart")
-                        .font(.system(size: 24))
-                        .foregroundColor(track.liked ? accent : Color(red: 0.60, green: 0.62, blue: 0.70))
-                        .scaleEffect(track.liked ? 1.15 : 1.0)
+                } else {
+                    ResponsiveTrackArtworkView(
+                        urlString: track.artworkUri,
+                        cornerRadius: 22,
+                        accent: accent,
+                        seed: "\(track.artist):\(track.album)",
+                        showBorder: true
+                    )
+                    .frame(width: framedSide, height: framedSide)
+                    .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
+                    .scaleEffect(app.isPlaying ? 1.0 : 0.94)
+                    .animation(.spring(response: 0.42, dampingFraction: 0.74), value: app.isPlaying)
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            immersiveCover.toggle()
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+
+                Spacer(minLength: 2)
+
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title)
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(track.album.isEmpty ? track.artist : "\(track.artist) · \(track.album)")
+                            .font(.system(size: 15))
+                            .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) {
+                            app.toggleLike(track.id)
+                        }
+                    } label: {
+                        Image(systemName: track.liked ? "heart.fill" : "heart")
+                            .font(.system(size: 24))
+                            .foregroundColor(track.liked ? accent : Color(red: 0.60, green: 0.62, blue: 0.70))
+                            .scaleEffect(track.liked ? 1.15 : 1.0)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 18)
             }
-            .padding(.horizontal, 22)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 
