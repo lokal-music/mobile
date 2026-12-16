@@ -1,0 +1,27 @@
+# Rust build outputs
+crates/*/target/
+Cargo.lock
+
+# Android build outputs & local config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+android/*.jks
+android/*.keystore
+android/keystore.properties
+
+# iOS build outputs & compiled static libraries
+ios/build/
+ios/DerivedData/
+ios/LokalNative/Libraries/*.a
+ios/*.ipa
+ios/*.xcarchive
+
+# Packaged artifacts & OS junk
+*.apk
+*.ipa
+*.so
+*.a
+.DS_Store

@@ -1,0 +1,246 @@
+import AVFoundation
+import Foundation
+import MediaPlayer
+
+final class AudioEngine {
+    private let player = AVPlayer()
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var currentPlaybackSpeed: Float = 1.0
+
+    var onPositionUpdate: ((Int64, Int64, Bool) -> Void)?
+    var onTrackEnded: (() -> Void)?
+    var onRemoteNext: (() -> Void)?
+    var onRemotePrevious: (() -> Void)?
+    var onRemoteToggle: (() -> Void)?
+    var onRemoteSeek: ((Int64) -> Void)?
+
+    init() {
+        configureAudioSession()
+        configureRemoteCommands()
+        attachObservers()
+    }
+
+    deinit {
+        if let observer = timeObserver {
+            player.removeTimeObserver(observer)
+        }
+        if let endObs = endObserver {
+            NotificationCenter.default.removeObserver(endObs)
+        }
+    }
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+        } catch {
+            // Audio session activation may retry upon playback.
+        }
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+
+        center.playCommand.addTarget { [weak self] _ in
+            self?.play()
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.pause()
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.onRemoteToggle?()
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            self?.onRemoteNext?()
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            self?.onRemotePrevious?()
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            if let posEvent = event as? MPChangePlaybackPositionCommandEvent {
+                self?.onRemoteSeek?(Int64(posEvent.positionTime * 1000.0))
+                return .success
+            }
+            return .commandFailed
+        }
+    }
+
+    private func attachObservers() {
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            guard let self else { return }
+            let posMs = Int64(max(0, time.seconds.isFinite ? time.seconds * 1000.0 : 0))
+            let durSec = self.player.currentItem?.duration.seconds ?? 0
+            let durMs = Int64(durSec.isFinite && durSec > 0 ? durSec * 1000.0 : 0)
+            let isPlaying = self.player.timeControlStatus == .playing || self.player.rate > 0
+            self.onPositionUpdate?(posMs, durMs, isPlaying)
+            self.updateNowPlayingElapsed(positionMs: posMs, durationMs: durMs, isPlaying: isPlaying)
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
+            self.onTrackEnded?()
+        }
+    }
+
+    func loadAndPlay(track: Track, startPositionMs: Int64 = 0, autoPlay: Bool = true) {
+        guard let url = resolvePlayableURL(track.uri) else { return }
+        configureAudioSession()
+        let item = AVPlayerItem(url: url)
+        player.replaceCurrentItem(with: item)
+        if startPositionMs > 0 {
+            let cm = CMTime(seconds: Double(startPositionMs) / 1000.0, preferredTimescale: 600)
+            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        updateNowPlayingMetadata(track: track, positionMs: startPositionMs, isPlaying: autoPlay)
+        if autoPlay {
+            player.playImmediately(atRate: currentPlaybackSpeed)
+        } else {
+            player.pause()
+        }
+    }
+
+    func play() {
+        configureAudioSession()
+        player.playImmediately(atRate: currentPlaybackSpeed)
+    }
+
+    func pause() {
+        player.pause()
+    }
+
+    func seek(to positionMs: Int64) {
+        let cm = CMTime(seconds: Double(max(0, positionMs)) / 1000.0, preferredTimescale: 600)
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func setPlaybackSpeed(_ speed: Float) {
+        currentPlaybackSpeed = max(0.5, min(2.0, speed))
+        if player.rate > 0 {
+            player.rate = currentPlaybackSpeed
+        }
+    }
+
+    func currentOutputRouteName() -> String {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        if let first = outputs.first {
+            return first.portName
+        }
+        return "iOS CoreAudio Mixer"
+    }
+
+    private func resolvePlayableURL(_ uri: String) -> URL? {
+        if uri.hasPrefix("http://") || uri.hasPrefix("https://") || uri.hasPrefix("file://") {
+            return URL(string: uri)
+        }
+        return URL(fileURLWithPath: uri)
+    }
+
+    private func updateNowPlayingMetadata(track: Track, positionMs: Int64, isPlaying: Bool) {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPMediaItemPropertyPlaybackDuration: Double(track.durationMs) / 1000.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionMs) / 1000.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(currentPlaybackSpeed) : 0.0
+        ]
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func updateNowPlayingElapsed(positionMs: Int64, durationMs: Int64, isPlaying: Bool) {
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(positionMs) / 1000.0
+        if durationMs > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
+        }
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(currentPlaybackSpeed) : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Scan local audio files in the app's Files-visible Documents directory.
+    static func scanDocumentsDirectory() -> [[String: Any]] {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return []
+        }
+        let supportedExts: Set<String> = ["flac", "alac", "wav", "aiff", "aif", "m4a", "mp3", "aac", "ogg", "opus"]
+        var tracks: [[String: Any]] = []
+
+        if let enumerator = fm.enumerator(at: docs, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let fileURL as URL in enumerator {
+                let ext = fileURL.pathExtension.lowercased()
+                guard supportedExts.contains(ext) else { continue }
+                let asset = AVURLAsset(url: fileURL)
+                let durationSec = CMTimeGetSeconds(asset.duration)
+                let durationMs = durationSec.isFinite && durationSec > 0 ? Int64(durationSec * 1000.0) : 0
+
+                var title = fileURL.deletingPathExtension().lastPathComponent
+                var artist = "Unknown Artist"
+                var album = "Documents"
+
+                for item in asset.commonMetadata {
+                    if item.commonKey == .commonKeyTitle, let val = item.stringValue, !val.isEmpty {
+                        title = val
+                    } else if item.commonKey == .commonKeyArtist, let val = item.stringValue, !val.isEmpty {
+                        artist = val
+                    } else if item.commonKey == .commonKeyAlbumName, let val = item.stringValue, !val.isEmpty {
+                        album = val
+                    }
+                }
+
+                tracks.append([
+                    "title": title,
+                    "artist": artist,
+                    "album": album,
+                    "duration_ms": durationMs,
+                    "uri": fileURL.absoluteString,
+                    "codec": ext
+                ])
+            }
+        }
+        return tracks
+    }
+
+    static func copyImportedURLsToDocuments(_ urls: [URL]) -> Int {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return 0
+        }
+        var imported = 0
+        for url in urls {
+            let needsStop = url.startAccessingSecurityScopedResource()
+            defer {
+                if needsStop { url.stopAccessingSecurityScopedResource() }
+            }
+            let dest = docs.appendingPathComponent(url.lastPathComponent)
+            do {
+                if fm.fileExists(atPath: dest.path) {
+                    try fm.removeItem(at: dest)
+                }
+                try fm.copyItem(at: url, to: dest)
+                imported += 1
+            } catch {
+                // Skip unreadable file
+            }
+        }
+        return imported
+    }
+}
