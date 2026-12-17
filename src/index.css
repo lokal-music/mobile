@@ -1,0 +1,358 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="oled"], [data-theme="midnight"], [data-theme="warm"], [data-theme="ocean"], [data-theme="dark"] *, [data-theme="oled"] *, [data-theme="midnight"] *, [data-theme="warm"] *, [data-theme="ocean"] *));
+
+@font-face {
+  font-family: "Cal Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url("/assets/fonts/CalSansVF.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "DM Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/assets/fonts/DMMono-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "DM Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url("/assets/fonts/DMMono-Medium.ttf") format("truetype");
+}
+
+/* Unified Lokal Studio Acoustic Design System */
+:root {
+  --bg: #080809;
+  --surface: #101012;
+  --surface2: #17171a;
+  --surface3: #202024;
+  --border: rgba(255, 255, 255, 0.08);
+  --border2: rgba(255, 255, 255, 0.14);
+  --text: #f2f2f4;
+  --muted: #8e8e96;
+  --muted2: #58585f;
+  --accent: #e8ff57;
+  --accent-dim: #c8df47;
+  --on-accent: #080809;
+  --red: #ff5757;
+  --purple: #7c6aff;
+  --orange: #ff9f43;
+  --green: #38d996;
+  --glass-bg: rgba(18, 18, 20, 0.64);
+  --glass-bg-strong: rgba(16, 16, 18, 0.8);
+  --glass-rim: rgba(255, 255, 255, 0.13);
+  --glass-rim-inner: rgba(255, 255, 255, 0.07);
+  --glass-shadow: 0 20px 48px rgba(0, 0, 0, 0.52);
+  --hover-tint: rgba(255, 255, 255, 0.045);
+  --active-tint: rgba(255, 255, 255, 0.09);
+  --spring-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --coverflow-ease: cubic-bezier(0.19, 1, 0.22, 1);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Cal Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+}
+
+.font-mono-tabular {
+  font-family: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision hairline surfaces — whisper-thin architectural rules, zero clunky AI card soup */
+.lokal-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.lokal-surface-2 {
+  background-color: var(--surface2);
+  border: 1px solid var(--border);
+}
+
+.lokal-hairline {
+  border-color: var(--border);
+}
+
+.lokal-card-interactive {
+  transition: background-color 160ms var(--spring-ease),
+              transform 220ms var(--spring-ease);
+}
+
+.lokal-card-interactive:hover {
+  background-color: var(--hover-tint);
+}
+
+/* Apple Music iOS 26 Optical Liquid Glass */
+.lokal-glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 var(--glass-rim-inner);
+}
+
+.lokal-glass-strong {
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(34px) saturate(170%);
+  -webkit-backdrop-filter: blur(34px) saturate(170%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 var(--glass-rim-inner);
+}
+
+html[data-performance="true"] .lokal-glass,
+html[data-performance="true"] .lokal-glass-strong {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Subtle analog studio film grain overlay for Full Player atmospheric depth */
+.lokal-studio-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 0);
+  background-size: 24px 24px;
+  opacity: 0.22;
+  pointer-events: none;
+}
+
+/* Signature Flow gradient */
+.lokal-flow-gradient {
+  background: linear-gradient(135deg, #7c6aff 0%, #ff6aa8 52%, var(--accent) 100%);
+}
+
+/* Precision range sliders */
+input[type="range"].lokal-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].lokal-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+}
+
+input[type="range"].lokal-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--text);
+  margin-top: -4px;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+  transition: transform 150ms var(--spring-ease), background-color 150ms ease;
+}
+
+input[type="range"].lokal-slider:hover::-webkit-slider-thumb,
+input[type="range"].lokal-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.25);
+  background: var(--accent);
+}
+
+/* Smooth motion keyframes */
+@keyframes lokalFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lokal-view-enter {
+  animation: lokalFadeSlideUp 220ms var(--spring-ease) both;
+}
+
+@keyframes lokalSheetEnter {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lokal-sheet-enter {
+  animation: lokalSheetEnter 280ms var(--spring-ease) both;
+}
+
+@keyframes meshDriftA {
+  0%, 100% {
+    transform: scale(1.26) translate3d(-2%, -1%, 0) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.36) translate3d(2.5%, 2%, 0) rotate(6deg);
+  }
+}
+
+@keyframes meshDriftB {
+  0%, 100% {
+    transform: scale(1.32) translate3d(2.5%, 2%, 0) rotate(180deg);
+  }
+  50% {
+    transform: scale(1.42) translate3d(-2.5%, -2%, 0) rotate(172deg);
+  }
+}
+
+.lokal-mesh-drift-a {
+  animation: meshDriftA 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.lokal-mesh-drift-b {
+  animation: meshDriftB 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Authentic Lokal Desktop Rotating CD (optical polycarbonate disc + iridescent sheen + spindle hub) */
+@keyframes cdSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.lokal-cd-spin {
+  animation: cdSpin 11s linear infinite;
+  will-change: transform;
+}
+
+.lokal-cd-paused {
+  animation-play-state: paused;
+}
+
+.lokal-cd-sheen {
+  background: conic-gradient(
+    from 25deg,
+    rgba(255, 255, 255, 0.22) 0deg,
+    rgba(130, 210, 255, 0.14) 38deg,
+    rgba(255, 130, 220, 0.12) 72deg,
+    rgba(255, 255, 255, 0.02) 115deg,
+    rgba(255, 255, 255, 0.24) 180deg,
+    rgba(140, 255, 210, 0.14) 222deg,
+    rgba(255, 220, 140, 0.12) 262deg,
+    rgba(255, 255, 255, 0.03) 315deg,
+    rgba(255, 255, 255, 0.22) 360deg
+  );
+  mix-blend-mode: screen;
+}
+
+/* Expressive Full-Player Transport Pads & Horizontal Pill Chips */
+.lokal-pad-spring {
+  transition:
+    transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 200ms ease,
+    border-radius 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms ease;
+}
+
+.lokal-pad-spring:active {
+  transform: scale(0.91);
+}
+
+.lokal-pill-chip {
+  transition:
+    transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
+}
+
+.lokal-pill-chip:hover {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.lokal-pill-chip:active {
+  transform: scale(0.93);
+}
+
+/* Authentic 1:1 Apple Cover Flow 3D Perspective Stage */
+.coverflow-stage {
+  perspective: 1050px;
+  perspective-origin: 50% 46%;
+  transform-style: preserve-3d;
+}
+
+.coverflow-item {
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+  transition:
+    transform 480ms var(--coverflow-ease),
+    opacity 360ms ease,
+    filter 360ms ease;
+}
+
+.coverflow-reflection {
+  transform: scaleY(-1);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.12) 34%, transparent 64%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.12) 34%, transparent 64%);
+}
+
+/* Hide scrollbars cleanly */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (pointer: fine) {
+  ::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border2);
+    border-radius: 999px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lokal-view-enter,
+  .lokal-sheet-enter,
+  .lokal-mesh-drift-a,
+  .lokal-mesh-drift-b,
+  .lokal-cd-spin {
+    animation: none;
+  }
+}
