@@ -1,4 +1,4 @@
-# Lokal Native 2.0.0 — Mobile Architecture & Validation Ledger
+# Lokal Native 2.0.1 — Mobile Architecture & Validation Ledger
 
 > **Status:** Side-by-side next-generation native rewrite (`feat/native-rust-mobile`, `native_mobile/`).
 > The existing Flutter application on `main` (`lib/`, `android/`, `ios/`, `rust/`) remains untouched for parallel comparison and zero-regression rollout.
@@ -38,6 +38,13 @@ For an audiophile, offline-first music player with real-time LAN device handoff,
 4. **Complete 2026 Spatial Obsidian + Liquid Glass UI/UX Rework (Android Jetpack Compose & iOS SwiftUI):**
    - Crisp solid obsidian content cards (`#0A0A0F` / `#13131B`) with 1px top-edge light catch; frosted Liquid Glass strictly reserved for floating chrome (pill navigation dock, mini-player capsule, floating pills).
    - Full-featured Library with 2-column visual Albums grid + Album/Artist/Playlist Detail Sheets, 3-mode Now Playing stage (`Cover · Lyrics · Up Next`), interactive 10-Band Visual EQ sheet, Speed & Sleep Timer pickers, Morneye Handoff deck, and Visual Listening Recap with ranked Top Artist bars and 24-hour clock.
+
+## Lokal Native 2.0.1 UI additions
+
+- **Rotating CD artwork** is provided by `ui/components/RotatingCd.kt`.
+- **Now Playing presentation** updates the header, pill-strip footer and Space Mode in `ui/screens/NowPlayingSheet.kt`.
+- **Home screen customization** updates the Home shelf in `ui/screens/HomeScreen.kt`.
+- Related playback and navigation wiring is updated in `audio/PlayerController.kt` and `MainActivity.kt`.
 
 ---
 

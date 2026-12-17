@@ -15,8 +15,8 @@ app.
 2. Commit the Native source/version changes on `feat/native-rust-mobile`.
    Pushing to that branch runs tests and artifact builds only.
 3. Push a new, unused `native-vMAJOR.MINOR.PATCH` tag at the intended commit.
-   For example, `native-v2.0.0` runs the same workflow and publishes only after
-   the Rust tests and both platform builds succeed.
+   The workflow publishes only after the Rust tests and both platform builds
+   succeed. Never move or reuse a versioned tag that has already been released.
 
 The publisher updates the existing prerelease at the rolling `native` tag with
 the Android ARM64 APK, unsigned iOS IPA and SHA-256 sums. It verifies those
