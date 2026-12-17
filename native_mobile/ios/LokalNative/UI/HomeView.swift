@@ -1,0 +1,397 @@
+import SwiftUI
+
+struct HomeView: View {
+    @EnvironmentObject var app: AppState
+    let onOpenDevices: () -> Void
+    let onOpenRecap: () -> Void
+    @State private var showImporter = false
+
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        switch hour {
+        case 5..<12: return "Good morning"
+        case 12..<17: return "Good afternoon"
+        case 17..<22: return "Good evening"
+        default: return "Late night"
+        }
+    }
+
+    private var losslessCount: Int {
+        app.tracks.filter { $0.qualityTier.lowercased().contains("lossless") }.count
+    }
+
+    var body: some View {
+        let accent = app.accentTheme.primaryColor
+        let cardFill = app.accentTheme.cardColor
+        let heroTrack = app.currentTrack ?? app.recentlyPlayed.first ?? app.tracks.first
+        let heroAmbient = ambientColorForSeed(heroTrack.map { "\($0.artist):\($0.album)" }, fallback: accent)
+        let desktopDiscovered = !app.discoveredDevices.isEmpty
+        let desktopConnected = app.remoteState.connected
+
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 22) {
+                // Editorial Header + Quick Scan + Live Lokal Link Pill
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(greeting)
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundColor(.white)
+                        Text(losslessCount > 0 ? "\(app.tracks.count) songs · \(losslessCount) lossless" : "\(app.tracks.count) local songs")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(Color(red: 0.60, green: 0.62, blue: 0.70))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(cardFill)
+                            .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        Button {
+                            app.scanDocumentsLibrary()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(app.isScanning ? accent : Color(red: 0.65, green: 0.67, blue: 0.75))
+                                .frame(width: 36, height: 36)
+                                .background(cardFill)
+                                .overlay(Circle().stroke(Color.white.opacity(0.09), lineWidth: 1))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onOpenDevices) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(desktopConnected ? Color.green : (desktopDiscovered ? accent : Color.gray.opacity(0.6)))
+                                    .frame(width: 7, height: 7)
+                                Image(systemName: "hifispeaker.2.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(desktopConnected ? String(app.remoteState.deviceName.prefix(10)) : (desktopDiscovered ? "\(app.discoveredDevices.count) LAN" : "Link"))
+                                    .font(.system(size: 11, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .liquidGlass(cornerRadius: 20, highlight: desktopConnected ? .green : (desktopDiscovered ? accent : nil))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Onboarding OR Hero "Continue Listening / Smart Shuffle All" Banner Card
+                if app.tracks.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.system(size: 36))
+                            .foregroundColor(accent)
+                        Text("Index Your Local Library")
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundColor(.white)
+                        Text("Import FLAC, ALAC, WAV, or MP3 files from Files app into the zero-GC Rust SQLite library, or pair with Lokal Desktop over Wi-Fi.")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color(red: 0.60, green: 0.62, blue: 0.70))
+                        HStack(spacing: 10) {
+                            Button {
+                                showImporter = true
+                            } label: {
+                                Label("Import Files", systemImage: "folder.badge.plus")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .background(accent)
+                                    .clipShape(Capsule())
+                            }
+                            Button {
+                                app.scanDocumentsLibrary()
+                            } label: {
+                                Text("Scan Docs")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(Color.white.opacity(0.08))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        if let status = app.scanStatus {
+                            Text(status)
+                                .font(.system(size: 12))
+                                .foregroundColor(.cyan)
+                        }
+                    }
+                    .padding(20)
+                    .obsidianCard(cornerRadius: 24, highlight: accent, fill: cardFill)
+                } else {
+                    // Hero Banner with Adaptive Ambient Glow Backdrop
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(cardFill)
+                        RadialGradient(
+                            colors: [heroAmbient.opacity(0.32), .clear],
+                            center: .topTrailing,
+                            startRadius: 10,
+                            endRadius: 240
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 14) {
+                                TrackArtworkView(
+                                    urlString: heroTrack?.artworkUri,
+                                    size: 72,
+                                    cornerRadius: 16,
+                                    accent: accent,
+                                    seed: heroTrack.map { "\($0.artist):\($0.album)" }
+                                )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(app.currentTrack != nil ? "NOW LISTENING" : "CONTINUE LISTENING")
+                                        .font(.system(size: 10, weight: .heavy))
+                                        .tracking(1.1)
+                                        .foregroundColor(accent)
+                                    Text(heroTrack?.title ?? "Your Music")
+                                        .font(.system(size: 20, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text(heroTrack.map { "\($0.artist) · \($0.album)" } ?? "\(app.tracks.count) tracks ready")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    if app.currentTrack != nil {
+                                        app.togglePlayPause()
+                                    } else if !app.recentlyPlayed.isEmpty {
+                                        app.playQueue(app.recentlyPlayed, startIndex: 0, source: "Recently Played")
+                                    } else if !app.tracks.isEmpty {
+                                        app.playQueue(app.tracks, startIndex: 0, source: "Library")
+                                    }
+                                } label: {
+                                    Label(app.isPlaying ? "Pause" : "Resume", systemImage: app.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(accent)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    app.playSmartShuffled(app.tracks, source: "Smart Shuffle All")
+                                } label: {
+                                    Label("Smart Shuffle", systemImage: "shuffle")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(Color.white.opacity(0.09))
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(18)
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [heroAmbient.opacity(0.55), Color.white.opacity(0.04)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+                }
+
+                // Personal Mixes Horizontal Carousel
+                if !app.smartMixes.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Personal Mixes")
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundColor(.white)
+                            Spacer()
+                            Text("CURATED LOCALLY")
+                                .font(.system(size: 10, weight: .bold))
+                                .tracking(1)
+                                .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(app.smartMixes) { mix in
+                                    editorialMixCard(mix: mix, accent: accent, cardFill: cardFill)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Recently Played Horizontal Shelf
+                if !app.recentlyPlayed.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Recently Played")
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundColor(.white)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(Array(app.recentlyPlayed.prefix(12).enumerated()), id: \.element.id) { idx, track in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        TrackArtworkView(
+                                            urlString: track.artworkUri,
+                                            size: 116,
+                                            cornerRadius: 14,
+                                            accent: accent,
+                                            seed: "\(track.artist):\(track.album)"
+                                        )
+                                        Text(track.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text(track.artist)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                                            .lineLimit(1)
+                                        QualityPillView(tier: track.qualityTier, accent: accent)
+                                    }
+                                    .frame(width: 118)
+                                    .padding(10)
+                                    .obsidianCard(cornerRadius: 18, fill: cardFill)
+                                    .onTapGesture { app.playQueue(app.recentlyPlayed, startIndex: idx, source: "Recently Played") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Stats Strip (tap opens Recap)
+                Button(action: onOpenRecap) {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(accent.opacity(0.14))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: "chart.bar.fill")
+                                .foregroundColor(accent)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(format: "%.0f min listened · %llu plays", app.recap.totalListeningMinutes, app.recap.totalPlays))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text("Top artist: \(app.recap.topArtists.first?.artist ?? "Start listening")")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                    }
+                    .padding(14)
+                    .obsidianCard(cornerRadius: 20, fill: cardFill)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 165)
+        }
+        .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+        .sheet(isPresented: $showImporter) {
+            AudioDocumentPicker { urls in
+                app.importAudioFiles(urls)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func editorialMixCard(mix: SmartMix, accent: Color, cardFill: Color) -> some View {
+        let mixTint: Color = {
+            switch mix.id {
+            case "mix_lossless": return Color(red: 0.0, green: 0.90, blue: 1.0)
+            case "mix_favorites": return accent
+            case "mix_rediscover": return Color(red: 1.0, green: 0.49, blue: 0.70)
+            default: return Color(red: 0.61, green: 0.43, blue: 1.0)
+            }
+        }()
+        let symbol: String = {
+            switch mix.id {
+            case "mix_lossless": return "hifispeaker.fill"
+            case "mix_favorites": return "flame.fill"
+            case "mix_rediscover": return "sparkles"
+            default: return "bolt.fill"
+            }
+        }()
+
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [mixTint.opacity(0.28), cardFill, Color(red: 0.05, green: 0.05, blue: 0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("\(mix.tracks.count) TRACKS")
+                        .font(.system(size: 9, weight: .heavy))
+                        .tracking(0.7)
+                        .foregroundColor(mixTint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(mixTint.opacity(0.18))
+                        .clipShape(Capsule())
+                    Spacer()
+                    Image(systemName: symbol)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(mixTint)
+                }
+                Spacer()
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mix.title)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(mix.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundColor(accent)
+                }
+            }
+            .padding(14)
+        }
+        .frame(width: 192, height: 196)
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [mixTint.opacity(0.45), Color.white.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        )
+        .onTapGesture {
+            app.playQueue(mix.tracks, startIndex: 0, source: mix.title)
+        }
+    }
+}
