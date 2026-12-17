@@ -1,0 +1,77 @@
+name: Release Native Apps (Android + iOS)
+'on':
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which native platform releases to build
+        type: choice
+        options: [both, android, ios]
+        default: both
+      publish:
+        description: Publish successful builds to the permanent GitHub Releases (otherwise artifacts only)
+        type: boolean
+        default: false
+      bump:
+        description: Version bump (each platform advances its own version)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      android_version:
+        description: Optional exact Android version
+        type: string
+        default: ''
+      ios_version:
+        description: Optional exact iOS version
+        type: string
+        default: ''
+      android_flavor:
+        description: APK variant
+        type: choice
+        options: [full, play, both]
+        default: full
+      replace_android_existing:
+        description: Allow replacing an already-published Android version
+        type: boolean
+        default: false
+      android_build_number:
+        description: Optional Android versionCode override
+        type: string
+        default: ''
+      ios_native_acceptance:
+        description: Require the full iOS 18.6 and 26.0 simulator acceptance matrix
+        type: boolean
+        default: false
+      ios_live_video_probe:
+        description: Observe public YouTube playback when native acceptance is enabled
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    if: ${{ inputs.platforms == 'both' || inputs.platforms == 'android' }}
+    uses: ./.github/workflows/android-release.yml
+    permissions:
+      contents: write
+    with:
+      bump: ${{ inputs.bump }}
+      version: ${{ inputs.android_version }}
+      flavor: ${{ inputs.android_flavor }}
+      replace_existing: ${{ inputs.replace_android_existing }}
+      build_number: ${{ inputs.android_build_number }}
+      draft: ${{ !inputs.publish }}
+    secrets: inherit
+
+  ios:
+    if: ${{ inputs.platforms == 'both' || inputs.platforms == 'ios' }}
+    uses: ./.github/workflows/ios-ci.yml
+    permissions:
+      contents: write
+    with:
+      bump: ${{ inputs.bump }}
+      version: ${{ inputs.ios_version }}
+      publish: ${{ inputs.publish }}
+      native_acceptance: ${{ inputs.ios_native_acceptance }}
+      live_video_probe: ${{ inputs.ios_live_video_probe }}

@@ -129,9 +129,27 @@ class IosWorkflowTests(unittest.TestCase):
                 self.assertTrue(root.is_dir())
 
     def test_builds_only_start_from_explicit_manual_dispatch(self):
-        self.assertEqual(set(self.workflow['on']), {'workflow_dispatch'})
+        self.assertEqual(set(self.workflow['on']), {'workflow_dispatch', 'workflow_call'})
         self.assertIn("github.event_name == 'workflow_dispatch'", self.jobs['publish_sideload_beta']['if'])
+        self.assertIn("github.event_name == 'workflow_call'", self.jobs['publish_sideload_beta']['if'])
         self.assertIn("github.ref_name == 'main'", self.jobs['publish_sideload_beta']['if'])
+
+    def test_native_release_entrypoint_reuses_both_publishers_with_safe_defaults(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/native-release.yml').read_text())
+        self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
+        inputs = workflow['on']['workflow_dispatch']['inputs']
+        self.assertEqual(inputs['platforms']['default'], 'both')
+        self.assertFalse(inputs['publish']['default'])
+        self.assertEqual(workflow['jobs']['android']['uses'], './.github/workflows/android-release.yml')
+        self.assertEqual(workflow['jobs']['ios']['uses'], './.github/workflows/ios-ci.yml')
+        self.assertEqual(workflow['jobs']['android']['with']['draft'], '${{ !inputs.publish }}')
+        self.assertEqual(workflow['jobs']['ios']['with']['publish'], '${{ inputs.publish }}')
+        android = yaml.safe_load((ROOT / '.github/workflows/android-release.yml').read_text())
+        android_triggers = android.get('on', android.get(True))
+        self.assertIn('workflow_call', android_triggers)
+        self.assertTrue({
+            'bump', 'version', 'flavor', 'replace_existing', 'build_number', 'draft'
+        } <= set(android_triggers['workflow_call']['inputs']))
 
 
 if __name__ == '__main__':

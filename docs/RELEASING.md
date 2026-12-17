@@ -1,26 +1,33 @@
-# Android stable releases and nightlies
+# Native releases and Android nightlies
 
-## Two deliberate flows
+## Native release entry points
 
-- **Release Lokal Mobile** (`android-release.yml`): run manually from **main**.
-  Choose **patch**, **minor** or **major**, like desktop, or enter an exact
-  version to override the bump. If pubspec already prepares an unreleased
-  version, that version is released first: the initial stable stays **1.0.0**.
-  Later bumps use the latest stable tag, even if pubspec still says 1.0.0.
-  Choose `full` for the complete sideloaded app (`play` is the restricted store
-  variant; `both` builds both). Leave versionCode blank.
-  **Draft** defaults to true so you can review the generated notes and assets
-  before publishing. Uncheck it only when you want immediate stable publication.
-  Matching stable `vMAJOR.MINOR.PATCH` tag pushes also publish; the tag must point
-  into trusted main history and be at least as new as pubspec. Prerelease tags do not trigger it.
+- **Release Native Apps (Android + iOS)** (`native-release.yml`): one manual
+  entry point for both platforms, or either platform individually. Run from
+  `main`; the default target is both and the default **publish** setting is off,
+  so a first run only produces reviewable workflow artifacts. Enable **publish**
+  to update the permanent GitHub download pages after the existing validation
+  gates pass. The default patch bump advances Android and iOS independently.
+  Android publishes signed APKs for sideloading (not Google Play); iOS publishes
+  an unsigned IPA and AltStore/SideStore source (not App Store/TestFlight).
+  Full iOS simulator acceptance is an optional input. Exact versions, Android
+  flavor, replacement and build-number controls are available when needed.
+- **Release Lokal Mobile** (`android-release.yml`): the Android-only manual
+  workflow on **main**, also reusable by the unified native release. Choose a
+  **patch**, **minor** or **major** bump, or an exact version. Choose `full` for
+  the complete sideloaded app (`play` is the restricted store variant; `both`
+  builds both). Leave versionCode blank. On this legacy direct entry point,
+  **draft** defaults to false and publishes immediately; enable it to build
+  artifacts without changing the public Android release. It runs only by manual
+  dispatch; merges and tag pushes do not publish.
 - **Build Lokal Mobile Nightly** (`android-nightly.yml`): run manually from main.
   It publishes an immutable prerelease such as `v1.0.0-nightly.1`. Once a stable tag
   exists, nightlies target the next patch of the latest stable version. A rerun has `.rATTEMPT` appended
   to avoid overwriting an earlier nightly. It never receives the latest label.
 
-The old merge-triggered beta publisher is removed. Branch/PR CI is unchanged;
-merging code does not publish a beta, nightly or stable APK. The shared
-`android-signed-build.yml` is called by these two flows, not run manually.
+Merging code does not publish a beta, nightly or stable APK. The reusable
+`android-signed-build.yml` is called by the Android release and nightly
+workflows, not run manually.
 
 ```sh
 gh workflow run android-release.yml --ref main -f bump=patch -f flavor=full -f draft=true

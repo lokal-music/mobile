@@ -25,6 +25,23 @@ name: iPhone build and sideload package
         description: Observe public YouTube WebKit playback when native acceptance is enabled
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      bump:
+        type: string
+        default: patch
+      version:
+        type: string
+        default: ''
+      publish:
+        type: boolean
+        default: false
+      native_acceptance:
+        type: boolean
+        default: false
+      live_video_probe:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -568,7 +585,7 @@ jobs:
     # GitHub skips jobs with skipped dependencies unless always() is present.
     # Native acceptance is intentionally skipped by default. It remains a
     # hard gate when explicitly requested, while build/launch/audit always gate.
-    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref_name == 'main' && inputs.publish && needs.checks.result == 'success' && needs.iphone.result == 'success' && needs.production_launch.result == 'success' && needs.ios_release_audit.result == 'success' && (!inputs.native_acceptance || needs.ios_acceptance.result == 'success') }}
+    if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && github.ref_name == 'main' && inputs.publish && needs.checks.result == 'success' && needs.iphone.result == 'success' && needs.production_launch.result == 'success' && needs.ios_release_audit.result == 'success' && (!inputs.native_acceptance || needs.ios_acceptance.result == 'success') }}
     concurrency:
       group: lokal-mobile-publication
       cancel-in-progress: false

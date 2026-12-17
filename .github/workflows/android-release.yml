@@ -28,6 +28,26 @@ on:
         description: Build artifacts only; leave the public Android release unchanged
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      bump:
+        type: string
+        default: patch
+      version:
+        type: string
+        default: ''
+      flavor:
+        type: string
+        default: full
+      replace_existing:
+        type: boolean
+        default: false
+      build_number:
+        type: string
+        default: ''
+      draft:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
