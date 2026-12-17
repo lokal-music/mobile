@@ -1,4 +1,4 @@
-# Lokal Native 1.1.1 — Mobile Architecture & Validation Ledger
+# Lokal Native 2.0.0 — Mobile Architecture & Validation Ledger
 
 > **Status:** Side-by-side next-generation native rewrite (`feat/native-rust-mobile`, `native_mobile/`).
 > The existing Flutter application on `main` (`lib/`, `android/`, `ios/`, `rust/`) remains untouched for parallel comparison and zero-regression rollout.
@@ -19,7 +19,7 @@ For an audiophile, offline-first music player with real-time LAN device handoff,
 
 ---
 
-## 2. What's New in Lokal Native 1.1.1
+## 2. Lokal Native 1.1.1 feature baseline
 
 1. **Full-Player Cover Framing & Edge-to-Edge Continuous Blurred Backdrop (`NowPlayingSheet.kt` / `NowPlayingSheet.swift`):**
    - **Continuous edge-to-edge blurred artwork backdrop** (`FullBleedBlurredBackdrop` / `FullBleedBlurredBackdropView`): overscaled `1.24×` Gaussian-blurred album art spans the full viewport width and height so the background melts seamlessly from the cover (never squeezed into a centered rectangle/circle).

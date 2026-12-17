@@ -1,4 +1,4 @@
-name: Lokal Native Mobile (Side-by-Side)
+name: Release Lokal Native (Side-by-Side prerelease)
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish/update the rolling prerelease on tag 'native'
+        description: Publish both Native assets to the rolling GitHub prerelease 'native' (never Flutter or app stores)
         type: boolean
         default: false
 
@@ -39,6 +39,37 @@ jobs:
           test -n "$VER"
           echo "Resolved NATIVE_VERSION=$VER"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Android and iOS version metadata
+        env:
+          NATIVE_VERSION: ${{ steps.resolve_version.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          expected = os.environ["NATIVE_VERSION"]
+
+          def matches(path, pattern):
+              return re.findall(pattern, Path(path).read_text(encoding="utf-8"), re.MULTILINE)
+
+          android_gradle = "native_mobile/android/app/build.gradle.kts"
+          ios_project = "native_mobile/ios/LokalNative.xcodeproj/project.pbxproj"
+          android_versions = matches(android_gradle, r'^\s*versionName\s*=\s*"([^"]+)"\s*$')
+          android_codes = matches(android_gradle, r"^\s*versionCode\s*=\s*(\d+)\s*$")
+          ios_versions = matches(ios_project, r"^\s*MARKETING_VERSION\s*=\s*([^;]+);$")
+          ios_codes = matches(ios_project, r"^\s*CURRENT_PROJECT_VERSION\s*=\s*(\d+);$")
+
+          if android_versions != [expected] or len(android_codes) != 1:
+              sys.exit("Android version metadata must contain one versionName and versionCode")
+          if len(ios_versions) != 2 or set(ios_versions) != {expected}:
+              sys.exit("Both iOS configurations must use the Cargo.toml version")
+          if len(ios_codes) != 2 or len(set(ios_codes)) != 1 or android_codes[0] != ios_codes[0]:
+              sys.exit("Android and both iOS configurations must use the same build number")
+          print(f"Native Android/iOS metadata matches {expected} (build {android_codes[0]})")
+          PY
 
       - name: Verify Rust toolchain
         run: |
@@ -223,6 +254,7 @@ jobs:
 
       - name: Safety guard (never collide with Flutter Android/iOS release metadata)
         run: |
+          set -euo pipefail
           for forbidden in full-metadata.json play-metadata.json Lokal.ipa.json Lokal.ipa; do
             if [ -e "release-stage/$forbidden" ]; then
               echo "ERROR: Forbidden Flutter metadata/artifact detected: $forbidden"
@@ -233,51 +265,53 @@ jobs:
           (cd release-stage && sha256sum Lokal-Native-*.apk Lokal-Native-*.ipa > "Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt")
           cat "release-stage/Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt"
 
-      - name: Move rolling tag 'native' and publish side-by-side prerelease
+      - name: Publish verified Native assets to the rolling prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f native "$GITHUB_SHA"
-          git push -f origin refs/tags/native
+          set -euo pipefail
+          ANDROID_ASSET="Lokal-Native-${NATIVE_VERSION}-android-arm64.apk"
+          IOS_ASSET="Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa"
+          CHECKSUM_ASSET="Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt"
+          CHANGELOG_FILE="$RUNNER_TEMP/native-release-changes.md"
+          PREVIOUS_TAG=""
+
+          while IFS= read -r tag; do
+            if [ "$tag" != "$GITHUB_REF_NAME" ]; then
+              PREVIOUS_TAG="$tag"
+              break
+            fi
+          done < <(git tag --list 'native-v*' --sort=-v:refname)
+
+          if [ -n "$PREVIOUS_TAG" ]; then
+            git log --format='- %s' "$PREVIOUS_TAG..$GITHUB_SHA" > "$CHANGELOG_FILE"
+            CHANGELOG_HEADING="Changes since $PREVIOUS_TAG"
+          else
+            printf '%s\n' '- Initial Native side-by-side prerelease.' > "$CHANGELOG_FILE"
+            CHANGELOG_HEADING="Release changes"
+          fi
+          if [ ! -s "$CHANGELOG_FILE" ]; then
+            printf '%s\n' '- Native version metadata update.' > "$CHANGELOG_FILE"
+          fi
 
           NOTES=$(cat <<EOF
-          ## Lokal Native ${NATIVE_VERSION} — Flagship Spatial Obsidian + Liquid Glass UI, Smart Shuffle & Lokal Link v2
+          ## Lokal Native ${NATIVE_VERSION}
 
-          Shared headless **Rust Core** (\`lokal-mobile-core\` ${NATIVE_VERSION}) + **100% Native Kotlin / Jetpack Compose** (Android) + **100% Native Swift / SwiftUI** (iOS).
-          Installs side-by-side alongside Flutter Lokal (\`com.lokal.music.native\` on Android, \`app.lokal.mobile.native\` on iOS).
+          Side-by-side native apps using the shared Rust core, Kotlin/Jetpack Compose on Android, and SwiftUI on iOS.
 
-          ### What's New in ${NATIVE_VERSION}
-          - **Full-Player Cover Framing & Edge-to-Edge Continuous Blurred Backdrop (Android & iOS):**
-            - **Continuous Edge-to-Edge Blurred Backdrop:** Overscaled full-viewport Gaussian-blurred album artwork now flows continuously edge-to-edge behind the player instead of looking squeezed in the center.
-            - **Balanced Normal Cover Mode:** Tight, balanced \`14dp / 14pt\` responsive side margins replace fixed narrow artwork boxes, keeping 100% of the cover visible without wide empty side gaps.
-            - **Un-cropped Immersive Full-Width Cover Mode:** Tap the artwork (or switch via the \`...\` menu) to expand the complete \`1:1\` cover edge-to-edge without over-zooming, with a smooth bottom alpha dissolve seamlessly blending into the blurred backdrop.
-          - **Fixed 180-Song Shuffle Repeat Bug (Continuous Weighted Smart Shuffle):** Replaced rigid fixed-size recency bucket walls with an Efraimidis-Spirakis exponential-race weighted sampler, adaptive cooldown window scaling smoothly to library size (up to 60 songs), O(N) artist de-clumping, instant cooldown on skipped tracks (< 3s), and fresh reshuffle on Repeat-All wrap-around.
-          - **Lokal Link v2 Cross-Repo Wire Alignment:** 100% aligned with Lokal Desktop 1.1.0 (\`cmd\` command tags, \`device_id\` registration, and flat/nested \`/api/handoff/pull\` parsing with millisecond seek + queue transfer).
-          - **Complete 2026 Spatial Obsidian + Liquid Glass UI/UX Rework (Android & iOS):**
-            - Floating Liquid Glass pill navigation dock & docked mini-player capsule with thin live progress edge.
-            - Editorial Home screen with adaptive ambient hero banner (Resume + 1-tap Smart Shuffle), stylized Personal Mixes, Recently Played shelf, Quick Stats strip, and live Lokal Link discovery pill.
-            - Fast Library with 2-column visual Albums grid + Album/Artist/Playlist Detail Sheets.
-            - Flagship Full-Screen Now Playing stage with 3-mode switcher (\`Cover · Lyrics · Up Next\`), karaoke tap-to-seek synced lyrics, interactive 10-Band Graphic EQ sheet, Speed & Sleep Timer pickers, and Honest Signal Path Inspector.
-            - Visual Listening Recap with ranked Top Artist bars, 24-Hour Listening Clock, Accent Theme swatches, and Smart Shuffle Cooldown Reset.
-          - **Artifacts:** \`Lokal-Native-${NATIVE_VERSION}-android-arm64.apk\` (16 KB page-aligned) & \`Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa\` (Xcode 26 unsigned sideload IPA).
-          - **Honest Audio Signal Path:** OS-mixed (Media3 AudioFlinger / CoreAudio AVAudioSession) and EQ/speed-processed playback is always explicitly labeled **Non-Bit-Perfect**. USB UAC2 transport is never mocked.
+          - Android: ARM64 APK for the separate Native app identity.
+          - iOS: unsigned IPA; signing and installation are handled outside this workflow.
+          - This prerelease does not publish to Google Play, the App Store, or TestFlight.
+          - Source commit: \`${GITHUB_SHA}\`
+
+          ### ${CHANGELOG_HEADING}
+          $(cat "$CHANGELOG_FILE")
           EOF
           )
 
+          EXISTING_ASSETS=""
           if gh release view native --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # Remove superseded assets before uploading fresh ones
             EXISTING_ASSETS=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/native" --jq '.assets[].name')
-            for asset in $EXISTING_ASSETS; do
-              gh release delete-asset native "$asset" --repo "$GITHUB_REPOSITORY" --yes || true
-            done
-            gh release edit native \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Lokal Native ${NATIVE_VERSION}" \
-              --notes "$NOTES" \
-              --prerelease \
-              --latest=false
           else
             gh release create native \
               --repo "$GITHUB_REPOSITORY" \
@@ -289,8 +323,42 @@ jobs:
           fi
 
           gh release upload native \
-            "release-stage/Lokal-Native-${NATIVE_VERSION}-android-arm64.apk" \
-            "release-stage/Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa" \
-            "release-stage/Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt" \
+            "release-stage/$ANDROID_ASSET" \
+            "release-stage/$IOS_ASSET" \
+            "release-stage/$CHECKSUM_ASSET" \
             --clobber \
             --repo "$GITHUB_REPOSITORY"
+
+          PUBLISHED_ASSETS=$(gh release view native --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for expected in "$ANDROID_ASSET" "$IOS_ASSET" "$CHECKSUM_ASSET"; do
+            if ! printf '%s\n' "$PUBLISHED_ASSETS" | grep -Fqx "$expected"; then
+              echo "ERROR: Native prerelease is missing required asset: $expected" >&2
+              exit 1
+            fi
+          done
+
+          gh release edit native \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Lokal Native ${NATIVE_VERSION}" \
+            --notes "$NOTES" \
+            --prerelease \
+            --latest=false
+
+          for asset in $EXISTING_ASSETS; do
+            case "$asset" in
+              "$ANDROID_ASSET"|"$IOS_ASSET"|"$CHECKSUM_ASSET")
+                ;;
+              Lokal-Native-*)
+                gh release delete-asset native "$asset" --repo "$GITHUB_REPOSITORY" --yes
+                ;;
+            esac
+          done
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f native "$GITHUB_SHA"
+          git push -f origin refs/tags/native
+
+          echo "Native version: $NATIVE_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Prerelease: $(gh release view native --repo "$GITHUB_REPOSITORY" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
