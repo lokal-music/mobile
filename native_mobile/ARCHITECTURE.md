@@ -1,4 +1,4 @@
-# Lokal Native 2.0.1 — Mobile Architecture & Validation Ledger
+# Lokal Native 2.0.2 — Mobile Architecture & Validation Ledger
 
 > **Status:** Side-by-side next-generation native rewrite (`feat/native-rust-mobile`, `native_mobile/`).
 > The existing Flutter application on `main` (`lib/`, `android/`, `ios/`, `rust/`) remains untouched for parallel comparison and zero-regression rollout.
@@ -39,12 +39,13 @@ For an audiophile, offline-first music player with real-time LAN device handoff,
    - Crisp solid obsidian content cards (`#0A0A0F` / `#13131B`) with 1px top-edge light catch; frosted Liquid Glass strictly reserved for floating chrome (pill navigation dock, mini-player capsule, floating pills).
    - Full-featured Library with 2-column visual Albums grid + Album/Artist/Playlist Detail Sheets, 3-mode Now Playing stage (`Cover · Lyrics · Up Next`), interactive 10-Band Visual EQ sheet, Speed & Sleep Timer pickers, Morneye Handoff deck, and Visual Listening Recap with ranked Top Artist bars and 24-hour clock.
 
-## Lokal Native 2.0.1 UI additions
+## Lokal Native 2.0.2 Android UI additions
 
-- **Rotating CD artwork** is provided by `ui/components/RotatingCd.kt`.
-- **Now Playing presentation** updates the header, pill-strip footer and Space Mode in `ui/screens/NowPlayingSheet.kt`.
-- **Home screen customization** updates the Home shelf in `ui/screens/HomeScreen.kt`.
-- Related playback and navigation wiring is updated in `audio/PlayerController.kt` and `MainActivity.kt`.
+- **Local Home cover flow** groups the existing local library by album and adds a perspective carousel with album selection, one-tap play, continue, and Smart Shuffle actions.
+- **Personal Mixes** use the existing Native mixes in a two-column cover collage; “On repeat, lately” and “Close to your heart” surface recent and liked tracks.
+- **Directional tab motion** brings the existing Home, Library, Devices, and Recap destinations in from the direction selected.
+- **Native playback, library state, and transport behavior remain unchanged.** The Home presents only data and actions already available in the Native app; Flow and Discovery modes are not fabricated.
+- These UI changes are Android-only. The shared version metadata is aligned across the Native release workflow; no iOS UI changes are included.
 
 ---
 

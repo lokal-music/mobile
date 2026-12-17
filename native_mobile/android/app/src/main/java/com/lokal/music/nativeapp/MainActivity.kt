@@ -10,8 +10,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -118,7 +120,20 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            Crossfade(targetState = currentTab, label = "tabCrossfade") { tab ->
+            AnimatedContent(
+                targetState = currentTab,
+                transitionSpec = {
+                    val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    val easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
+                    (slideInHorizontally(
+                        animationSpec = tween(durationMillis = 330, easing = easing)
+                    ) { width -> direction * width } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 330, easing = easing)
+                        ) { width -> -direction * width } + fadeOut(tween(170)))
+                },
+                label = "directionalTabTransition"
+            ) { tab ->
                 when (tab) {
                     NavDestination.HOME -> HomeScreen(
                         state = state,
