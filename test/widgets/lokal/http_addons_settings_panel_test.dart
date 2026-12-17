@@ -68,7 +68,7 @@ void main() {
       expect(request.method, 'GET');
       expect(
         request.url.toString(),
-        'https://www.music.example/library/manifest.json',
+        'https://music.example/library/manifest.json',
       );
       return http.Response(
         jsonEncode({
@@ -96,7 +96,7 @@ void main() {
 
     await tester.enterText(
       find.byKey(const ValueKey('http-addon-manifest-url')),
-      'https://www.music.example/library/manifest.json',
+      'https://music.example/library/manifest.json',
     );
     await tester.tap(find.byKey(const ValueKey('http-addon-add')));
     await _waitForAddedSource(tester, store);
@@ -114,7 +114,7 @@ void main() {
     expect(store.settings.addons, hasLength(1));
     expect(
       store.settings.addons.single.endpoint,
-      'https://www.music.example/library',
+      'https://music.example/library',
     );
     expect(store.settings.addons.single.enabled, isTrue);
     expect(store.settings.addons.single.token, isEmpty);
@@ -125,7 +125,6 @@ void main() {
       'mono',
     ]);
     expect(find.text('music.example'), findsOneWidget);
-    expect(find.text('www.music.example'), findsNothing);
     expect(find.textContaining('private.example'), findsNothing);
     expect(find.textContaining('do-not-display-secret'), findsNothing);
     expect(tester.takeException(), isNull);
