@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -27,9 +28,11 @@ import androidx.compose.ui.unit.dp
 private const val CD_PERIOD_SECONDS = 11f
 
 /**
- * Round "disc" cover: artwork clipped to a circle with an iridescent sweep sheen, track rings,
- * clamp ring, hub collar and spindle hole. Spins one turn every 11s while [spinning]; the angle
- * is kept when paused so it resumes smoothly.
+ * Authentic Lokal Desktop Rotating CD (1:1 port of AI Studio `FullPlayerModal.tsx` optical disc):
+ * - Glossy polycarbonate optical disc with silkscreened cover art
+ * - Continuous 11s rotation pausing cleanly when paused (preserves angle)
+ * - Iridescent rainbow conic SweepGradient sheen with BlendMode.Screen
+ * - Fine concentric optical data rings, 31% brushed metallic clamp ring, clear collar, spindle hole
  */
 @Composable
 fun RotatingCd(
@@ -55,10 +58,10 @@ fun RotatingCd(
         modifier = modifier
             .aspectRatio(1f)
             .shadow(
-                elevation = if (spinning) 24.dp else 10.dp,
+                elevation = if (spinning) 28.dp else 14.dp,
                 shape = CircleShape,
                 ambientColor = shadowColor,
-                spotColor = shadowColor
+                spotColor = Color.Black.copy(alpha = 0.65f)
             )
             .clip(CircleShape),
         contentAlignment = Alignment.Center
@@ -73,55 +76,60 @@ fun RotatingCd(
                 val r = size.minDimension / 2f
                 val c = Offset(size.width / 2f, size.height / 2f)
 
-                // Iridescent conic sheen
+                // Optical polycarbonate iridescent rainbow conic sheen
                 drawCircle(
                     brush = Brush.sweepGradient(
-                        0.00f to Color.Transparent,
-                        0.12f to Color.White.copy(alpha = 0.20f),
-                        0.25f to Color.Transparent,
-                        0.42f to Color(0xFF6AE3FF).copy(alpha = 0.12f),
-                        0.50f to Color.Transparent,
-                        0.62f to Color(0xFFFF7AD9).copy(alpha = 0.14f),
-                        0.75f to Color.Transparent,
-                        0.88f to Color.White.copy(alpha = 0.16f),
-                        1.00f to Color.Transparent,
+                        0.00f to Color.White.copy(alpha = 0.22f),
+                        0.11f to Color(0xFF82D2FF).copy(alpha = 0.16f),
+                        0.20f to Color(0xFFFF82DC).copy(alpha = 0.14f),
+                        0.32f to Color.White.copy(alpha = 0.02f),
+                        0.50f to Color.White.copy(alpha = 0.24f),
+                        0.62f to Color(0xFF8CFFD2).copy(alpha = 0.16f),
+                        0.73f to Color(0xFFFFDC8C).copy(alpha = 0.14f),
+                        0.88f to Color.White.copy(alpha = 0.03f),
+                        1.00f to Color.White.copy(alpha = 0.22f),
                         center = c
                     ),
                     radius = r,
-                    center = c
+                    center = c,
+                    blendMode = BlendMode.Screen
                 )
-                // Track rings
-                listOf(0.93f, 0.86f, 0.79f, 0.72f, 0.65f, 0.58f, 0.51f, 0.44f).forEach { f ->
+
+                // Fine concentric optical data rings
+                listOf(0.94f, 0.88f, 0.82f, 0.76f, 0.70f, 0.64f, 0.58f, 0.52f, 0.46f, 0.40f).forEach { f ->
                     drawCircle(
-                        color = Color.Black.copy(alpha = 0.10f),
+                        color = Color.White.copy(alpha = 0.07f),
                         radius = r * f,
                         center = c,
-                        style = Stroke(width = 1.dp.toPx())
+                        style = Stroke(width = 0.8.dp.toPx())
                     )
                 }
-                // Edge vignette
+
+                // Subtle outer edge bevel & shadow
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.70f to Color.Transparent,
-                        1.00f to Color.Black.copy(alpha = 0.28f),
+                        0.72f to Color.Transparent,
+                        1.00f to Color.Black.copy(alpha = 0.34f),
                         center = c,
                         radius = r
                     ),
                     radius = r,
                     center = c
                 )
-                // Rim highlight
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.18f),
-                    radius = r - 0.75.dp.toPx(),
+                    color = Color.White.copy(alpha = 0.24f),
+                    radius = r - 1.dp.toPx(),
                     center = c,
-                    style = Stroke(width = 1.5.dp.toPx())
+                    style = Stroke(width = 2.dp.toPx())
                 )
-                // Clamp ring (transparent plastic hub area)
+
+                // Inner brushed metallic mirror clamp ring (31% diameter)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to Color.Black.copy(alpha = 0.45f),
-                        1.0f to Color.White.copy(alpha = 0.10f),
+                        0.00f to Color.White.copy(alpha = 0.42f),
+                        0.55f to Color(0xFFBEC4D2).copy(alpha = 0.34f),
+                        0.72f to Color.White.copy(alpha = 0.14f),
+                        1.00f to Color.Black.copy(alpha = 0.42f),
                         center = c,
                         radius = r * 0.31f
                     ),
@@ -129,24 +137,26 @@ fun RotatingCd(
                     center = c
                 )
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.30f),
+                    color = Color.White.copy(alpha = 0.45f),
                     radius = r * 0.31f,
                     center = c,
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 1.5.dp.toPx())
                 )
-                // Hub collar
-                drawCircle(color = Color.Black.copy(alpha = 0.55f), radius = r * 0.17f, center = c)
+
+                // Clear polycarbonate hub collar
+                drawCircle(color = Color(0x8C121216), radius = r * 0.175f, center = c)
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.35f),
-                    radius = r * 0.17f,
+                    color = Color.White.copy(alpha = 0.32f),
+                    radius = r * 0.175f,
                     center = c,
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 1.8.dp.toPx())
                 )
-                // Spindle hole
-                drawCircle(color = holeColor, radius = r * 0.06f, center = c)
+
+                // Center transparent-style spindle hole
+                drawCircle(color = holeColor.copy(alpha = 0.94f), radius = r * 0.11f, center = c)
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.45f),
-                    radius = r * 0.06f,
+                    color = Color.White.copy(alpha = 0.24f),
+                    radius = r * 0.11f,
                     center = c,
                     style = Stroke(width = 1.dp.toPx())
                 )

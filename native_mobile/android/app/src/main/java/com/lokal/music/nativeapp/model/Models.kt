@@ -1,11 +1,15 @@
 package com.lokal.music.nativeapp.model
 
+import kotlin.math.abs
+
 data class Track(
     val id: String,
     val title: String,
     val artist: String,
     val album: String,
     val genre: String = "",
+    val year: Int = 0,
+    val folderPath: String = "Music",
     val durationMs: Long = 0L,
     val uri: String,
     val artworkUri: String? = null,
@@ -18,7 +22,19 @@ data class Track(
     val playCount: Long = 0L,
     val lastPlayedAt: Long? = null,
     val addedAt: Long = 0L,
-    val isRemoteStream: Boolean = false
+    val isRemoteStream: Boolean = false,
+    val hasMusicVideo: Boolean = false,
+    val hasAtmos: Boolean = false
+)
+
+data class CoverFlowAlbum(
+    val key: String,
+    val album: String,
+    val artist: String,
+    val year: Int,
+    val artworkUri: String?,
+    val tracks: List<Track>,
+    val specSummary: String
 )
 
 data class Playlist(
@@ -46,7 +62,9 @@ data class LyricsLine(
     val startMs: Long,
     val endMs: Long?,
     val text: String,
-    val words: List<LyricsWord>
+    val words: List<LyricsWord>,
+    val translation: String? = null,
+    val romanization: String? = null
 )
 
 data class LyricsDocument(
@@ -69,6 +87,23 @@ data class EqPreset(
     val name: String,
     val description: String,
     val gainsDb: List<Float>
+)
+
+data class AutoEqProfile(
+    val id: String,
+    val brand: String,
+    val model: String,
+    val formFactor: String,
+    val gainsDb: List<Float>
+)
+
+val LOKAL_AUTO_EQ_PROFILES: List<AutoEqProfile> = listOf(
+    AutoEqProfile("hd650", "Sennheiser", "HD 650", "Over-Ear", listOf(4.2f, 2.6f, 0.4f, -1.2f, -0.4f, 0.2f, 0.8f, 1.6f, 2.2f, 1.4f)),
+    AutoEqProfile("airpods_pro_2", "Apple", "AirPods Pro 2", "TWS", listOf(1.5f, 0.8f, -0.5f, -0.8f, 0.4f, 1.0f, 1.2f, 0.6f, 1.8f, 1.2f)),
+    AutoEqProfile("xm5", "Sony", "WH-1000XM5", "Over-Ear", listOf(-3.5f, -4.0f, -2.5f, -1.0f, 1.2f, 2.0f, 2.4f, 1.8f, 2.2f, 1.0f)),
+    AutoEqProfile("blessing3", "Moondrop", "Blessing 3", "IEM", listOf(2.8f, 1.8f, 0.5f, 0.0f, -0.6f, -0.4f, -1.2f, -0.8f, 0.4f, 1.0f)),
+    AutoEqProfile("dt1990", "Beyerdynamic", "DT 1990 Pro", "Over-Ear", listOf(3.2f, 2.0f, 0.2f, -0.8f, 0.5f, 0.8f, 1.0f, -2.4f, -4.5f, -1.5f)),
+    AutoEqProfile("sundara", "HiFiMAN", "Sundara", "Over-Ear", listOf(4.5f, 3.0f, 1.2f, 0.0f, -0.5f, 0.4f, 1.8f, -0.6f, -1.2f, 0.6f))
 )
 
 data class EqCatalog(
@@ -114,6 +149,14 @@ data class RecapStats(
     val topArtists: List<TopArtistStat>,
     val topTracks: List<TopTrackStat>,
     val hourlyClock: List<Int>
+)
+
+data class MilestoneRecord(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val unlocked: Boolean,
+    val progressText: String
 )
 
 data class DiscoveredDevice(
@@ -174,15 +217,298 @@ enum class RepeatMode {
     OFF, ALL, ONE
 }
 
+enum class PrimaryTab(val label: String) {
+    HOME("Home"),
+    LIBRARY("Library"),
+    SEARCH("Search"),
+    YOU("You")
+}
+
+enum class HomeMode(val label: String) {
+    LOCAL("Local"),
+    DISCOVERY("Discovery"),
+    FLOW("Flow")
+}
+
+enum class PlayerArtworkStyle(val id: String, val label: String) {
+    COVER("cover", "Album Cover"),
+    ROTATING_CD("rotating_cd", "Rotating CD"),
+    CANVAS("canvas", "Moving Canvas");
+
+    companion object {
+        fun fromId(id: String?): PlayerArtworkStyle =
+            entries.firstOrNull { it.id == id } ?: COVER
+    }
+}
+
+enum class SeekbarStyle(val id: String, val label: String, val shortLabel: String) {
+    WAVEFORM("waveform", "Waveform", "Wave"),
+    LINE("line", "Hairline", "Line");
+
+    companion object {
+        fun fromId(id: String?): SeekbarStyle =
+            entries.firstOrNull { it.id == id } ?: WAVEFORM
+    }
+}
+
+enum class RenderingBudget(val id: String, val label: String) {
+    FULL("full", "Full"),
+    PERFORMANCE("performance", "Performance"),
+    ULTRA("ultra", "Ultra");
+
+    companion object {
+        fun fromId(id: String?): RenderingBudget =
+            entries.firstOrNull { it.id == id } ?: FULL
+    }
+}
+
+enum class AtmosSpatialMode(val id: String, val label: String, val shortLabel: String, val detail: String) {
+    OFF("off", "Off (Stereo Direct)", "Off", "Clean stereo playback without spatial virtualization"),
+    DOLBY_ATMOS("dolby_atmos", "Dolby Atmos Spatial", "Dolby Atmos", "7.1.4 binaural object virtualization & elevated air"),
+    BINAURAL_STUDIO("binaural_studio", "Studio Binaural", "Binaural", "Near-field monitor crossfeed for natural headphone staging"),
+    CONCERT_HALL("concert_hall", "Concert Hall", "Hall", "Wide acoustic chamber reflections with subtle depth");
+
+    companion object {
+        fun fromId(id: String?): AtmosSpatialMode =
+            entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
+
+enum class LayoutMode(val id: String, val label: String) {
+    ADAPTIVE("adaptive", "Adaptive"),
+    TABLET("tablet", "Tablet"),
+    MOBILE("mobile", "Mobile");
+
+    companion object {
+        fun fromId(id: String?): LayoutMode =
+            entries.firstOrNull { it.id == id } ?: ADAPTIVE
+    }
+}
+
+enum class FlowMood(val label: String) {
+    FOCUS("Focus"),
+    LATE_NIGHT("Late Night"),
+    WARM_ANALOG("Warm Analog"),
+    HIGH_ENERGY("High Energy"),
+    MELANCHOLIC("Melancholic"),
+    AUDIOPHILE("Audiophile")
+}
+
+data class FlowConfig(
+    val mood: FlowMood = FlowMood.LATE_NIGHT,
+    val discoveryAxis: Int = 45,
+    val energyAxis: Int = 55,
+    val losslessOnly: Boolean = false,
+    val excludedGenres: Set<String> = emptySet(),
+    val bannedTrackIds: Set<String> = emptySet()
+)
+
+enum class DiscoveryProviderId(val id: String, val label: String, val tagline: String) {
+    ALL("all", "All Sources", "Unified discovery stream"),
+    SPOTIFY("spotify", "Spotify", "Pathfinder Mixed for You & Liked sync"),
+    YOUTUBE_MUSIC("youtube_music", "YouTube Music", "InnerTubeX Supermix, Replay & Videos"),
+    LASTFM("lastfm", "Last.fm", "Scrobble recommendations & Neighbours"),
+    LISTENBRAINZ("listenbrainz", "ListenBrainz", "Weekly Jams & open exploration"),
+    ADDONS_RADIO("addons_radio", "Add-ons & Radio", "New releases, HTTP FLAC & Lossless Radio");
+
+    companion object {
+        val configurable: List<DiscoveryProviderId> = entries.filter { it != ALL }
+    }
+}
+
+data class DiscoveryShelfDef(
+    val id: String,
+    val label: String,
+    val provider: DiscoveryProviderId
+)
+
+val DISCOVERY_SHELVES: List<DiscoveryShelfDef> = listOf(
+    DiscoveryShelfDef("spotify_mixed", "Spotify · Mixed for You", DiscoveryProviderId.SPOTIFY),
+    DiscoveryShelfDef("ytm_mixes", "YouTube Music · Personal Mixes", DiscoveryProviderId.YOUTUBE_MUSIC),
+    DiscoveryShelfDef("lastfm_picks", "Last.fm · Taste Matches", DiscoveryProviderId.LASTFM),
+    DiscoveryShelfDef("listenbrainz_jams", "ListenBrainz · Weekly Jams", DiscoveryProviderId.LISTENBRAINZ),
+    DiscoveryShelfDef("followed_artists", "Followed Artists", DiscoveryProviderId.ADDONS_RADIO),
+    DiscoveryShelfDef("lossless_radio", "Lossless Internet Radio", DiscoveryProviderId.ADDONS_RADIO)
+)
+
+/**
+ * Exact 6 themes from AI Studio `LOKAL_THEMES` (`types/lokal.ts`).
+ */
+enum class LokalThemeId(
+    val id: String,
+    val label: String,
+    val bgHex: Long,
+    val surfaceHex: Long,
+    val surface2Hex: Long,
+    val surface3Hex: Long,
+    val borderHex: Long,
+    val border2Hex: Long,
+    val textHex: Long,
+    val mutedHex: Long,
+    val muted2Hex: Long,
+    val isLight: Boolean,
+    val defaultAccentHex: Long
+) {
+    DARK(
+        id = "dark",
+        label = "Dark",
+        bgHex = 0xFF0A0A0A,
+        surfaceHex = 0xFF111111,
+        surface2Hex = 0xFF181818,
+        surface3Hex = 0xFF202020,
+        borderHex = 0xFF242426,
+        border2Hex = 0xFF333338,
+        textHex = 0xFFEDEDED,
+        mutedHex = 0xFF8C8C93,
+        muted2Hex = 0xFF5A5A60,
+        isLight = false,
+        defaultAccentHex = 0xFFE8FF57
+    ),
+    OLED(
+        id = "oled",
+        label = "OLED Black",
+        bgHex = 0xFF000000,
+        surfaceHex = 0xFF0A0A0A,
+        surface2Hex = 0xFF121212,
+        surface3Hex = 0xFF1A1A1A,
+        borderHex = 0xFF1F1F22,
+        border2Hex = 0xFF2C2C30,
+        textHex = 0xFFFFFFFF,
+        mutedHex = 0xFF8A8A91,
+        muted2Hex = 0xFF55555B,
+        isLight = false,
+        defaultAccentHex = 0xFFE8FF57
+    ),
+    LIGHT(
+        id = "light",
+        label = "Light",
+        bgHex = 0xFFF5F5F7,
+        surfaceHex = 0xFFFFFFFF,
+        surface2Hex = 0xFFF2F2F5,
+        surface3Hex = 0xFFE8E8EE,
+        borderHex = 0xFFE2E2E8,
+        border2Hex = 0xFFD0D0D8,
+        textHex = 0xFF161618,
+        mutedHex = 0xFF66666E,
+        muted2Hex = 0xFF9898A2,
+        isLight = true,
+        defaultAccentHex = 0xFF7C6AFF
+    ),
+    MIDNIGHT(
+        id = "midnight",
+        label = "Midnight",
+        bgHex = 0xFF0D1117,
+        surfaceHex = 0xFF151B23,
+        surface2Hex = 0xFF1D242E,
+        surface3Hex = 0xFF27303C,
+        borderHex = 0xFF2B3440,
+        border2Hex = 0xFF3D4856,
+        textHex = 0xFFE1E7EF,
+        mutedHex = 0xFF8B949E,
+        muted2Hex = 0xFF636C76,
+        isLight = false,
+        defaultAccentHex = 0xFF58A6FF
+    ),
+    WARM(
+        id = "warm",
+        label = "Warm Studio",
+        bgHex = 0xFF16120F,
+        surfaceHex = 0xFF1F1915,
+        surface2Hex = 0xFF29211C,
+        surface3Hex = 0xFF342A24,
+        borderHex = 0xFF3D312A,
+        border2Hex = 0xFF504037,
+        textHex = 0xFFF2EAE2,
+        mutedHex = 0xFFA69588,
+        muted2Hex = 0xFF75665B,
+        isLight = false,
+        defaultAccentHex = 0xFFFF9F43
+    ),
+    OCEAN(
+        id = "ocean",
+        label = "Ocean",
+        bgHex = 0xFF091522,
+        surfaceHex = 0xFF0E2034,
+        surface2Hex = 0xFF142B44,
+        surface3Hex = 0xFF1B3756,
+        borderHex = 0xFF1E3C5C,
+        border2Hex = 0xFF2A4E74,
+        textHex = 0xFFE4F0FC,
+        mutedHex = 0xFF7EA2C4,
+        muted2Hex = 0xFF527394,
+        isLight = false,
+        defaultAccentHex = 0xFF57FFD4
+    );
+
+    companion object {
+        fun fromId(id: String?): LokalThemeId =
+            entries.firstOrNull { it.id == id } ?: DARK
+    }
+}
+
+data class LokalAccentPreset(
+    val id: String,
+    val name: String,
+    val hex: Long,
+    val dimHex: Long
+)
+
+/** Exact 12 presets from AI Studio `LOKAL_ACCENT_PRESETS`. */
+val LOKAL_ACCENT_PRESETS: List<LokalAccentPreset> = listOf(
+    LokalAccentPreset("lime", "Lime", 0xFFE8FF57, 0xFFC8DF47),
+    LokalAccentPreset("purple", "Purple", 0xFF7C6AFF, 0xFF6452E6),
+    LokalAccentPreset("pink", "Pink", 0xFFFF6AA8, 0xFFE0528F),
+    LokalAccentPreset("orange", "Orange", 0xFFFF9F43, 0xFFE08630),
+    LokalAccentPreset("blue", "Blue", 0xFF58A6FF, 0xFF3B8CEB),
+    LokalAccentPreset("red", "Red", 0xFFFF5757, 0xFFE04242),
+    LokalAccentPreset("teal", "Teal", 0xFF57FFD4, 0xFF4AE8C0),
+    LokalAccentPreset("white", "White", 0xFFFFFFFF, 0xFFE0E0E0),
+    LokalAccentPreset("yellow", "Yellow", 0xFFFFEC57, 0xFFE8D44A),
+    LokalAccentPreset("cyan", "Cyan", 0xFF57FFEC, 0xFF4AE8D4),
+    LokalAccentPreset("magenta", "Magenta", 0xFFFF57EC, 0xFFE04AD4),
+    LokalAccentPreset("gray", "Gray", 0xFF888888, 0xFF666666)
+)
+
+/** Legacy AccentTheme preserved for compatibility with older settings keys. */
 enum class AccentTheme(val id: String, val label: String, val hex: Long, val secondaryHex: Long) {
-    ACID_LIME("acid_lime", "Lokal Acid Lime", 0xFFD4FF00, 0xFF00F0FF),
-    ELECTRIC_VIOLET("electric_violet", "Electric Violet", 0xFF9B6DFF, 0xFF00F0FF),
-    CYBER_CYAN("cyber_cyan", "Cyber Cyan", 0xFF00F0FF, 0xFF9B6DFF),
-    ROSE_GOLD("rose_gold", "Rose Gold", 0xFFFF7EB3, 0xFFFFB86C),
-    OLED("oled", "OLED Pure", 0xFFFFFFFF, 0xFF9E9EB3);
+    ACID_LIME("acid_lime", "Lokal Acid Lime", 0xFFE8FF57, 0xFF57FFD4),
+    ELECTRIC_VIOLET("electric_violet", "Electric Violet", 0xFF7C6AFF, 0xFF58A6FF),
+    CYBER_CYAN("cyber_cyan", "Cyber Cyan", 0xFF57FFEC, 0xFF7C6AFF),
+    ROSE_GOLD("rose_gold", "Rose Gold", 0xFFFF6AA8, 0xFFFF9F43),
+    OLED("oled", "OLED Pure", 0xFFFFFFFF, 0xFF8A8A91);
 
     companion object {
         fun fromId(id: String?): AccentTheme =
             entries.firstOrNull { it.id == id } ?: ACID_LIME
+    }
+}
+
+fun formatTrackSpec(track: Track): String {
+    val codec = track.codec.uppercase().ifBlank { "AUDIO" }
+    val sr = track.sampleRateHz
+    val bd = track.bitDepth
+    val br = track.bitrateKbps
+    return when {
+        sr != null && bd != null -> {
+            val khz = if (sr % 1000 == 0) "${sr / 1000}kHz" else "${"%.1f".format(sr / 1000.0)}kHz"
+            "$codec $khz/$bd-bit"
+        }
+        br != null && br > 0 -> "$codec $br kbps"
+        else -> codec
+    }
+}
+
+fun deterministicWaveformPeaks(seed: String, count: Int = 48): List<Float> {
+    var hash = 2166136261L
+    for (ch in seed) {
+        hash = (hash xor ch.code.toLong()) * 16777619L
+    }
+    return List(count) { idx ->
+        hash = hash * 6364136223846793005L + 1442695040888963407L + idx
+        val norm = (abs(hash ushr 16) % 1000L) / 1000f
+        // Musical envelope: softer intro/outro, richer mid-section
+        val pos = idx.toFloat() / (count - 1).coerceAtLeast(1)
+        val env = 0.45f + 0.55f * kotlin.math.sin(pos * Math.PI).toFloat()
+        (0.18f + norm * 0.82f * env).coerceIn(0.16f, 1.0f)
     }
 }

@@ -1,404 +1,723 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lokal.music.nativeapp.R
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.core.LokalCoreBridge
-import com.lokal.music.nativeapp.model.AccentTheme
+import com.lokal.music.nativeapp.model.*
+import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
-import com.lokal.music.nativeapp.ui.theme.TabularNumStyle
-import com.lokal.music.nativeapp.ui.theme.obsidianCard
+import com.lokal.music.nativeapp.ui.theme.lokalSurface
+import com.lokal.music.nativeapp.ui.theme.lokalSurface2
 import kotlin.math.abs
+
+enum class SettingsCategory(
+    val label: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val keywords: String
+) {
+    APPEARANCE(
+        "Appearance & Now Playing",
+        "6 themes, 12 accents, Rotating CD, seekbar, blur & budget",
+        Icons.Default.Palette,
+        "theme dark oled light midnight warm ocean accent rotating cd canvas waveform hairline blur budget video layout tablet"
+    ),
+    PLAYBACK(
+        "Playback & Lyrics",
+        "Crossfade, gapless, speed, sleep timer, Smart Shuffle & lyrics",
+        Icons.Default.Tune,
+        "playback crossfade gapless skip silence replaygain shuffle cooldown speed sleep lyrics syllable"
+    ),
+    AUDIO(
+        "Audio, Atmos & Signal Path",
+        "Dolby Atmos (LokalAtmos), quality ceiling & honest signal policy",
+        Icons.Default.SpatialAudio,
+        "audio atmos dolby spatial binaural signal path bit perfect quality ceiling eco"
+    ),
+    LIBRARY(
+        "Library & Storage",
+        "Unbounded MediaStore scan & verified lossless audit",
+        Icons.Default.Storage,
+        "library storage scan mediastore lossless flac"
+    ),
+    ACCOUNTS(
+        "Accounts & YouTube Music",
+        "YouTube Music InnerTubeX, Spotify, Last.fm, ListenBrainz & Link",
+        Icons.Default.Link,
+        "accounts youtube music innertubex web_remix ios_music tv_embedded po token spotify lastfm listenbrainz link udp"
+    ),
+    ABOUT(
+        "About Lokal",
+        "Version 2.0.0, Rust Core & GPL-3.0 license",
+        Icons.Default.Info,
+        "about version rust license gpl"
+    )
+}
 
 @Composable
 fun SettingsScreen(
     state: LokalUiState,
-    controller: PlayerController
+    controller: PlayerController,
+    isTablet: Boolean,
+    initialCategory: SettingsCategory = SettingsCategory.APPEARANCE,
+    onScanLibrary: () -> Unit,
+    onClose: () -> Unit
 ) {
     val palette = LocalLokalPalette.current
-    val recap = state.recap
-    val maxHour = (recap.hourlyClock.maxOrNull() ?: 1).coerceAtLeast(1)
-    val maxArtistPlays = (recap.topArtists.maxOfOrNull { it.playCount } ?: 1L).coerceAtLeast(1L)
+    var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var mobileDrillOpen by remember(initialCategory) { mutableStateOf(initialCategory != SettingsCategory.APPEARANCE) }
+    var searchQuery by remember { mutableStateOf("") }
 
-    LazyColumn(
+    val q = searchQuery.trim().lowercase()
+    val visibleCategories = remember(q) {
+        if (q.isBlank()) SettingsCategory.entries
+        else SettingsCategory.entries.filter {
+            it.label.lowercase().contains(q) || it.subtitle.lowercase().contains(q) || it.keywords.contains(q)
+        }
+    }
+    val effectiveCategory = if (activeCategory in visibleCategories) activeCategory else visibleCategories.firstOrNull() ?: SettingsCategory.APPEARANCE
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.obsidianBg),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 180.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(palette.obsidianBg)
     ) {
-        item {
-            Column {
-                Text("Recap & Settings", style = MaterialTheme.typography.headlineLarge, color = palette.textPrimary)
-                Text("Local SQLite Analytics · Visual Theme · Audio", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+        // Compact Top Bar
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                    if (!isTablet && mobileDrillOpen) {
+                        IconButton(onClick = { mobileDrillOpen = false }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.ChevronLeft, "Back", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    Text(
+                        text = if (!isTablet && mobileDrillOpen) effectiveCategory.label else "Settings",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontSize = 24.sp,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.accent)
+                        .clickable(onClick = onClose)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text("Done", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                }
             }
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Filter settings…", fontSize = 13.sp, color = palette.textMuted) },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, "Clear", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = palette.border,
+                    focusedContainerColor = palette.surfaceCard,
+                    unfocusedContainerColor = palette.surfaceCard,
+                    focusedTextColor = palette.textPrimary,
+                    unfocusedTextColor = palette.textPrimary
+                )
+            )
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = palette.border)
         }
 
-        // Visual Listening Recap Card (Total Plays, Minutes, Unique Artists, Ranked Top Artist Bars & 24h Clock)
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 24.dp, highlightAccent = true)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(palette.accent.copy(alpha = 0.14f), Color.Transparent),
-                            radius = 700f
-                        )
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        // Master-Detail Split Preferences (Tablet side-by-side; Mobile clean drill-down)
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (isTablet || !mobileDrillOpen) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(if (isTablet) 0.36f else 1f)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 175.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("LISTENING RECAP", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp, color = palette.accent)
-                    Text("RUST SQLITE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.textMuted)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    RecapMetric(label = "Plays", value = "${recap.totalPlays}")
-                    RecapMetric(label = "Minutes", value = "%.1f".format(recap.totalListeningMinutes))
-                    RecapMetric(label = "Artists", value = "${recap.uniqueArtists}")
-                    RecapMetric(label = "Tracks", value = "${recap.uniqueTracks}")
-                }
-
-                // Top Artists Ranked Progress Bars
-                if (recap.topArtists.isNotEmpty()) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-                    Text("Top Artists", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        recap.topArtists.take(4).forEachIndexed { idx, a ->
-                            val ratio = (a.playCount.toFloat() / maxArtistPlays.toFloat()).coerceIn(0.12f, 1f)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        "${idx + 1}. ${a.artist}",
-                                        color = palette.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        "${a.playCount} plays · ${"%.0f".format(a.listeningMinutes)}m",
-                                        style = TabularNumStyle,
-                                        color = palette.textSecondary
-                                    )
+                    visibleCategories.forEach { cat ->
+                        item(key = cat.name) {
+                            val active = effectiveCategory == cat && (isTablet || mobileDrillOpen)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                    .clickable {
+                                        activeCategory = cat
+                                        mobileDrillOpen = true
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                                    Icon(cat.icon, null, tint = if (active) palette.accent else palette.textPrimary, modifier = Modifier.size(19.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cat.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (active) palette.accent else palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(cat.subtitle, fontSize = 11.5.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.07f))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(ratio)
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(if (idx == 0) palette.accent else palette.secondaryAccent.copy(alpha = 0.78f))
-                                    )
+                                if (!isTablet) {
+                                    Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     }
                 }
-
-                // 24-Hour Listening Clock Mini Bar Chart
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("24-Hour Listening Clock", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        Text("0h – 23h", fontSize = 11.sp, color = palette.textMuted)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        recap.hourlyClock.forEach { count ->
-                            val frac = (count.toFloat() / maxHour.toFloat()).coerceIn(0.08f, 1f)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(frac)
-                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                    .background(if (count > 0) palette.accent else Color.White.copy(alpha = 0.08f))
-                            )
-                        }
-                    }
-                }
             }
-        }
 
-        // Visual Theme & Accent Swatch Picker
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 20.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Accent Theme", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+            if (isTablet) {
+                VerticalDivider(color = palette.border)
+            }
+
+            if (isTablet || mobileDrillOpen) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(if (isTablet) 0.64f else 1f)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 175.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    AccentTheme.entries.forEach { theme ->
-                        val selected = state.accentTheme == theme
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) Color.White.copy(alpha = 0.06f) else Color.Transparent)
-                                .clickable { controller.setAccentTheme(theme) }
-                                .padding(vertical = 8.dp, horizontal = 4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(theme.hex))
-                                    .border(
-                                        width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) Color.White else Color.White.copy(alpha = 0.22f),
-                                        shape = CircleShape
+                    when (effectiveCategory) {
+                        SettingsCategory.APPEARANCE -> {
+                            // 6 Themes
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SectionEyebrow("THEME")
+                                    LokalThemeId.entries.chunked(3).forEach { row ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            row.forEach { t ->
+                                                val active = state.themeId == t
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(Color(t.bgHex))
+                                                        .border(if (active) 2.dp else 1.dp, if (active) palette.accent else Color(t.border2Hex), RoundedCornerShape(14.dp))
+                                                        .clickable { controller.setThemeId(t) }
+                                                        .padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                        Box(Modifier.size(14.dp).clip(CircleShape).background(Color(t.defaultAccentHex)))
+                                                        if (active) Icon(Icons.Default.Check, null, tint = Color(t.textHex), modifier = Modifier.size(14.dp))
+                                                    }
+                                                    Text(t.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(t.textHex), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 12 Accent Presets
+                            item {
+                                HorizontalDivider(color = palette.border)
+                                Spacer(Modifier.height(14.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SectionEyebrow("ACCENT COLOR (12 PRESETS)")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        LOKAL_ACCENT_PRESETS.forEach { preset ->
+                                            val active = state.accentHex == preset.hex
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(palette.surfaceElevated)
+                                                    .border(if (active) 1.5.dp else 1.dp, if (active) Color(preset.hex) else palette.border, RoundedCornerShape(50))
+                                                    .clickable { controller.setAccentHex(preset.hex) }
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(Modifier.size(12.dp).clip(CircleShape).background(Color(preset.hex)))
+                                                Text(preset.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Layout Mode
+                            item {
+                                HorizontalDivider(color = palette.border)
+                                Spacer(Modifier.height(14.dp))
+                                SettingsPillChoiceRow(
+                                    title = "Device Layout Mode",
+                                    subtitle = "Adaptive switches automatically at ≥ 768dp for Tablet Rail + Split Player",
+                                    options = LayoutMode.entries.map { it to it.label },
+                                    selected = state.layoutMode,
+                                    onSelect = { controller.setLayoutMode(it) }
+                                )
+                            }
+
+                            // NOW PLAYING APPEARANCE SECTION
+                            item {
+                                HorizontalDivider(color = palette.border)
+                                Spacer(Modifier.height(14.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    SectionEyebrow("NOW PLAYING")
+
+                                    SettingsPillChoiceRow(
+                                        title = "Now Playing Artwork Style",
+                                        subtitle = "Album Cover, Lokal Desktop Rotating CD, or Moving Canvas",
+                                        options = PlayerArtworkStyle.entries.map { it to it.label },
+                                        selected = state.playerArtworkStyle,
+                                        onSelect = { controller.setPlayerArtworkStyle(it) }
                                     )
-                            )
-                            Spacer(Modifier.height(5.dp))
-                            Text(
-                                theme.label.split(" ").last(),
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) palette.accent else palette.textSecondary,
-                                maxLines = 1
-                            )
+
+                                    SettingsToggleRow(
+                                        title = "Fullscreen Cover Mode",
+                                        subtitle = "Edge-to-edge poster art behind player controls (or double-tap artwork)",
+                                        checked = state.fullscreenCoverMode,
+                                        onCheckedChange = { controller.setFullscreenCoverMode(it) }
+                                    )
+
+                                    SettingsPillChoiceRow(
+                                        title = "Seekbar Style",
+                                        subtitle = "Waveform peaks vs sleek hairline scrubber",
+                                        options = SeekbarStyle.entries.map { it to it.label },
+                                        selected = state.seekbarStyle,
+                                        onSelect = { controller.setSeekbarStyle(it) }
+                                    )
+
+                                    SettingsPillChoiceRow(
+                                        title = "Moving Cover Provider",
+                                        subtitle = "Preferred source when Moving Canvas style is active",
+                                        options = listOf("Apple Music", "Tidal", "Spotify Canvas", "Community").map { it to it },
+                                        selected = state.movingCoverProvider,
+                                        onSelect = { controller.setMovingCoverProvider(it) }
+                                    )
+
+                                    // Chromatic Background Blur Intensity
+                                    Column {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("Chromatic Background Blur Intensity", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                                        }
+                                        Slider(
+                                            value = state.backgroundBlurIntensity.toFloat(),
+                                            onValueChange = { controller.setBackgroundBlurIntensity(it.toInt()) },
+                                            valueRange = 20f..100f,
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = palette.accent,
+                                                activeTrackColor = palette.accent,
+                                                inactiveTrackColor = palette.border2
+                                            )
+                                        )
+                                    }
+
+                                    SettingsPillChoiceRow(
+                                        title = "Rendering Budget",
+                                        subtitle = "Full (dual-layer chromatic drift) · Performance (reduced blur) · Ultra (solid gradient)",
+                                        options = RenderingBudget.entries.map { it to it.label },
+                                        selected = state.renderingBudget,
+                                        onSelect = { controller.setRenderingBudget(it) }
+                                    )
+
+                                    SettingsToggleRow(
+                                        title = "Contextual Music Videos in Player",
+                                        subtitle = "Show Video pill in player footer only when a track has a verified video match",
+                                        checked = state.musicVideosEnabled,
+                                        onCheckedChange = { controller.setMusicVideosEnabled(it) }
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsCategory.PLAYBACK -> {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Crossfade Duration", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                        Text(if (state.crossfadeSec == 0) "Off" else "${state.crossfadeSec}s", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                                    }
+                                    Slider(
+                                        value = state.crossfadeSec.toFloat(),
+                                        onValueChange = { controller.setPlaybackPref(crossfadeSec = it.toInt()) },
+                                        valueRange = 0f..12f,
+                                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.border2)
+                                    )
+                                    SettingsToggleRow("Gapless Playback", "Seamless album & live set transitions", state.gapless) { controller.setPlaybackPref(gapless = it) }
+                                    SettingsToggleRow("Skip Silence", "Trim dead air automatically between tracks", state.skipSilence) { controller.setPlaybackPref(skipSilence = it) }
+                                    SettingsToggleRow("ReplayGain Normalization", "Consistent perceived volume (Non-Bit-Perfect DSP)", state.replayGain) { controller.setPlaybackPref(replayGain = it) }
+                                    SettingsToggleRow("Auto-Fetch Synced Lyrics", "Opt-in lookup via BetterLyrics TTML / LyricsPlus / LRCLIB", state.lyricsAutoFetch) { controller.setLyricsAutoFetch(it) }
+                                    SettingsToggleRow("Prioritize Syllable-Synced Lyrics", "Highlight word-by-word karaoke timing when available", state.prioritizeSyllableLyrics) { controller.setLyricsDisplayPrefs(prioritizeSyllable = it) }
+
+                                    HorizontalDivider(color = palette.border)
+                                    SettingsPillChoiceRow(
+                                        title = "Playback Speed",
+                                        subtitle = "Current: ${"%.2fx".format(state.playbackSpeed)}",
+                                        options = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).map { it to "${"%.2g".format(it)}×" },
+                                        selected = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).minBy { abs(it - state.playbackSpeed) },
+                                        onSelect = { controller.setPlaybackSpeed(it) }
+                                    )
+
+                                    HorizontalDivider(color = palette.border)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                            Text("Smart Shuffle Cooldown Memory", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text(state.shuffleStatusMessage ?: "Adaptive exponential-race weighting + O(N) artist de-clumping", fontSize = 12.sp, color = palette.textSecondary)
+                                        }
+                                        OutlinedButton(onClick = { controller.resetShuffleCooldown() }, shape = RoundedCornerShape(50)) {
+                                            Text("Reset", color = palette.accent, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsCategory.AUDIO -> {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    SettingsPillChoiceRow(
+                                        title = "Streaming Quality Ceiling",
+                                        subtitle = "Cap bandwidth for remote streams",
+                                        options = listOf("Hi-Res", "Lossless", "High", "Eco").map { it to it },
+                                        selected = state.qualityCeiling,
+                                        onSelect = { controller.setPlaybackPref(qualityCeiling = it) }
+                                    )
+                                    SettingsToggleRow(
+                                        title = "Eco Data Mode on Cellular",
+                                        subtitle = "Step down remote streams when away from Wi-Fi",
+                                        checked = state.ecoDataMode,
+                                        onCheckedChange = { controller.setPlaybackPref(ecoDataMode = it) }
+                                    )
+                                    HorizontalDivider(color = palette.border)
+
+                                    // Dolby Atmos & Spatial Audio (LokalAtmos)
+                                    SettingsPillChoiceRow(
+                                        title = "Dolby Atmos & Spatial Audio (LokalAtmos)",
+                                        subtitle = "Spatial soundstage virtualization DSP (Non-Bit-Perfect when enabled)",
+                                        options = AtmosSpatialMode.entries.map { it to it.shortLabel },
+                                        selected = state.atmosMode,
+                                        onSelect = { controller.setAtmosMode(it) }
+                                    )
+
+                                    if (state.atmosMode != AtmosSpatialMode.OFF) {
+                                        Column {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Spatial Soundstage Width", fontSize = 13.sp, color = palette.textSecondary)
+                                                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                                            }
+                                            Slider(
+                                                value = state.atmosSpatialWidth.toFloat(),
+                                                onValueChange = { controller.setAtmosSpatialWidth(it.toInt()) },
+                                                valueRange = 10f..100f,
+                                                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.border2)
+                                            )
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface2(cornerRadius = 14.dp).padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text("Honest Signal Path Policy", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.warning)
+                                        Text(
+                                            "Lokal Native Android plays through Media3 ExoPlayer routed via the Android OS mixer (AudioFlinger). OS-mixed, EQ, AutoEQ, LokalAtmos spatial DSP, ReplayGain, and speed-adjusted audio are always honestly labeled Non-Bit-Perfect. Exclusive USB UAC2 DAC transport is never mocked.",
+                                            fontSize = 12.sp,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsCategory.LIBRARY -> {
+                            item {
+                                val lossless = state.tracks.count { it.qualityTier.contains("Lossless", ignoreCase = true) }
+                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                                        Column {
+                                            Text("${state.tracks.size}", style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary)
+                                            Text("Indexed Tracks", fontSize = 11.5.sp, color = palette.textSecondary)
+                                        }
+                                        Column {
+                                            Text("$lossless", style = MaterialTheme.typography.headlineMedium, color = palette.accent)
+                                            Text("Verified Lossless", fontSize = 11.5.sp, color = palette.textSecondary)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = onScanLibrary,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (state.isScanning) "Scanning…" else "Rescan Full Device Library (No Limit)", fontWeight = FontWeight.SemiBold)
+                                    }
+                                    state.scanStatus?.let {
+                                        Text(it, fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.secondaryAccent)
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsCategory.ACCOUNTS -> {
+                            item {
+                                var ytmUserDraft by remember(state.youtubeMusicUsername) { mutableStateOf(state.youtubeMusicUsername) }
+                                var ytmCookieDraft by remember { mutableStateOf("") }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    // YouTube Music & InnerTubeX Engine
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = 16.dp).padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        SettingsToggleRow(
+                                            title = "YouTube Music & InnerTubeX Engine",
+                                            subtitle = if (state.youtubeMusicConnected) "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }}) · ${state.youtubeMusicResolverClient}" else "Connect session for Supermix, Quick Picks & Video matching",
+                                            checked = state.youtubeMusicConnected,
+                                            onCheckedChange = {
+                                                controller.updateAccountSettings(
+                                                    youtubeMusicConnected = it,
+                                                    youtubeMusicUsername = ytmUserDraft.ifBlank { "listener@lokal.audio" }
+                                                )
+                                            }
+                                        )
+                                        OutlinedTextField(
+                                            value = ytmUserDraft,
+                                            onValueChange = { ytmUserDraft = it },
+                                            placeholder = { Text("YouTube handle or email", fontSize = 12.5.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        OutlinedTextField(
+                                            value = ytmCookieDraft,
+                                            onValueChange = { ytmCookieDraft = it },
+                                            placeholder = { Text("SAPISID / Cookie session (stored locally, never logged)", fontSize = 12.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        SettingsPillChoiceRow(
+                                            title = "InnerTube Resolver Client",
+                                            subtitle = "Client profile for stream & video resolution",
+                                            options = listOf("InnerTubeX", "WEB_REMIX", "IOS_MUSIC", "TV_EMBEDDED").map { it to it },
+                                            selected = state.youtubeMusicResolverClient,
+                                            onSelect = { controller.updateAccountSettings(youtubeMusicResolverClient = it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "PO-Token / EJS Cipher Solver",
+                                            subtitle = "Enable stream signature & PO-Token recovery pipeline",
+                                            checked = state.youtubeMusicPoTokenSolver,
+                                            onCheckedChange = { controller.updateAccountSettings(youtubeMusicPoTokenSolver = it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Match Official Music Videos",
+                                            subtitle = "Enable contextual Video pill in Full Player for matched tracks",
+                                            checked = state.youtubeMusicMatchVideos,
+                                            onCheckedChange = { controller.updateAccountSettings(youtubeMusicMatchVideos = it) }
+                                        )
+                                        Button(
+                                            onClick = {
+                                                controller.updateAccountSettings(
+                                                    youtubeMusicConnected = true,
+                                                    youtubeMusicUsername = ytmUserDraft.trim().ifBlank { "listener@lokal.audio" }
+                                                )
+                                                ytmCookieDraft = ""
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text("Save YTM Session", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                        }
+                                    }
+
+                                    SettingsToggleRow(
+                                        title = "Spotify",
+                                        subtitle = if (state.spotifyConnected) "Connected · Mixed for You active in Discovery" else "Not linked",
+                                        checked = state.spotifyConnected,
+                                        onCheckedChange = { controller.updateAccountSettings(spotifyConnected = it, spotifyUsername = "lokal.user") }
+                                    )
+                                    SettingsToggleRow(
+                                        title = "Last.fm Scrobbling",
+                                        subtitle = if (state.lastFmConnected) "Connected · Taste Matches active" else "Not linked",
+                                        checked = state.lastFmConnected,
+                                        onCheckedChange = { controller.updateAccountSettings(lastFmConnected = it, lastFmUsername = "lokal_listener") }
+                                    )
+                                    SettingsToggleRow(
+                                        title = "ListenBrainz",
+                                        subtitle = if (state.listenBrainzConnected) "Connected · Weekly Jams active" else "Not linked",
+                                        checked = state.listenBrainzConnected,
+                                        onCheckedChange = { controller.updateAccountSettings(listenBrainzConnected = it, listenBrainzUsername = "lokal_hifi") }
+                                    )
+                                    HorizontalDivider(color = palette.border)
+                                    SettingsToggleRow(
+                                        title = "Lokal Link LAN Auto-Discovery",
+                                        subtitle = "Listen for Lokal Desktop UDP beacons on port 47832 at startup",
+                                        checked = state.linkAutoDiscovery,
+                                        onCheckedChange = { controller.setLinkAutoDiscovery(it) }
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsCategory.ABOUT -> {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.lokal_icon),
+                                            contentDescription = "Lokal",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(12.dp))
+                                        )
+                                        Column {
+                                            Text("Lokal Native 2.0.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text(
+                                                "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
+                                                fontSize = 12.sp,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "1:1 Lokal Studio Acoustic Design System: Cal Sans + DM Mono typography, 6 themes, Apple Cover Flow, Tablet Split-Stage, High-Chroma Atmospheric Blur, Rotating CD, Space Mode lyrics, unbounded Rust SQLite library, and honest signal path transparency.",
+                                        fontSize = 13.sp,
+                                        color = palette.textSecondary
+                                    )
+                                    Text("License: GPL-3.0 · Package: com.lokal.music.native", fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.textMuted)
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
-
-        // Smart Shuffle Engine & Cooldown Reset
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 20.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.Shuffle, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                    Text("Smart Continuous Shuffle", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                }
-                Text(
-                    "Adaptive exponential-race weighting scales cooldown to your library size (up to 60 songs) with O(N) artist de-clumping and instant skip cooldown.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = state.shuffleStatusMessage ?: if (state.shuffleEnabled) "Status: Active" else "Status: Ready",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.secondaryAccent
-                    )
-                    OutlinedButton(
-                        onClick = { controller.resetShuffleCooldown() },
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Reset Shuffle Cooldown", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        // Playback Speed & Sleep Timer
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 20.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Playback Speed (${"%.2fx".format(state.playbackSpeed)})", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                        val selected = abs(state.playbackSpeed - spd) < 0.01f
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) palette.accent else palette.surfaceElevated)
-                                .clickable { controller.setPlaybackSpeed(spd) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "${"%.2g".format(spd)}×",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) Color(0xFF0A0A0F) else palette.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-
-                val timerLabel = state.sleepTimerRemainingSec?.let { "${it / 60}m ${it % 60}s remaining" } ?: "Off"
-                Text("Sleep Timer ($timerLabel)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(null to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
-                        val selected = (mins == null && state.sleepTimerRemainingSec == null)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) palette.accent else palette.surfaceElevated)
-                                .clickable { controller.setSleepTimerMinutes(mins) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) Color(0xFF0A0A0F) else palette.textSecondary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Opt-In Online Lyrics, Lokal Link Auto-Discovery & Honest Signal Path Policy
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 20.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text("Auto-Fetch Synced Lyrics", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        Text(
-                            "Opt-in lookup via BetterLyrics TTML / LyricsPlus / LRCLIB (cached in SQLite)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                    Switch(checked = state.lyricsAutoFetch, onCheckedChange = { controller.setLyricsAutoFetch(it) })
-                }
-
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text("Lokal Link LAN Auto-Discovery", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        Text(
-                            "Listen for Lokal Desktop UDP beacons on port 47832 at startup",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                    Switch(checked = state.linkAutoDiscovery, onCheckedChange = { controller.setLinkAutoDiscovery(it) })
-                }
-
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-
-                Text("Honest Signal Path Policy", style = MaterialTheme.typography.titleMedium, color = palette.warning)
-                Text(
-                    "Lokal Native Android plays through Media3 ExoPlayer routed via the Android OS audio mixer (AudioFlinger). OS-mixed and EQ/speed-processed playback is always honestly labeled Non-Bit-Perfect. USB UAC2 exclusive DAC transport is never mocked.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-            }
-        }
-
-        // About
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 20.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text("Lokal Native 1.1.0", style = MaterialTheme.typography.titleLarge, color = palette.accent)
-                Text(
-                    "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "unavailable"} · Jetpack Compose + Media3 · 16 KB Page Aligned",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-                Text("License: GPL-3.0 · Side-by-side ID: com.lokal.music.native", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
             }
         }
     }
 }
 
 @Composable
-private fun RecapMetric(label: String, value: String) {
+private fun SectionEyebrow(label: String) {
     val palette = LocalLokalPalette.current
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, fontWeight = FontWeight.Bold)
-        Text(label, fontSize = 11.sp, color = palette.textSecondary)
+    Text(
+        text = label,
+        fontFamily = DMMonoFontFamily,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = palette.textSecondary
+    )
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Text(subtitle, fontSize = 12.sp, color = palette.textSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = palette.accent,
+                checkedThumbColor = palette.onAccent
+            )
+        )
+    }
+}
+
+@Composable
+private fun <T> SettingsPillChoiceRow(
+    title: String,
+    subtitle: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Text(subtitle, fontSize = 12.sp, color = palette.textSecondary)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            options.forEach { (value, label) ->
+                val active = value == selected
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) palette.accent else palette.surfaceElevated)
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (active) palette.onAccent else palette.textSecondary
+                    )
+                }
+            }
+        }
     }
 }
