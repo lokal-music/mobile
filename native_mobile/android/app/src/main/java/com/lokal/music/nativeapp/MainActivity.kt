@@ -5,34 +5,37 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,17 +43,18 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.model.HomeMode
+import com.lokal.music.nativeapp.model.LayoutMode
+import com.lokal.music.nativeapp.model.PrimaryTab
+import com.lokal.music.nativeapp.model.Track
+import com.lokal.music.nativeapp.ui.components.MobileGlassDock
+import com.lokal.music.nativeapp.ui.components.TabletFloatingPlayerBar
+import com.lokal.music.nativeapp.ui.components.TabletNavRail
 import com.lokal.music.nativeapp.ui.screens.*
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.LokalNativeTheme
-import com.lokal.music.nativeapp.ui.theme.liquidGlass
-
-private enum class NavDestination(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Default.Home),
-    LIBRARY("Library", Icons.Default.LibraryMusic),
-    DEVICES("Devices", Icons.Default.Devices),
-    SETTINGS("Recap", Icons.Default.Settings)
-}
+import com.lokal.music.nativeapp.ui.theme.LokalSpringEasing
+import com.lokal.music.nativeapp.ui.theme.lokalSurface2
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: PlayerController
@@ -63,7 +67,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
-            LokalNativeTheme(accentTheme = state.accentTheme) {
+            LaunchedEffect(state.themeId.isLight) {
+                val style = if (state.themeId.isLight) {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            LokalNativeTheme(
+                themeId = state.themeId,
+                accentHex = state.accentHex,
+                renderingBudget = state.renderingBudget
+            ) {
                 LokalNativeRoot(controller = controller)
             }
         }
@@ -77,14 +93,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LokalNativeRoot(controller: PlayerController) {
     val context = LocalContext.current
+    val config = LocalConfiguration.current
     val state by controller.state.collectAsStateWithLifecycle()
     val palette = LocalLokalPalette.current
 
-    var currentTab by remember { mutableStateOf(NavDestination.HOME) }
+    val isTablet = when (state.layoutMode) {
+        LayoutMode.TABLET -> true
+        LayoutMode.MOBILE -> false
+        LayoutMode.ADAPTIVE -> config.screenWidthDp >= 768
+    }
+
+    var currentTab by remember { mutableStateOf(PrimaryTab.HOME) }
+    var homeMode by remember { mutableStateOf(HomeMode.LOCAL) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var initialSettingsCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
     var nowPlayingExpanded by remember { mutableStateOf(false) }
+    var pendingLibraryAlbum by remember { mutableStateOf<String?>(null) }
+    var pendingLibraryArtist by remember { mutableStateOf<String?>(null) }
+    var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -95,18 +125,21 @@ private fun LokalNativeRoot(controller: PlayerController) {
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            controller.scanDeviceLibrary()
-        }
+        if (granted) controller.scanDeviceLibrary()
     }
 
     fun requestScanWithPermission() {
         val granted = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            controller.scanDeviceLibrary()
-        } else {
-            permissionLauncher.launch(audioPermission)
-        }
+        if (granted) controller.scanDeviceLibrary() else permissionLauncher.launch(audioPermission)
+    }
+
+    fun openSettings(category: SettingsCategory = SettingsCategory.APPEARANCE) {
+        initialSettingsCategory = category
+        settingsOpen = true
+    }
+
+    BackHandler(enabled = settingsOpen && !nowPlayingExpanded) {
+        settingsOpen = false
     }
 
     Box(
@@ -114,102 +147,142 @@ private fun LokalNativeRoot(controller: PlayerController) {
             .fillMaxSize()
             .background(palette.obsidianBg)
     ) {
-        // Active Tab Canvas (edge-to-edge, scrolls cleanly behind floating glass chrome)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            AnimatedContent(
-                targetState = currentTab,
-                transitionSpec = {
-                    val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                    val easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
-                    (slideInHorizontally(
-                        animationSpec = tween(durationMillis = 330, easing = easing)
-                    ) { width -> direction * width } + fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(
-                            animationSpec = tween(durationMillis = 330, easing = easing)
-                        ) { width -> -direction * width } + fadeOut(tween(170)))
-                },
-                label = "directionalTabTransition"
-            ) { tab ->
-                when (tab) {
-                    NavDestination.HOME -> HomeScreen(
-                        state = state,
-                        onScanLibrary = { requestScanWithPermission() },
-                        onOpenDevices = { currentTab = NavDestination.DEVICES },
-                        onOpenRecap = { currentTab = NavDestination.SETTINGS },
-                        onResumeOrPlay = {
-                            if (state.currentTrack != null) {
-                                controller.togglePlayPause()
-                            } else if (state.recentlyPlayed.isNotEmpty()) {
-                                controller.playQueue(state.recentlyPlayed, 0, source = "Recently Played")
-                            } else if (state.tracks.isNotEmpty()) {
-                                controller.playQueue(state.tracks, 0, source = "Library")
-                            }
-                        },
-                        onSmartShuffleAll = {
-                            if (state.tracks.isNotEmpty()) {
-                                controller.playSmartShuffled(state.tracks, source = "Smart Shuffle All")
-                            }
-                        },
-                        onPlayTracks = { list, idx, src -> controller.playQueue(list, idx, source = src) },
-                        onToggleLike = { controller.toggleLike(it) },
-                        onPlayNext = { controller.playNext(it) },
-                        onAddToQueue = { controller.addToQueue(it) },
-                        onSetShelfVisible = { id, visible -> controller.setShelfVisible(id, visible) }
-                    )
-                    NavDestination.LIBRARY -> LibraryScreen(
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Tablet Left Compact Frosted Navigation Rail (≥ 768dp)
+            if (isTablet) {
+                TabletNavRail(
+                    activeTab = currentTab,
+                    settingsOpen = settingsOpen,
+                    hasLinkActivity = state.remoteState.connected || state.discoveredDevices.isNotEmpty(),
+                    onSelectTab = {
+                        settingsOpen = false
+                        currentTab = it
+                    },
+                    onSmartShuffle = {
+                        if (state.tracks.isNotEmpty()) {
+                            controller.playSmartShuffled(state.tracks, source = "Smart Shuffle")
+                        }
+                    },
+                    onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) }
+                )
+            }
+
+            // Main Content Canvas
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+            ) {
+                if (settingsOpen) {
+                    SettingsScreen(
                         state = state,
                         controller = controller,
-                        onScanLibrary = { requestScanWithPermission() }
+                        isTablet = isTablet,
+                        initialCategory = initialSettingsCategory,
+                        onScanLibrary = { requestScanWithPermission() },
+                        onClose = { settingsOpen = false }
                     )
-                    NavDestination.DEVICES -> LinkDevicesScreen(
+                } else {
+                    Crossfade(
+                        targetState = currentTab,
+                        animationSpec = tween(durationMillis = 220, easing = LokalSpringEasing),
+                        label = "tabCrossfade"
+                    ) { tab ->
+                        when (tab) {
+                            PrimaryTab.HOME -> HomeScreen(
+                                state = state,
+                                homeMode = homeMode,
+                                onChangeHomeMode = { homeMode = it },
+                                onScanLibrary = { requestScanWithPermission() },
+                                onOpenSettings = { cat -> openSettings(cat) },
+                                onPlayTracks = { list, idx, src -> controller.playQueue(list, idx, source = src) },
+                                onSmartShuffle = { pool, src -> controller.playSmartShuffled(pool, source = src) },
+                                onToggleLike = { controller.toggleLike(it) },
+                                onPlayNext = { controller.playNext(it) },
+                                onAddToQueue = { controller.addToQueue(it) },
+                                onAddToPlaylist = { trackForAddToPlaylist = it },
+                                onOpenAlbum = { albumName ->
+                                    pendingLibraryAlbum = albumName
+                                    pendingLibraryArtist = null
+                                    currentTab = PrimaryTab.LIBRARY
+                                },
+                                onToggleDiscoveryProvider = { controller.toggleDiscoveryProvider(it) },
+                                onToggleDiscoveryShelf = { controller.toggleDiscoveryShelf(it) },
+                                onToggleFollowArtist = { controller.toggleFollowArtist(it) },
+                                onUpdateFlowConfig = { controller.updateFlowConfig(it) },
+                                onSaveFlowPlaylist = { name, tracks -> controller.saveTracksAsPlaylist(name, tracks) }
+                            )
+
+                            PrimaryTab.LIBRARY -> LibraryScreen(
+                                state = state,
+                                controller = controller,
+                                isTablet = isTablet,
+                                initialAlbumName = pendingLibraryAlbum,
+                                initialArtistName = pendingLibraryArtist,
+                                onConsumeInitialNav = {
+                                    pendingLibraryAlbum = null
+                                    pendingLibraryArtist = null
+                                },
+                                onScanLibrary = { requestScanWithPermission() },
+                                onOpenSettings = { openSettings(SettingsCategory.LIBRARY) },
+                                onAddToPlaylist = { trackForAddToPlaylist = it }
+                            )
+
+                            PrimaryTab.SEARCH -> SearchScreen(
+                                state = state,
+                                controller = controller,
+                                onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) },
+                                onAddToPlaylist = { trackForAddToPlaylist = it },
+                                onViewAlbum = { albumName ->
+                                    pendingLibraryAlbum = albumName
+                                    currentTab = PrimaryTab.LIBRARY
+                                }
+                            )
+
+                            PrimaryTab.YOU -> YouRecapScreen(
+                                state = state,
+                                controller = controller,
+                                onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) }
+                            )
+                        }
+                    }
+                }
+
+                // Tablet Floating Optical-Glass Player Bar
+                if (isTablet && state.currentTrack != null && !nowPlayingExpanded) {
+                    TabletFloatingPlayerBar(
                         state = state,
-                        controller = controller
-                    )
-                    NavDestination.SETTINGS -> SettingsScreen(
-                        state = state,
-                        controller = controller
+                        onTogglePlayPause = { controller.togglePlayPause() },
+                        onPrev = { controller.previousTrack() },
+                        onNext = { controller.nextTrack() },
+                        onToggleLike = { controller.toggleLike(it) },
+                        onOpenFullPlayer = { nowPlayingExpanded = true },
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
             }
         }
 
-        // Floating Liquid Glass Chrome Stack (Mini-Player Capsule + Pill Navigation Dock)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            AnimatedVisibility(
-                visible = state.currentTrack != null && !nowPlayingExpanded,
-                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
-            ) {
-                FloatingMiniPlayer(
-                    state = state,
-                    onExpand = { nowPlayingExpanded = true },
-                    onTogglePlayPause = { controller.togglePlayPause() },
-                    onNext = { controller.nextTrack() }
-                )
-            }
-
-            // Floating Pill Bottom Navigation Dock (Liquid Glass)
-            FloatingPillNavDock(
-                currentTab = currentTab,
-                hasDiscoveredOrConnectedDesktop = state.remoteState.connected || state.discoveredDevices.isNotEmpty(),
-                isDesktopConnected = state.remoteState.connected,
-                onSelect = { currentTab = it }
+        // Mobile Optical Liquid Glass Dock + Mini-Player
+        if (!isTablet) {
+            MobileGlassDock(
+                activeTab = currentTab,
+                settingsOpen = settingsOpen,
+                state = state,
+                nowPlayingExpanded = nowPlayingExpanded,
+                onSelectTab = {
+                    settingsOpen = false
+                    currentTab = it
+                },
+                onTogglePlayPause = { controller.togglePlayPause() },
+                onNext = { controller.nextTrack() },
+                onOpenFullPlayer = { nowPlayingExpanded = true },
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
 
-        // Full-Screen Spring Now Playing Stage Overlay
+        // Full-Screen Spring Now Playing Stage Overlay (Mobile + Tablet Split-Stage)
         AnimatedVisibility(
             visible = nowPlayingExpanded,
             enter = slideInVertically(
@@ -218,85 +291,121 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     stiffness = Spring.StiffnessMediumLow
                 ),
                 initialOffsetY = { it }
-            ) + fadeIn(),
+            ) + fadeIn(tween(220)),
             exit = slideOutVertically(
                 animationSpec = spring(stiffness = Spring.StiffnessMedium),
                 targetOffsetY = { it }
-            ) + fadeOut()
+            ) + fadeOut(tween(180))
         ) {
             NowPlayingFullSheet(
                 state = state,
                 controller = controller,
+                isTablet = isTablet,
                 onCollapse = { nowPlayingExpanded = false },
-                onOpenDevices = {
+                onNavigateToAlbum = { albumName ->
                     nowPlayingExpanded = false
-                    currentTab = NavDestination.DEVICES
+                    settingsOpen = false
+                    pendingLibraryAlbum = albumName
+                    pendingLibraryArtist = null
+                    currentTab = PrimaryTab.LIBRARY
+                },
+                onNavigateToArtist = { artistName ->
+                    nowPlayingExpanded = false
+                    settingsOpen = false
+                    pendingLibraryArtist = artistName
+                    pendingLibraryAlbum = null
+                    currentTab = PrimaryTab.LIBRARY
+                },
+                onAddToPlaylist = { trackForAddToPlaylist = it },
+                onOpenLinkTab = {
+                    nowPlayingExpanded = false
+                    settingsOpen = false
+                    currentTab = PrimaryTab.YOU
                 }
             )
         }
     }
-}
 
-@Composable
-private fun FloatingPillNavDock(
-    currentTab: NavDestination,
-    hasDiscoveredOrConnectedDesktop: Boolean,
-    isDesktopConnected: Boolean,
-    onSelect: (NavDestination) -> Unit
-) {
-    val palette = LocalLokalPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(cornerRadius = 32.dp)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        NavDestination.entries.forEach { dest ->
-            val selected = currentTab == dest
-            val interactionSource = remember { MutableInteractionSource() }
-            Row(
+    // Shared Add-to-Playlist Sheet
+    trackForAddToPlaylist?.let { targetTrack ->
+        var newName by remember { mutableStateOf("") }
+        ModalBottomSheet(
+            onDismissRequest = { trackForAddToPlaylist = null },
+            containerColor = palette.surfaceCard,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border2) }
+        ) {
+            Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(if (selected) palette.accent else Color.Transparent)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = { onSelect(dest) }
-                    )
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box {
-                    Icon(
-                        imageVector = dest.icon,
-                        contentDescription = dest.label,
-                        tint = if (selected) Color(0xFF0A0A0F) else palette.textSecondary,
-                        modifier = Modifier.size(20.dp)
+                Text("Add to Playlist", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                Text(
+                    "${targetTrack.title} · ${targetTrack.artist}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                    maxLines = 1
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        placeholder = { Text("New playlist name", color = palette.textMuted, fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
                     )
-                    if (dest == NavDestination.DEVICES && hasDiscoveredOrConnectedDesktop && !selected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 3.dp, y = (-2).dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (isDesktopConnected) palette.success else palette.accent)
-                        )
+                    Button(
+                        onClick = {
+                            if (newName.isNotBlank()) {
+                                controller.saveTracksAsPlaylist(newName, listOf(targetTrack))
+                                trackForAddToPlaylist = null
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Create", fontWeight = FontWeight.SemiBold)
                     }
                 }
-                if (selected) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = dest.label,
-                        color = Color(0xFF0A0A0F),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+
+                if (state.playlists.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(state.playlists, key = { it.id }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lokalSurface2(cornerRadius = 12.dp)
+                                    .clickable {
+                                        controller.addTrackToPlaylist(pl.id, targetTrack.id)
+                                        trackForAddToPlaylist = null
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    Text(pl.name, color = palette.textPrimary, fontWeight = FontWeight.Medium)
+                                }
+                                Text("${pl.trackCount} songs", fontSize = 12.sp, color = palette.textSecondary)
+                            }
+                        }
+                    }
                 }
             }
         }
