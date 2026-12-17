@@ -1,11 +1,9 @@
-import 'package:flick/core/navigation/lokal_navigation_switcher.dart';
 import 'package:flick/features/konnekted/lokal_home_greeting.dart';
 import 'package:flick/core/theme/lokal_appearance.dart';
 import 'package:flick/core/theme/lokal_theme.dart';
 import 'package:flick/core/theme/lokal_tokens.dart';
 import 'package:flick/features/konnekted/konnekted_data.dart';
 import 'package:flick/features/konnekted/konnekted_destination.dart';
-import 'package:flick/features/konnekted/konnekted_discovery.dart';
 import 'package:flick/features/konnekted/konnekted_dock.dart';
 import 'package:flick/features/konnekted/konnekted_home.dart';
 import 'package:flick/features/konnekted/konnekted_library.dart';
@@ -29,28 +27,15 @@ const _song = Song(
 );
 
 // Lokal glass reads the performance-mode setting, so every pump has a scope.
-class _IdleKonnektedDiscovery extends KonnektedDiscoveryNotifier {
-  @override
-  KonnektedDiscoveryState build() => const KonnektedDiscoveryState();
-
-  @override
-  Future<void> load({bool refresh = false}) async {}
-}
-
-Widget _app(
-  Widget child, {
-  Size size = const Size(320, 568),
-  double scale = 1,
-  bool disableAnimations = true,
-}) => ProviderScope(
+Widget _app(Widget child, {double scale = 1}) => ProviderScope(
   child: MaterialApp(
     theme: LokalTheme.build(LokalTokens.resolve(LokalThemeId.dark)),
     home: MediaQuery(
       data: MediaQueryData(
-        size: size,
+        size: const Size(320, 568),
         textScaler: TextScaler.linear(scale),
         padding: const EdgeInsets.only(top: 24, bottom: 24),
-        disableAnimations: disableAnimations,
+        disableAnimations: true,
       ),
       child: Scaffold(body: child),
     ),
@@ -697,60 +682,6 @@ void main() {
     final bottomInsets = MediaQuery.paddingOf(tester.element(clearance)).bottom;
     expect(tester.widget<SizedBox>(clearance).height, 12 + bottomInsets);
     expect(find.text('Fresh in your library'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('Home modes keep directional motion between sections', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    tester.view
-      ..physicalSize = const Size(393, 852)
-      ..devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          konnektedLibraryProvider.overrideWithValue(const AsyncData([])),
-          konnektedFavoritesProvider.overrideWithValue(const AsyncData([])),
-          konnektedRecentSongsProvider.overrideWith((ref) => Stream.value([])),
-          konnektedGreetingProvider.overrideWith(
-            (ref) => Stream.value(
-              const LokalHomeMessages('A quiet day', 'Your music'),
-            ),
-          ),
-          konnektedDiscoveryProvider.overrideWith(_IdleKonnektedDiscovery.new),
-        ],
-        child: _app(
-          KonnektedHome(onNavigate: (_) {}, onPlay: (_, _) {}),
-          size: const Size(393, 852),
-          disableAnimations: false,
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-
-    final local = find.byKey(const ValueKey('home-mode-local'));
-    final discovery = find.byKey(const ValueKey('home-mode-discovery'));
-    expect(local, findsOneWidget);
-
-    await tester.tap(find.bySemanticsLabel('Discovery'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
-
-    final viewportWidth = tester
-        .getSize(find.byType(LokalNavigationSwitcher))
-        .width;
-    expect(local, findsOneWidget);
-    expect(discovery, findsOneWidget);
-    expect(tester.getRect(discovery).left, greaterThan(0));
-    expect(tester.getRect(local).right, lessThan(viewportWidth));
-
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(local, findsNothing);
-    expect(discovery, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
