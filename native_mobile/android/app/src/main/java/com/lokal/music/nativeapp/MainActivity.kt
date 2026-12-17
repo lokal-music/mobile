@@ -142,7 +142,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                         onPlayTracks = { list, idx, src -> controller.playQueue(list, idx, source = src) },
                         onToggleLike = { controller.toggleLike(it) },
                         onPlayNext = { controller.playNext(it) },
-                        onAddToQueue = { controller.addToQueue(it) }
+                        onAddToQueue = { controller.addToQueue(it) },
+                        onSetShelfVisible = { id, visible -> controller.setShelfVisible(id, visible) }
                     )
                     NavDestination.LIBRARY -> LibraryScreen(
                         state = state,

@@ -65,6 +65,8 @@ data class LokalUiState(
     // Theme & Settings
     val accentTheme: AccentTheme = AccentTheme.ACID_LIME,
     val linkAutoDiscovery: Boolean = false,
+    val rotatingCd: Boolean = true,
+    val hiddenShelves: Set<String> = emptySet(),
 
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Handoff)
     val linkDiscoveryRunning: Boolean = false,
@@ -108,6 +110,9 @@ class PlayerController(
             val savedAccent = AccentTheme.fromId(core.getSetting("accent_theme"))
             val lyricsOptIn = core.getSetting("lyrics_auto_fetch") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
+            val rotatingCd = core.getSetting("rotating_cd") != "false"
+            val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val eqCatalog = core.eqCatalog()
             val tracks = core.listTracks()
             val recent = core.recentlyPlayed()
@@ -120,6 +125,8 @@ class PlayerController(
                     accentTheme = savedAccent,
                     lyricsAutoFetch = lyricsOptIn,
                     linkAutoDiscovery = linkAuto,
+                    rotatingCd = rotatingCd,
+                    hiddenShelves = hiddenShelves,
                     eqCatalog = eqCatalog,
                     tracks = tracks,
                     filteredTracks = tracks,
@@ -804,6 +811,22 @@ class PlayerController(
         _state.update { it.copy(accentTheme = theme) }
         scope.launch(Dispatchers.IO) {
             core.setSetting("accent_theme", theme.id)
+        }
+    }
+
+    fun setRotatingCd(enabled: Boolean) {
+        _state.update { it.copy(rotatingCd = enabled) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("rotating_cd", enabled.toString())
+        }
+    }
+
+    /** Home shelves can be hidden individually; keeps the Home screen from ever being fully empty of shelves via the UI guard. */
+    fun setShelfVisible(shelfId: String, visible: Boolean) {
+        val next = _state.value.hiddenShelves.let { if (visible) it - shelfId else it + shelfId }
+        _state.update { it.copy(hiddenShelves = next) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("hidden_shelves", next.joinToString(","))
         }
     }
 

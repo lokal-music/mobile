@@ -13,7 +13,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +39,7 @@ import com.lokal.music.nativeapp.ui.theme.liquidGlass
 import com.lokal.music.nativeapp.ui.theme.obsidianCard
 import java.util.Calendar
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: LokalUiState,
@@ -47,9 +51,11 @@ fun HomeScreen(
     onPlayTracks: (List<Track>, Int, String) -> Unit,
     onToggleLike: (String) -> Unit,
     onPlayNext: (Track) -> Unit,
-    onAddToQueue: (Track) -> Unit
+    onAddToQueue: (Track) -> Unit,
+    onSetShelfVisible: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val palette = LocalLokalPalette.current
+    var showShelfSheet by remember { mutableStateOf(false) }
     val greeting = remember {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
             in 5..11 -> "Good morning"
@@ -67,6 +73,47 @@ fun HomeScreen(
     }
     val desktopDiscovered = state.discoveredDevices.isNotEmpty()
     val desktopConnected = state.remoteState.connected
+
+    if (showShelfSheet) {
+        val shelves = listOf(
+            "mixes" to "Personal Mixes",
+            "recent" to "Recently Played",
+            "recap" to "Listening Recap strip"
+        )
+        ModalBottomSheet(
+            onDismissRequest = { showShelfSheet = false },
+            containerColor = Color(0xFF101018),
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.25f)) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text("Customize shelves", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text("Choose which shelves show on Home. At least one stays on.", fontSize = 12.sp, color = palette.textSecondary)
+                Spacer(Modifier.height(10.dp))
+                val visibleCount = shelves.count { it.first !in state.hiddenShelves }
+                shelves.forEach { (id, label) ->
+                    val visible = id !in state.hiddenShelves
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = visible,
+                            enabled = !(visible && visibleCount <= 1),
+                            onCheckedChange = { onSetShelfVisible(id, it) },
+                            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent)
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -115,6 +162,24 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Customize shelves
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(palette.surfaceCard)
+                            .border(1.dp, palette.cardBorderTop, CircleShape)
+                            .clickable { showShelfSheet = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Customize shelves",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
                     // Quick Scan button
                     Box(
                         modifier = Modifier
@@ -393,7 +458,7 @@ fun HomeScreen(
         }
 
         // Personal Mixes Horizontal Carousel
-        if (state.smartMixes.isNotEmpty()) {
+        if (state.smartMixes.isNotEmpty() && "mixes" !in state.hiddenShelves) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -427,7 +492,7 @@ fun HomeScreen(
         }
 
         // Recently Played Horizontal Shelf
-        if (state.recentlyPlayed.isNotEmpty()) {
+        if (state.recentlyPlayed.isNotEmpty() && "recent" !in state.hiddenShelves) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -477,7 +542,7 @@ fun HomeScreen(
         }
 
         // Quick Stats Strip (tap opens Recap)
-        item {
+        if ("recap" !in state.hiddenShelves) item {
             val recap = state.recap
             val topArtist = recap.topArtists.firstOrNull()?.artist ?: "Start listening"
             Row(

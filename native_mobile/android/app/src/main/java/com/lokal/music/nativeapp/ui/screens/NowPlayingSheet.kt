@@ -1,10 +1,14 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -42,6 +46,7 @@ import com.lokal.music.nativeapp.model.SignalPathVerdict
 import com.lokal.music.nativeapp.ui.components.FullBleedBlurredBackdrop
 import com.lokal.music.nativeapp.ui.components.QualityBadge
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
+import com.lokal.music.nativeapp.ui.components.RotatingCd
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.theme.*
 import kotlin.math.abs
@@ -150,6 +155,7 @@ fun NowPlayingFullSheet(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var spaceMode by remember { mutableStateOf(false) }
 
     val ambientColor = remember(track?.id, palette.accent) {
         ambientColorForSeed(track?.let { "${it.artist}:${it.album}" }, palette.accent)
@@ -214,6 +220,7 @@ fun NowPlayingFullSheet(
                 ) {
                     Text(
                         text = if (track?.isRemoteStream == true) "PLAYING FROM REMOTE DESKTOP"
+                        else if (track != null && track.album.isNotBlank()) "PLAYING FROM ALBUM"
                         else "PLAYING FROM ${state.playingFrom.uppercase()}",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -223,30 +230,25 @@ fun NowPlayingFullSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (track != null) {
-                        Spacer(Modifier.height(4.dp))
-                        // Tappable Quality + Honest Signal Path Pill
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                                .clickable { showSignalSheet = true }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            QualityBadge(track.qualityTier)
-                            Text(
-                                text = state.signalPath?.let {
-                                    if (it.isBitPerfect) "Exclusive" else "OS Mixed · Non-BP"
-                                } ?: "Signal Path",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.warning,
-                                maxLines = 1
-                            )
-                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (track.album.isNotBlank() && track.isRemoteStream != true) track.album else state.playingFrom,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                }
+
+                IconButton(onClick = onOpenDevices, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Default.Cast,
+                        contentDescription = "Output / Devices",
+                        tint = if (state.remoteState.connected) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
 
                 Box {
@@ -282,6 +284,21 @@ fun NowPlayingFullSheet(
                                 showMoreMenu = false
                                 stageMode = 0
                                 immersiveCover = !immersiveCover
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Album, null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
+                            text = {
+                                Text(
+                                    if (state.rotatingCd) "Rotating CD cover: On" else "Rotating CD cover: Off",
+                                    color = palette.textPrimary
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                stageMode = 0
+                                immersiveCover = false
+                                controller.setRotatingCd(!state.rotatingCd)
                             }
                         )
                         DropdownMenuItem(
@@ -377,50 +394,92 @@ fun NowPlayingFullSheet(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Bottom Quick-Action Bar (EQ · Speed · Sleep Timer · Devices/Handoff)
+                // Pill strip footer: scrollable, fully-rounded pills
                 val activeDeviceLabel = if (state.remoteState.connected) {
                     state.remoteState.deviceName.take(10)
                 } else {
-                    "This Phone"
+                    "Output"
                 }
                 val sleepBadge = state.sleepTimerRemainingSec?.let { "${(it + 59) / 60}m" }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 18.dp)
                         .padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     QuickActionPill(
+                        icon = Icons.Default.Lyrics,
+                        label = "Lyrics",
+                        active = stageMode == 1,
+                        onClick = {
+                            stageMode = if (stageMode == 1) 0 else 1
+                            if (stageMode == 1 && state.lyricsDocument == null) {
+                                track?.let { controller.loadLyricsForTrack(it) }
+                            }
+                        }
+                    )
+                    QuickActionPill(
+                        icon = Icons.Default.Fullscreen,
+                        label = "Space",
+                        active = spaceMode,
+                        onClick = {
+                            if (state.lyricsDocument == null) {
+                                track?.let { controller.loadLyricsForTrack(it) }
+                            }
+                            spaceMode = true
+                        }
+                    )
+                    QuickActionPill(
+                        icon = Icons.Default.QueueMusic,
+                        label = "Queue",
+                        badge = state.queue.size.takeIf { it > 0 }?.toString(),
+                        active = stageMode == 2,
+                        onClick = { stageMode = if (stageMode == 2) 0 else 2 }
+                    )
+                    QuickActionPill(
                         icon = Icons.Default.GraphicEq,
                         label = if (state.eqEnabled) "EQ On" else "EQ",
                         active = state.eqEnabled,
-                        onClick = { showEqSheet = true },
-                        modifier = Modifier.weight(1f)
+                        onClick = { showEqSheet = true }
                     )
                     QuickActionPill(
                         icon = Icons.Default.Speed,
                         label = "${"%.2g".format(state.playbackSpeed)}×",
                         active = abs(state.playbackSpeed - 1.0f) > 0.01f,
-                        onClick = { showSpeedSheet = true },
-                        modifier = Modifier.weight(1f)
+                        onClick = { showSpeedSheet = true }
                     )
                     QuickActionPill(
                         icon = Icons.Default.Bedtime,
                         label = sleepBadge ?: "Sleep",
                         active = sleepBadge != null,
-                        onClick = { showSleepSheet = true },
-                        modifier = Modifier.weight(1f)
+                        onClick = { showSleepSheet = true }
+                    )
+                    QuickActionPill(
+                        icon = Icons.Default.Insights,
+                        label = "Signal",
+                        active = state.signalPath?.isBitPerfect == true,
+                        onClick = { showSignalSheet = true }
                     )
                     QuickActionPill(
                         icon = Icons.Default.Devices,
                         label = activeDeviceLabel,
                         active = state.remoteState.connected,
-                        onClick = onOpenDevices,
-                        modifier = Modifier.weight(1.3f)
+                        onClick = onOpenDevices
                     )
                 }
             }
+        }
+
+        // Space Mode: immersive cinema-subtitle lyrics layer
+        if (spaceMode && track != null) {
+            SpaceModeOverlay(
+                state = state,
+                controller = controller,
+                ambientColor = ambientColor,
+                onExit = { spaceMode = false }
+            )
         }
     }
 
@@ -611,22 +670,41 @@ private fun CoverStageContent(
                         modifier = Modifier
                             .size(framedSide)
                             .scale(artScale)
-                            .shadow(
-                                elevation = if (state.isPlaying) 26.dp else 10.dp,
-                                shape = RoundedCornerShape(22.dp),
-                                ambientColor = ambientColor,
-                                spotColor = ambientColor
+                            .then(
+                                if (state.rotatingCd) Modifier else Modifier.shadow(
+                                    elevation = if (state.isPlaying) 26.dp else 10.dp,
+                                    shape = RoundedCornerShape(22.dp),
+                                    ambientColor = ambientColor,
+                                    spotColor = ambientColor
+                                )
                             )
                             .clickable(onClick = onToggleImmersive),
                         contentAlignment = Alignment.Center
                     ) {
-                        ResponsiveTrackArtwork(
-                            artworkUri = track.artworkUri,
-                            cornerRadius = 22.dp,
-                            seed = "${track.artist}:${track.album}",
-                            showBorder = true,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        if (state.rotatingCd) {
+                            RotatingCd(
+                                spinning = state.isPlaying,
+                                holeColor = palette.obsidianBg,
+                                shadowColor = ambientColor,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                ResponsiveTrackArtwork(
+                                    artworkUri = track.artworkUri,
+                                    cornerRadius = 0.dp,
+                                    seed = "${track.artist}:${track.album}",
+                                    showBorder = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        } else {
+                            ResponsiveTrackArtwork(
+                                artworkUri = track.artworkUri,
+                                cornerRadius = 22.dp,
+                                seed = "${track.artist}:${track.album}",
+                                showBorder = true,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }
@@ -968,7 +1046,8 @@ private fun QuickActionPill(
     label: String,
     active: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badge: String? = null
 ) {
     val palette = LocalLokalPalette.current
     Row(
@@ -981,7 +1060,7 @@ private fun QuickActionPill(
                 RoundedCornerShape(50)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1000,7 +1079,232 @@ private fun QuickActionPill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        if (badge != null) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.accent)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(badge, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0A0A0F), maxLines = 1)
+            }
+        }
     }
+}
+
+@Composable
+private fun SpaceModeOverlay(
+    state: LokalUiState,
+    controller: PlayerController,
+    ambientColor: Color,
+    onExit: () -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    val track = state.currentTrack ?: return
+    var controlsVisible by remember { mutableStateOf(true) }
+    BackHandler(onBack = onExit)
+
+    val coverScale by animateFloatAsState(
+        targetValue = if (state.isPlaying) 1.0f else 0.92f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "spaceCoverScale"
+    )
+    val playPadWidth by animateDpAsState(
+        targetValue = if (state.isPlaying) 104.dp else 78.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "spacePlayPadWidth"
+    )
+    val playPadRadius by animateDpAsState(
+        targetValue = if (state.isPlaying) 30.dp else 39.dp,
+        label = "spacePlayPadRadius"
+    )
+
+    val doc = state.lyricsDocument
+    val lines = doc?.lines.orEmpty()
+    val activeIdx = state.activeLyricLineIndex?.takeIf { it in lines.indices }
+    val activeText = when {
+        state.lyricsLoading -> "Loading lyrics…"
+        activeIdx != null -> lines[activeIdx].text
+        lines.isNotEmpty() -> ""
+        else -> track.title
+    }
+    val nextText = when {
+        activeIdx != null -> lines.getOrNull(activeIdx + 1)?.text.orEmpty()
+        lines.isNotEmpty() -> lines.firstOrNull()?.text.orEmpty()
+        else -> track.artist
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.obsidianBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { controlsVisible = !controlsVisible }
+    ) {
+        FullBleedBlurredBackdrop(
+            artworkUri = track.artworkUri,
+            ambientColor = ambientColor,
+            isPlaying = state.isPlaying,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = controlsVisible,
+                    modifier = Modifier.align(Alignment.CenterStart)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                            .clickable(onClick = onExit)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Close, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exit Space", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                ResponsiveTrackArtwork(
+                    artworkUri = track.artworkUri,
+                    cornerRadius = 22.dp,
+                    seed = "${track.artist}:${track.album}",
+                    showBorder = true,
+                    modifier = Modifier
+                        .size(168.dp)
+                        .scale(coverScale)
+                        .shadow(22.dp, RoundedCornerShape(22.dp), ambientColor = ambientColor, spotColor = ambientColor)
+                )
+                Spacer(Modifier.height(34.dp))
+                Text(
+                    text = activeText,
+                    color = palette.textPrimary,
+                    fontSize = 28.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = nextText,
+                    color = palette.textPrimary.copy(alpha = 0.42f),
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (lines.isEmpty() && !state.lyricsLoading) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "No synced lyrics for this track",
+                        color = palette.textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = controlsVisible) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val duration = state.durationMs.coerceAtLeast(1L)
+                    var dragging by remember(track.id) { mutableStateOf<Float?>(null) }
+                    val value = dragging ?: (state.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                    Slider(
+                        value = value,
+                        onValueChange = { dragging = it },
+                        onValueChangeFinished = {
+                            dragging?.let { controller.seekTo((it * duration).toLong()) }
+                            dragging = null
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.textPrimary,
+                            activeTrackColor = palette.accent,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+                        )
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SpacePad(width = 78.dp, radius = 26.dp, onClick = { controller.previousTrack() }) {
+                            Icon(Icons.Default.SkipPrevious, "Previous", tint = palette.textPrimary, modifier = Modifier.size(30.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(playPadWidth)
+                                .height(78.dp)
+                                .clip(RoundedCornerShape(playPadRadius))
+                                .background(palette.accent)
+                                .clickable { controller.togglePlayPause() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                "Play/Pause",
+                                tint = Color(0xFF0A0A0F),
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                        SpacePad(width = 78.dp, radius = 26.dp, onClick = { controller.nextTrack() }) {
+                            Icon(Icons.Default.SkipNext, "Next", tint = palette.textPrimary, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+            Text(
+                text = "Tap anywhere to hide or reveal controls",
+                fontSize = 11.sp,
+                color = palette.textMuted,
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpacePad(
+    width: androidx.compose.ui.unit.Dp,
+    radius: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .width(width)
+            .height(78.dp)
+            .clip(RoundedCornerShape(radius))
+            .background(Color.White.copy(alpha = 0.10f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(radius))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { content() }
 }
 
 @Composable
