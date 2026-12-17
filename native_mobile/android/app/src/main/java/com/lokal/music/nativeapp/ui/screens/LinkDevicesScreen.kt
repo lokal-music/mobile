@@ -263,7 +263,7 @@ fun LinkDevicesScreen(
                                 enabled = !state.isHandoffBusy,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = palette.accent,
-                                    contentColor = Color(0xFF0A0A0F)
+                                    contentColor = palette.onAccent
                                 ),
                                 shape = RoundedCornerShape(50),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -366,7 +366,7 @@ fun LinkDevicesScreen(
                             Icon(
                                 if (rs.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = "Toggle Desktop Play",
-                                tint = Color(0xFF0A0A0F),
+                                tint = palette.onAccent,
                                 modifier = Modifier.size(30.dp)
                             )
                         }
@@ -414,7 +414,7 @@ fun LinkDevicesScreen(
                                     label,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color(0xFF0A0A0F) else palette.textSecondary,
+                                    color = if (selected) palette.onAccent else palette.textSecondary,
                                     maxLines = 1
                                 )
                             }
@@ -572,7 +572,7 @@ fun LinkDevicesScreen(
                             .background(palette.accent)
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text("Connect", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A0A0F))
+                        Text("Connect", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.onAccent)
                     }
                 }
             }
@@ -625,7 +625,7 @@ fun LinkDevicesScreen(
                         )
                         Button(
                             onClick = { controller.connectDesktop(manualHost, state.remotePin) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF0A0A0F)),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.fillMaxWidth()
                         ) {

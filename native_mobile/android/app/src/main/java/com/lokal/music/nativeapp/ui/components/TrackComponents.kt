@@ -1,8 +1,13 @@
 package com.lokal.music.nativeapp.ui.components
 
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,8 +20,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -30,14 +33,17 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.Track
+import com.lokal.music.nativeapp.model.formatTrackSpec
+import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
+import com.lokal.music.nativeapp.ui.theme.TabularNumStyle
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
 
 @Composable
 fun TrackArtwork(
     artworkUri: String?,
     size: Dp,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = 10.dp,
     seed: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -51,19 +57,18 @@ fun TrackArtwork(
             .background(
                 Brush.linearGradient(
                     listOf(
-                        tint.copy(alpha = 0.34f),
-                        palette.surfaceElevated,
-                        Color(0xFF101018)
+                        tint.copy(alpha = 0.36f),
+                        palette.surfaceElevated
                     )
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape),
+            .border(1.dp, palette.border, shape),
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = Icons.Default.MusicNote,
+            imageVector = Icons.Default.Album,
             contentDescription = null,
-            tint = tint.copy(alpha = 0.85f),
+            tint = Color.White.copy(alpha = 0.65f),
             modifier = Modifier.size(size * 0.40f)
         )
         if (!artworkUri.isNullOrBlank()) {
@@ -77,68 +82,13 @@ fun TrackArtwork(
     }
 }
 
-/**
- * Full-bleed edge-to-edge blurred artwork backdrop that flows continuously across the entire
- * viewport (never squeezed in the center), with a gentle vertical scrim for control legibility.
- */
-@Composable
-fun FullBleedBlurredBackdrop(
-    artworkUri: String?,
-    ambientColor: Color,
-    isPlaying: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalLokalPalette.current
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.obsidianBg)
-    ) {
-        // Edge-to-edge blurred album cover continuation (overscaled 1.24x so blur never vignettes inward)
-        if (!artworkUri.isNullOrBlank()) {
-            val artModifier = Modifier
-                .fillMaxSize()
-                .scale(1.24f)
-                .let { base ->
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        base.blur(58.dp).alpha(if (isPlaying) 0.72f else 0.54f)
-                    } else {
-                        base.alpha(if (isPlaying) 0.30f else 0.20f)
-                    }
-                }
-            AsyncImage(
-                model = artworkUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = artModifier
-            )
-        }
-        // Seamless full-width color wash + vertical obsidian scrim so the cover melts into the controls
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color(0xFF08080D).copy(alpha = 0.38f),
-                        0.28f to ambientColor.copy(alpha = if (isPlaying) 0.24f else 0.16f),
-                        0.60f to Color(0xFF0A0A10).copy(alpha = 0.72f),
-                        1.00f to palette.obsidianBg.copy(alpha = 0.96f)
-                    )
-                )
-        )
-    }
-}
-
-/**
- * Responsive full-width square artwork that shows the ENTIRE album cover (ContentScale.Fit)
- * without over-zooming or leaving wide side gaps.
- */
 @Composable
 fun ResponsiveTrackArtwork(
     artworkUri: String?,
     cornerRadius: Dp,
     seed: String? = null,
     showBorder: Boolean = true,
+    contentScale: ContentScale = ContentScale.Crop,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLokalPalette.current
@@ -152,24 +102,24 @@ fun ResponsiveTrackArtwork(
                     listOf(
                         tint.copy(alpha = 0.36f),
                         palette.surfaceElevated,
-                        Color(0xFF101018)
+                        Color(0xFF101014)
                     )
                 )
             )
-            .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.12f), shape) else m },
+            .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.14f), shape) else m },
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = Icons.Default.MusicNote,
+            imageVector = Icons.Default.Album,
             contentDescription = null,
-            tint = tint.copy(alpha = 0.85f),
+            tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.fillMaxSize(0.34f)
         )
         if (!artworkUri.isNullOrBlank()) {
             AsyncImage(
                 model = artworkUri,
                 contentDescription = null,
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -189,29 +139,71 @@ fun QualityBadge(tier: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(tint.copy(alpha = 0.14f))
-            .border(0.75.dp, tint.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
+            .background(tint.copy(alpha = 0.13f))
+            .border(0.75.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
             text = label,
+            fontFamily = DMMonoFontFamily,
             color = tint,
             fontSize = 9.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.6.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.4.sp,
             maxLines = 1
         )
     }
 }
 
 @Composable
+private fun PlayingBarsIndicator(color: Color) {
+    val transition = rememberInfiniteTransition(label = "playingBars")
+    val b1 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "b1"
+    )
+    val b2 by transition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(510), RepeatMode.Reverse),
+        label = "b2"
+    )
+    val b3 by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(tween(370), RepeatMode.Reverse),
+        label = "b3"
+    )
+    Row(
+        modifier = Modifier.height(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Box(Modifier.width(2.5.dp).fillMaxHeight(b1).clip(RoundedCornerShape(2.dp)).background(color))
+        Box(Modifier.width(2.5.dp).fillMaxHeight(b2).clip(RoundedCornerShape(2.dp)).background(color))
+        Box(Modifier.width(2.5.dp).fillMaxHeight(b3).clip(RoundedCornerShape(2.dp)).background(color))
+    }
+}
+
+/**
+ * 1:1 port of AI Studio `TrackRow.tsx`:
+ * Hairline clean row with optional track index / live playing bars, 44dp artwork, title,
+ * artist · DM Mono spec, heart toggle, context menu, and tabular duration.
+ */
+@Composable
 fun TrackRow(
     track: Track,
     isActive: Boolean,
+    isPlaying: Boolean = false,
+    index: Int? = null,
+    showSpec: Boolean = true,
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
     onViewAlbum: ((String) -> Unit)? = null
 ) {
     val palette = LocalLokalPalette.current
@@ -221,101 +213,116 @@ fun TrackRow(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "heartScale"
     )
+    val spec = remember(track.id, track.codec, track.sampleRateHz, track.bitDepth, track.bitrateKbps) {
+        formatTrackSpec(track)
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(if (isActive) palette.accent.copy(alpha = 0.10f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            TrackArtwork(
-                artworkUri = track.artworkUri,
-                size = 50.dp,
-                cornerRadius = 12.dp,
-                seed = "${track.artist}:${track.album}"
-            )
-            if (isActive) {
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Equalizer,
-                        contentDescription = "Playing",
-                        tint = palette.accent,
-                        modifier = Modifier.size(22.dp)
+        if (index != null) {
+            Box(modifier = Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                if (isActive && isPlaying) {
+                    PlayingBarsIndicator(color = palette.accent)
+                } else {
+                    Text(
+                        text = "${index + 1}",
+                        style = TabularNumStyle,
+                        fontSize = 11.5.sp,
+                        color = if (isActive) palette.accent else palette.textMuted
                     )
                 }
             }
+            Spacer(Modifier.width(8.dp))
         }
+
+        TrackArtwork(
+            artworkUri = track.artworkUri,
+            size = 44.dp,
+            cornerRadius = 9.dp,
+            seed = "${track.artist}:${track.album}"
+        )
         Spacer(Modifier.width(12.dp))
+
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
                 color = if (isActive) palette.accent else palette.textPrimary,
-                style = MaterialTheme.typography.titleMedium,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                QualityBadge(tier = track.qualityTier)
-                val subtitle = buildString {
-                    append(track.artist)
-                    if (track.album.isNotBlank()) {
-                        append(" · ")
-                        append(track.album)
-                    }
-                    if (track.durationMs > 0L) {
-                        append(" · ")
-                        append(formatTimeMs(track.durationMs))
-                    }
-                }
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = subtitle,
+                    text = track.artist,
                     color = palette.textSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 12.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                if (showSpec) {
+                    Text(
+                        text = " · ",
+                        color = palette.textMuted,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = spec,
+                        style = TabularNumStyle,
+                        fontSize = 11.sp,
+                        color = palette.textSecondary.copy(alpha = 0.85f),
+                        maxLines = 1
+                    )
+                }
             }
         }
-        IconButton(onClick = onToggleLike, modifier = Modifier.size(36.dp)) {
+
+        if (track.durationMs > 0L) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = formatTimeMs(track.durationMs),
+                style = TabularNumStyle,
+                fontSize = 11.sp,
+                color = palette.textMuted
+            )
+        }
+
+        IconButton(onClick = onToggleLike, modifier = Modifier.size(34.dp)) {
             Icon(
                 imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 contentDescription = "Like",
-                tint = if (track.liked) palette.accent else palette.textSecondary,
+                tint = if (track.liked) palette.accent else palette.textMuted,
                 modifier = Modifier
-                    .size(19.dp)
+                    .size(17.dp)
                     .scale(heartScale)
             )
         }
+
         Box {
-            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = Icons.Default.MoreHoriz,
                     contentDescription = "More actions",
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                containerColor = Color(0xFF1A1A26)
+                containerColor = palette.surfaceElevated
             ) {
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.QueuePlayNext, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(Icons.Default.QueuePlayNext, null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
                     text = { Text("Play Next", color = palette.textPrimary) },
                     onClick = {
                         menuExpanded = false
@@ -323,16 +330,26 @@ fun TrackRow(
                     }
                 )
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
                     text = { Text("Add to Queue", color = palette.textPrimary) },
                     onClick = {
                         menuExpanded = false
                         onAddToQueue()
                     }
                 )
+                if (onAddToPlaylist != null) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Add to Playlist", color = palette.textPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            onAddToPlaylist()
+                        }
+                    )
+                }
                 if (onViewAlbum != null && track.album.isNotBlank()) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Album, contentDescription = null, tint = palette.secondaryAccent, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { Icon(Icons.Default.Album, null, tint = palette.secondaryAccent, modifier = Modifier.size(18.dp)) },
                         text = { Text("View Album", color = palette.textPrimary) },
                         onClick = {
                             menuExpanded = false

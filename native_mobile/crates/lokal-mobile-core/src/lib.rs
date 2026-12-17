@@ -112,14 +112,14 @@ impl LokalCore {
                 Ok(json!({ "upserted": count }))
             }
             "list_tracks" => {
-                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize;
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(1_000_000) as usize;
                 let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 let tracks = self.db.lock().list_tracks(limit, offset)?;
                 Ok(serde_json::to_value(tracks).map_err(|e| e.to_string())?)
             }
             "search_tracks" => {
                 let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(100_000) as usize;
                 let tracks = self.db.lock().search_tracks(query, limit)?;
                 Ok(serde_json::to_value(tracks).map_err(|e| e.to_string())?)
             }
@@ -167,7 +167,7 @@ impl LokalCore {
                 } else {
                     self.db
                         .lock()
-                        .list_tracks(10_000, 0)?
+                        .list_tracks(1_000_000, 0)?
                         .into_iter()
                         .map(|t| ShuffleCandidate {
                             id: t.id,

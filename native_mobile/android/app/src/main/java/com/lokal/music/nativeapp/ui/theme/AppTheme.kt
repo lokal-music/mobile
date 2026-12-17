@@ -1,53 +1,86 @@
 package com.lokal.music.nativeapp.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.lokal.music.nativeapp.model.AccentTheme
+import com.lokal.music.nativeapp.R
+import com.lokal.music.nativeapp.model.LokalThemeId
+import com.lokal.music.nativeapp.model.RenderingBudget
 import kotlin.math.abs
 
+/** 1:1 Typography families matching AI Studio `index.css` */
+val CalSansFontFamily = FontFamily(
+    Font(R.font.cal_sans, FontWeight.Normal),
+    Font(R.font.cal_sans, FontWeight.Medium),
+    Font(R.font.cal_sans, FontWeight.SemiBold),
+    Font(R.font.cal_sans, FontWeight.Bold)
+)
+
+val DMMonoFontFamily = FontFamily(
+    Font(R.font.dm_mono_regular, FontWeight.Normal),
+    Font(R.font.dm_mono_medium, FontWeight.Medium),
+    Font(R.font.dm_mono_medium, FontWeight.SemiBold)
+)
+
+/** 1:1 Motion curves from AI Studio `index.css` */
+val LokalSpringEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+val CoverFlowEasing = CubicBezierEasing(0.19f, 1.0f, 0.22f, 1.0f)
+
 data class LokalPalette(
-    val obsidianBg: Color = Color(0xFF0A0A0F),
-    val surfaceCard: Color = Color(0xFF13131B),
-    val surfaceElevated: Color = Color(0xFF1A1A26),
-    val glassFillTop: Color = Color(0xD91A1A26),
-    val glassFillBottom: Color = Color(0xE6101018),
-    val cardBorderTop: Color = Color(0x17FFFFFF),
-    val cardBorderBottom: Color = Color(0x05FFFFFF),
-    val glassBorderTop: Color = Color(0x2EFFFFFF),
-    val glassBorderBottom: Color = Color(0x0AFFFFFF),
-    val textPrimary: Color = Color(0xFFF6F7FB),
-    val textSecondary: Color = Color(0xFF9498AE),
-    val textMuted: Color = Color(0xFF63677E),
-    val accent: Color = Color(0xFFD4FF00),
-    val secondaryAccent: Color = Color(0xFF00F0FF),
+    val themeId: LokalThemeId = LokalThemeId.DARK,
+    val isLight: Boolean = false,
+    val obsidianBg: Color = Color(0xFF0A0A0A),
+    val surfaceCard: Color = Color(0xFF111111),
+    val surfaceElevated: Color = Color(0xFF181818),
+    val surface3: Color = Color(0xFF202020),
+    val border: Color = Color(0xFF242426),
+    val border2: Color = Color(0xFF333338),
+    val glassBg: Color = Color(0xA3121214),
+    val glassBgStrong: Color = Color(0xCC101012),
+    val glassRim: Color = Color(0x21FFFFFF),
+    val glassRimInner: Color = Color(0x12FFFFFF),
+    val cardBorderTop: Color = Color(0xFF242426),
+    val cardBorderBottom: Color = Color(0x14FFFFFF),
+    val textPrimary: Color = Color(0xFFEDEDED),
+    val textSecondary: Color = Color(0xFF8C8C93),
+    val textMuted: Color = Color(0xFF5A5A60),
+    val accent: Color = Color(0xFFE8FF57),
+    val onAccent: Color = Color(0xFF080809),
+    val secondaryAccent: Color = Color(0xFF7C6AFF),
     val hiResGold: Color = Color(0xFFFFD166),
-    val losslessCyan: Color = Color(0xFF00E5FF),
-    val danger: Color = Color(0xFFFF5370),
-    val warning: Color = Color(0xFFFFC145),
-    val success: Color = Color(0xFF3BF5A4)
+    val losslessCyan: Color = Color(0xFF57FFD4),
+    val danger: Color = Color(0xFFFF5757),
+    val warning: Color = Color(0xFFFF9F43),
+    val success: Color = Color(0xFF38D996),
+    val renderingBudget: RenderingBudget = RenderingBudget.FULL
 )
 
 val LocalLokalPalette = staticCompositionLocalOf { LokalPalette() }
 
 /**
  * Deterministic rich ambient accent color computed from a track/album seed string.
- * Used for radial ambient halos behind the Home hero banner and Now Playing stage.
  */
 fun ambientColorForSeed(seed: String?, fallback: Color): Color {
     if (seed.isNullOrBlank()) return fallback
@@ -57,49 +90,132 @@ fun ambientColorForSeed(seed: String?, fallback: Color): Color {
     }
     val hue = (abs(hash) % 360L).toFloat()
     val sat = 0.72f
-    val lightness = 0.54f
+    val lightness = 0.50f
     return Color.hsl(hue, sat, lightness)
 }
 
 @Composable
 fun LokalNativeTheme(
-    accentTheme: AccentTheme = AccentTheme.ACID_LIME,
+    themeId: LokalThemeId = LokalThemeId.DARK,
+    accentHex: Long = themeId.defaultAccentHex,
+    renderingBudget: RenderingBudget = RenderingBudget.FULL,
     content: @Composable () -> Unit
 ) {
-    val isOled = accentTheme == AccentTheme.OLED
-    val bg = if (isOled) Color(0xFF000000) else Color(0xFF0A0A0F)
-    val card = if (isOled) Color(0xFF0B0B10) else Color(0xFF13131B)
-    val elevated = if (isOled) Color(0xFF12121A) else Color(0xFF1A1A26)
+    val accentColor = Color(accentHex)
+    val onAccent = if (accentColor.luminance() > 0.45f) Color(0xFF080809) else Color(0xFFFFFFFF)
+    val isLight = themeId.isLight
+
     val palette = LokalPalette(
-        obsidianBg = bg,
-        surfaceCard = card,
-        surfaceElevated = elevated,
-        accent = Color(accentTheme.hex),
-        secondaryAccent = Color(accentTheme.secondaryHex)
+        themeId = themeId,
+        isLight = isLight,
+        obsidianBg = Color(themeId.bgHex),
+        surfaceCard = Color(themeId.surfaceHex),
+        surfaceElevated = Color(themeId.surface2Hex),
+        surface3 = Color(themeId.surface3Hex),
+        border = Color(themeId.borderHex),
+        border2 = Color(themeId.border2Hex),
+        glassBg = if (isLight) Color(0xD6FFFFFF) else Color(0xB8121214),
+        glassBgStrong = if (isLight) Color(0xEBFFFFFF) else Color(0xD9101012),
+        glassRim = if (isLight) Color(0x26000000) else Color(0x22FFFFFF),
+        glassRimInner = if (isLight) Color(0x66FFFFFF) else Color(0x14FFFFFF),
+        cardBorderTop = Color(themeId.borderHex),
+        cardBorderBottom = Color(themeId.borderHex).copy(alpha = 0.55f),
+        textPrimary = Color(themeId.textHex),
+        textSecondary = Color(themeId.mutedHex),
+        textMuted = Color(themeId.muted2Hex),
+        accent = accentColor,
+        onAccent = onAccent,
+        secondaryAccent = Color(0xFF7C6AFF),
+        hiResGold = Color(0xFFFFD166),
+        losslessCyan = Color(0xFF57FFD4),
+        danger = Color(0xFFFF5757),
+        warning = Color(0xFFFF9F43),
+        success = Color(0xFF38D996),
+        renderingBudget = renderingBudget
     )
 
-    val colorScheme = darkColorScheme(
-        primary = palette.accent,
-        onPrimary = Color(0xFF0A0A0F),
-        secondary = palette.secondaryAccent,
-        onSecondary = Color(0xFF0A0A0F),
-        background = palette.obsidianBg,
-        onBackground = palette.textPrimary,
-        surface = palette.surfaceCard,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = palette.textSecondary,
-        error = palette.danger
-    )
+    val colorScheme = if (isLight) {
+        lightColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.onAccent,
+            secondary = palette.secondaryAccent,
+            onSecondary = Color.White,
+            background = palette.obsidianBg,
+            onBackground = palette.textPrimary,
+            surface = palette.surfaceCard,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+            error = palette.danger
+        )
+    } else {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.onAccent,
+            secondary = palette.secondaryAccent,
+            onSecondary = Color.White,
+            background = palette.obsidianBg,
+            onBackground = palette.textPrimary,
+            surface = palette.surfaceCard,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+            error = palette.danger
+        )
+    }
 
     val typography = Typography(
-        headlineLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
-        headlineMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
-        titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
-        titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-        bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal),
-        bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal),
-        labelMedium = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+        displaySmall = TextStyle(
+            fontFamily = CalSansFontFamily,
+            fontSize = 30.sp,
+            lineHeight = 34.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.022).em
+        ),
+        headlineLarge = TextStyle(
+            fontFamily = CalSansFontFamily,
+            fontSize = 27.sp,
+            lineHeight = 31.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.022).em
+        ),
+        headlineMedium = TextStyle(
+            fontFamily = CalSansFontFamily,
+            fontSize = 22.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.022).em
+        ),
+        titleLarge = TextStyle(
+            fontFamily = CalSansFontFamily,
+            fontSize = 18.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.02).em
+        ),
+        titleMedium = TextStyle(
+            fontSize = 14.5.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.SemiBold
+        ),
+        bodyLarge = TextStyle(
+            fontSize = 14.5.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.Normal
+        ),
+        bodyMedium = TextStyle(
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.Normal
+        ),
+        labelMedium = TextStyle(
+            fontFamily = DMMonoFontFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = "tnum"
+        )
     )
 
     CompositionLocalProvider(LocalLokalPalette provides palette) {
@@ -112,86 +228,119 @@ fun LokalNativeTheme(
 }
 
 /**
- * Crisp solid Spatial Obsidian content card with subtle 1px top-edge light catch.
- * Keeps text & artwork razor-sharp (never muddy glass-on-glass).
+ * Precision hairline architectural surface (`.lokal-surface`).
  */
 @Composable
-fun Modifier.obsidianCard(
-    cornerRadius: Dp = 20.dp,
+fun Modifier.lokalSurface(
+    cornerRadius: Dp = 16.dp,
     highlightAccent: Boolean = false,
     accentOverride: Color? = null
 ): Modifier {
     val palette = LocalLokalPalette.current
     val shape = RoundedCornerShape(cornerRadius)
-    val borderColor = accentOverride ?: palette.accent
-    val borderBrush = if (highlightAccent) {
-        Brush.linearGradient(
-            listOf(
-                borderColor.copy(alpha = 0.55f),
-                palette.secondaryAccent.copy(alpha = 0.18f)
-            )
-        )
+    val borderColor = if (highlightAccent) {
+        (accentOverride ?: palette.accent).copy(alpha = 0.45f)
     } else {
-        Brush.verticalGradient(
-            listOf(
-                palette.cardBorderTop,
-                palette.cardBorderBottom
-            )
-        )
+        palette.border
     }
     return this
         .clip(shape)
         .background(palette.surfaceCard)
-        .border(width = 1.dp, brush = borderBrush, shape = shape)
+        .border(1.dp, borderColor, shape)
 }
 
+@Composable
+fun Modifier.lokalSurface2(cornerRadius: Dp = 14.dp): Modifier {
+    val palette = LocalLokalPalette.current
+    val shape = RoundedCornerShape(cornerRadius)
+    return this
+        .clip(shape)
+        .background(palette.surfaceElevated)
+        .border(1.dp, palette.border, shape)
+}
+
+/** Backwards-compatible alias used across existing screens. */
+@Composable
+fun Modifier.obsidianCard(
+    cornerRadius: Dp = 18.dp,
+    highlightAccent: Boolean = false,
+    accentOverride: Color? = null
+): Modifier = lokalSurface(
+    cornerRadius = cornerRadius,
+    highlightAccent = highlightAccent,
+    accentOverride = accentOverride
+)
+
 /**
- * Translucent Frosted Liquid Glass surface — reserved strictly for floating chrome:
- * floating pill navigation dock, floating mini-player capsule, and floating action pills.
+ * Optical Liquid Glass surface (`.lokal-glass` / `.lokal-glass-strong`):
+ * Saturated frosted container with 1px rim border (`rgba(255,255,255,0.13)`) and top specular highlight.
+ * Automatically simplifies shadow/blur weight in Performance/Ultra rendering budgets.
  */
 @Composable
-fun Modifier.liquidGlass(
-    cornerRadius: Dp = 28.dp,
+fun Modifier.lokalGlass(
+    cornerRadius: Dp = 24.dp,
+    strong: Boolean = false,
     highlightColor: Color? = null
 ): Modifier {
     val palette = LocalLokalPalette.current
     val shape = RoundedCornerShape(cornerRadius)
-    val borderBrush = if (highlightColor != null) {
+    val isUltra = palette.renderingBudget == RenderingBudget.ULTRA
+    val baseFill = if (strong) palette.glassBgStrong else palette.glassBg
+    val topSpecular = if (isUltra) baseFill else palette.glassRimInner.compositeOver(baseFill)
+    val rimBrush = if (highlightColor != null) {
         Brush.verticalGradient(
             listOf(
                 highlightColor.copy(alpha = 0.55f),
-                Color.White.copy(alpha = 0.08f)
+                palette.glassRim
             )
         )
     } else {
         Brush.verticalGradient(
             listOf(
-                palette.glassBorderTop,
-                palette.glassBorderBottom
+                if (palette.isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.16f),
+                if (palette.isLight) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.07f)
             )
         )
     }
     return this
+        .then(
+            if (isUltra) Modifier
+            else Modifier.shadow(
+                elevation = if (strong) 18.dp else 12.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (palette.isLight) 0.14f else 0.52f),
+                spotColor = Color.Black.copy(alpha = if (palette.isLight) 0.16f else 0.58f)
+            )
+        )
         .clip(shape)
         .background(
             Brush.verticalGradient(
-                listOf(
-                    palette.glassFillTop,
-                    palette.glassFillBottom
-                )
+                listOf(topSpecular, baseFill)
             )
         )
-        .border(width = 1.dp, brush = borderBrush, shape = shape)
+        .border(width = 1.dp, brush = rimBrush, shape = shape)
 }
 
 @Composable
-fun Modifier.obsidianGlassCard(
-    cornerRadius: Dp = 20.dp,
-    highlightAccent: Boolean = false
-): Modifier = obsidianCard(cornerRadius = cornerRadius, highlightAccent = highlightAccent)
+fun Modifier.liquidGlass(
+    cornerRadius: Dp = 28.dp,
+    highlightColor: Color? = null
+): Modifier = lokalGlass(cornerRadius = cornerRadius, strong = true, highlightColor = highlightColor)
+
+private fun Color.compositeOver(background: Color): Color {
+    val a = this.alpha
+    val inv = 1f - a
+    return Color(
+        red = this.red * a + background.red * inv,
+        green = this.green * a + background.green * inv,
+        blue = this.blue * a + background.blue * inv,
+        alpha = (a + background.alpha * inv).coerceIn(0f, 1f)
+    )
+}
 
 val TabularNumStyle = TextStyle(
-    fontSize = 12.sp,
+    fontFamily = DMMonoFontFamily,
+    fontSize = 11.5.sp,
     fontWeight = FontWeight.Medium,
     fontFeatureSettings = "tnum"
 )

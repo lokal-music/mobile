@@ -2,7 +2,9 @@ package com.lokal.music.nativeapp.audio
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import android.media.audiofx.Equalizer
+import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -47,13 +49,16 @@ data class LokalUiState(
     val shuffleStatusMessage: String? = null,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val playbackSpeed: Float = 1.0f,
+    val volume: Float = 0.85f,
     val sleepTimerRemainingSec: Int? = null,
 
-    // EQ & Honest Signal Path
+    // EQ, Dolby Atmos / Spatial & Honest Signal Path
     val eqCatalog: EqCatalog = EqCatalog(emptyList(), emptyList()),
     val eqEnabled: Boolean = false,
     val activeEqPresetId: String = "flat",
     val customEqGainsDb: List<Float> = List(10) { 0f },
+    val atmosMode: AtmosSpatialMode = AtmosSpatialMode.OFF,
+    val atmosSpatialWidth: Int = 65,
     val signalPath: SignalPathVerdict? = null,
 
     // Synced Lyrics
@@ -61,12 +66,52 @@ data class LokalUiState(
     val lyricsLoading: Boolean = false,
     val lyricsDocument: LyricsDocument? = null,
     val activeLyricLineIndex: Int? = null,
+    val prioritizeSyllableLyrics: Boolean = true,
+    val showLyricsTranslation: Boolean = true,
+    val showLyricsRomanization: Boolean = false,
 
-    // Theme & Settings
+    // Theme, Layout & Now Playing Appearance (1:1 AI Studio Design System)
+    val themeId: LokalThemeId = LokalThemeId.DARK,
+    val accentHex: Long = LokalThemeId.DARK.defaultAccentHex,
     val accentTheme: AccentTheme = AccentTheme.ACID_LIME,
+    val layoutMode: LayoutMode = LayoutMode.ADAPTIVE,
+    val playerArtworkStyle: PlayerArtworkStyle = PlayerArtworkStyle.COVER,
+    val fullscreenCoverMode: Boolean = false,
+    val seekbarStyle: SeekbarStyle = SeekbarStyle.WAVEFORM,
+    val backgroundBlurIntensity: Int = 78,
+    val renderingBudget: RenderingBudget = RenderingBudget.FULL,
+    val musicVideosEnabled: Boolean = true,
+    val movingCoverProvider: String = "Apple Music",
+    val perSongDisabledMotionIds: Set<String> = emptySet(),
+    val crossfadeSec: Int = 0,
+    val gapless: Boolean = true,
+    val skipSilence: Boolean = false,
+    val replayGain: Boolean = false,
+    val qualityCeiling: String = "Hi-Res",
+    val ecoDataMode: Boolean = false,
     val linkAutoDiscovery: Boolean = false,
-    val rotatingCd: Boolean = true,
+    val rotatingCd: Boolean = false,
     val hiddenShelves: Set<String> = emptySet(),
+
+    // Home Discovery & Flow State
+    val enabledDiscoveryProviders: Set<String> = DiscoveryProviderId.configurable.map { it.id }.toSet(),
+    val hiddenDiscoveryShelves: Set<String> = emptySet(),
+    val followedArtists: Set<String> = emptySet(),
+    val flowConfig: FlowConfig = FlowConfig(),
+
+    // Connected Accounts & YouTube Music / InnerTubeX Preferences
+    val profileName: String = "Listener",
+    val spotifyConnected: Boolean = false,
+    val spotifyUsername: String = "",
+    val youtubeMusicConnected: Boolean = false,
+    val youtubeMusicUsername: String = "",
+    val youtubeMusicResolverClient: String = "InnerTubeX",
+    val youtubeMusicPoTokenSolver: Boolean = true,
+    val youtubeMusicMatchVideos: Boolean = true,
+    val lastFmConnected: Boolean = false,
+    val lastFmUsername: String = "",
+    val listenBrainzConnected: Boolean = false,
+    val listenBrainzUsername: String = "",
 
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Handoff)
     val linkDiscoveryRunning: Boolean = false,
@@ -89,6 +134,8 @@ class PlayerController(
 
     private var mediaController: MediaController? = null
     private var equalizer: Equalizer? = null
+    private var virtualizer: Virtualizer? = null
+    private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var sleepTimerJob: Job? = null
     private var remotePollJob: Job? = null
     private var discoveryPollJob: Job? = null
@@ -108,9 +155,53 @@ class PlayerController(
     private fun loadInitialState() {
         scope.launch(Dispatchers.IO) {
             val savedAccent = AccentTheme.fromId(core.getSetting("accent_theme"))
+            val savedThemeId = LokalThemeId.fromId(core.getSetting("theme_id"))
+            val savedAccentHex = core.getSetting("accent_hex")?.toLongOrNull() ?: savedThemeId.defaultAccentHex
+            val savedLayoutMode = LayoutMode.fromId(core.getSetting("layout_mode"))
+            val savedArtworkStyle = core.getSetting("player_artwork_style")?.let { PlayerArtworkStyle.fromId(it) }
+                ?: if (core.getSetting("rotating_cd") == "true") PlayerArtworkStyle.ROTATING_CD else PlayerArtworkStyle.COVER
+            val savedFullscreenCover = core.getSetting("fullscreen_cover_mode") == "true"
+            val savedSeekbarStyle = SeekbarStyle.fromId(core.getSetting("seekbar_style"))
+            val savedBlurIntensity = core.getSetting("bg_blur_intensity")?.toIntOrNull()?.coerceIn(20, 100) ?: 78
+            val savedBudget = RenderingBudget.fromId(core.getSetting("rendering_budget"))
+            val savedVideos = core.getSetting("music_videos_enabled") != "false"
+            val savedMotionProvider = core.getSetting("moving_cover_provider") ?: "Apple Music"
+            val savedPerSongDisabledMotion = core.getSetting("per_song_disabled_motion").orEmpty()
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val savedAtmosMode = AtmosSpatialMode.fromId(core.getSetting("atmos_mode"))
+            val savedAtmosWidth = core.getSetting("atmos_width")?.toIntOrNull()?.coerceIn(10, 100) ?: 65
+            val savedCrossfade = core.getSetting("crossfade_sec")?.toIntOrNull()?.coerceIn(0, 12) ?: 0
+            val savedGapless = core.getSetting("gapless") != "false"
+            val savedSkipSilence = core.getSetting("skip_silence") == "true"
+            val savedReplayGain = core.getSetting("replay_gain") == "true"
+            val savedQualityCeiling = core.getSetting("quality_ceiling") ?: "Hi-Res"
+            val savedEcoData = core.getSetting("eco_data_mode") == "true"
+            val savedPrioritizeSyllable = core.getSetting("prioritize_syllable_lyrics") != "false"
+            val savedShowTrans = core.getSetting("show_lyrics_translation") != "false"
+            val savedShowRomaji = core.getSetting("show_lyrics_romanization") == "true"
+            val savedEnabledProviders = core.getSetting("enabled_discovery_providers")
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                ?.takeIf { it.isNotEmpty() }
+                ?: DiscoveryProviderId.configurable.map { it.id }.toSet()
+            val savedHiddenDiscovery = core.getSetting("hidden_discovery_shelves").orEmpty()
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val savedFollowedArtists = core.getSetting("followed_artists").orEmpty()
+                .split("||").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val savedProfileName = core.getSetting("profile_name")?.takeIf { it.isNotBlank() } ?: "Listener"
+            val savedSpotifyConn = core.getSetting("spotify_connected") == "true"
+            val savedSpotifyUser = core.getSetting("spotify_username") ?: ""
+            val savedYtmConn = core.getSetting("ytm_connected") == "true"
+            val savedYtmUser = core.getSetting("ytm_username") ?: ""
+            val savedYtmClient = core.getSetting("ytm_resolver_client") ?: "InnerTubeX"
+            val savedYtmPo = core.getSetting("ytm_po_token_solver") != "false"
+            val savedYtmMatchVideos = core.getSetting("ytm_match_videos") != "false"
+            val savedLastFmConn = core.getSetting("lastfm_connected") == "true"
+            val savedLastFmUser = core.getSetting("lastfm_username") ?: ""
+            val savedLbConn = core.getSetting("listenbrainz_connected") == "true"
+            val savedLbUser = core.getSetting("listenbrainz_username") ?: ""
+
             val lyricsOptIn = core.getSetting("lyrics_auto_fetch") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
-            val rotatingCd = core.getSetting("rotating_cd") != "false"
             val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val eqCatalog = core.eqCatalog()
@@ -119,14 +210,53 @@ class PlayerController(
             val mixes = core.smartMixes()
             val playlists = core.listPlaylists()
             val recap = core.recapStats()
+            val sysVol = readSystemVolumeFraction()
 
             _state.update {
                 it.copy(
+                    themeId = savedThemeId,
+                    accentHex = savedAccentHex,
                     accentTheme = savedAccent,
+                    layoutMode = savedLayoutMode,
+                    playerArtworkStyle = savedArtworkStyle,
+                    fullscreenCoverMode = savedFullscreenCover,
+                    seekbarStyle = savedSeekbarStyle,
+                    backgroundBlurIntensity = savedBlurIntensity,
+                    renderingBudget = savedBudget,
+                    musicVideosEnabled = savedVideos,
+                    movingCoverProvider = savedMotionProvider,
+                    perSongDisabledMotionIds = savedPerSongDisabledMotion,
+                    atmosMode = savedAtmosMode,
+                    atmosSpatialWidth = savedAtmosWidth,
+                    crossfadeSec = savedCrossfade,
+                    gapless = savedGapless,
+                    skipSilence = savedSkipSilence,
+                    replayGain = savedReplayGain,
+                    qualityCeiling = savedQualityCeiling,
+                    ecoDataMode = savedEcoData,
+                    prioritizeSyllableLyrics = savedPrioritizeSyllable,
+                    showLyricsTranslation = savedShowTrans,
+                    showLyricsRomanization = savedShowRomaji,
+                    enabledDiscoveryProviders = savedEnabledProviders,
+                    hiddenDiscoveryShelves = savedHiddenDiscovery,
+                    followedArtists = savedFollowedArtists,
+                    profileName = savedProfileName,
+                    spotifyConnected = savedSpotifyConn,
+                    spotifyUsername = savedSpotifyUser,
+                    youtubeMusicConnected = savedYtmConn,
+                    youtubeMusicUsername = savedYtmUser,
+                    youtubeMusicResolverClient = savedYtmClient,
+                    youtubeMusicPoTokenSolver = savedYtmPo,
+                    youtubeMusicMatchVideos = savedYtmMatchVideos,
+                    lastFmConnected = savedLastFmConn,
+                    lastFmUsername = savedLastFmUser,
+                    listenBrainzConnected = savedLbConn,
+                    listenBrainzUsername = savedLbUser,
                     lyricsAutoFetch = lyricsOptIn,
                     linkAutoDiscovery = linkAuto,
-                    rotatingCd = rotatingCd,
+                    rotatingCd = savedArtworkStyle == PlayerArtworkStyle.ROTATING_CD,
                     hiddenShelves = hiddenShelves,
+                    volume = sysVol,
                     eqCatalog = eqCatalog,
                     tracks = tracks,
                     filteredTracks = tracks,
@@ -771,11 +901,13 @@ class PlayerController(
     }
 
     private fun updateSignalPath(track: Track) {
-        val eqOn = _state.value.eqEnabled
-        val speed = _state.value.playbackSpeed
+        val st = _state.value
+        val eqOn = st.eqEnabled
+        val speed = st.playbackSpeed
+        val extraDsp = st.atmosMode != AtmosSpatialMode.OFF || st.replayGain || st.crossfadeSec > 0
         val route = if (track.isRemoteStream) "LAN Stream → Android OS Mixer" else "Android Media3 / OS Mixer"
         scope.launch(Dispatchers.IO) {
-            val verdict = core.evaluateSignalPath(track, eqOn, speed, route)
+            val verdict = core.evaluateSignalPath(track, eqOn, speed, route, extraDspActive = extraDsp)
             _state.update { it.copy(signalPath = verdict) }
         }
     }
@@ -805,19 +937,337 @@ class PlayerController(
         }
     }
 
-    // --- Theme ---
+    // --- Theme, Appearance, Spatial Atmos, Volume & Discovery Settings ---
+
+    private fun readSystemVolumeFraction(): Float {
+        return try {
+            val am = audioManager ?: return 0.85f
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+        } catch (_: Throwable) {
+            0.85f
+        }
+    }
+
+    fun setVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        _state.update { it.copy(volume = clamped) }
+        try {
+            val am = audioManager
+            if (am != null) {
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (clamped * max).toInt().coerceIn(0, max), 0)
+            } else {
+                mediaController?.volume = clamped
+            }
+        } catch (_: Throwable) {
+            mediaController?.volume = clamped
+        }
+    }
+
+    fun setThemeId(theme: LokalThemeId) {
+        _state.update { it.copy(themeId = theme, accentHex = theme.defaultAccentHex) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("theme_id", theme.id)
+            core.setSetting("accent_hex", theme.defaultAccentHex.toString())
+        }
+    }
+
+    fun setAccentHex(hex: Long) {
+        _state.update { it.copy(accentHex = hex) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("accent_hex", hex.toString())
+        }
+    }
 
     fun setAccentTheme(theme: AccentTheme) {
-        _state.update { it.copy(accentTheme = theme) }
+        _state.update { it.copy(accentTheme = theme, accentHex = theme.hex) }
         scope.launch(Dispatchers.IO) {
             core.setSetting("accent_theme", theme.id)
+            core.setSetting("accent_hex", theme.hex.toString())
+        }
+    }
+
+    fun setLayoutMode(mode: LayoutMode) {
+        _state.update { it.copy(layoutMode = mode) }
+        scope.launch(Dispatchers.IO) { core.setSetting("layout_mode", mode.id) }
+    }
+
+    fun setPlayerArtworkStyle(style: PlayerArtworkStyle) {
+        _state.update {
+            it.copy(
+                playerArtworkStyle = style,
+                rotatingCd = style == PlayerArtworkStyle.ROTATING_CD
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("player_artwork_style", style.id)
+            core.setSetting("rotating_cd", (style == PlayerArtworkStyle.ROTATING_CD).toString())
         }
     }
 
     fun setRotatingCd(enabled: Boolean) {
-        _state.update { it.copy(rotatingCd = enabled) }
+        setPlayerArtworkStyle(if (enabled) PlayerArtworkStyle.ROTATING_CD else PlayerArtworkStyle.COVER)
+    }
+
+    fun setFullscreenCoverMode(enabled: Boolean) {
+        _state.update { it.copy(fullscreenCoverMode = enabled) }
+        scope.launch(Dispatchers.IO) { core.setSetting("fullscreen_cover_mode", enabled.toString()) }
+    }
+
+    fun setSeekbarStyle(style: SeekbarStyle) {
+        _state.update { it.copy(seekbarStyle = style) }
+        scope.launch(Dispatchers.IO) { core.setSetting("seekbar_style", style.id) }
+    }
+
+    fun setBackgroundBlurIntensity(intensity: Int) {
+        val clamped = intensity.coerceIn(20, 100)
+        _state.update { it.copy(backgroundBlurIntensity = clamped) }
+        scope.launch(Dispatchers.IO) { core.setSetting("bg_blur_intensity", clamped.toString()) }
+    }
+
+    fun setRenderingBudget(budget: RenderingBudget) {
+        _state.update { it.copy(renderingBudget = budget) }
+        scope.launch(Dispatchers.IO) { core.setSetting("rendering_budget", budget.id) }
+    }
+
+    fun setMusicVideosEnabled(enabled: Boolean) {
+        _state.update { it.copy(musicVideosEnabled = enabled, youtubeMusicMatchVideos = enabled) }
         scope.launch(Dispatchers.IO) {
-            core.setSetting("rotating_cd", enabled.toString())
+            core.setSetting("music_videos_enabled", enabled.toString())
+            core.setSetting("ytm_match_videos", enabled.toString())
+        }
+    }
+
+    fun setMovingCoverProvider(provider: String) {
+        _state.update { it.copy(movingCoverProvider = provider) }
+        scope.launch(Dispatchers.IO) { core.setSetting("moving_cover_provider", provider) }
+    }
+
+    fun togglePerSongMotion(trackId: String) {
+        val next = _state.value.perSongDisabledMotionIds.let {
+            if (trackId in it) it - trackId else it + trackId
+        }
+        _state.update { it.copy(perSongDisabledMotionIds = next) }
+        scope.launch(Dispatchers.IO) { core.setSetting("per_song_disabled_motion", next.joinToString(",")) }
+    }
+
+    fun setAtmosMode(mode: AtmosSpatialMode) {
+        _state.update { it.copy(atmosMode = mode) }
+        applyAndroidVirtualizer()
+        _state.value.currentTrack?.let { updateSignalPath(it) }
+        scope.launch(Dispatchers.IO) { core.setSetting("atmos_mode", mode.id) }
+    }
+
+    fun setAtmosSpatialWidth(width: Int) {
+        val clamped = width.coerceIn(10, 100)
+        _state.update { it.copy(atmosSpatialWidth = clamped) }
+        applyAndroidVirtualizer()
+        scope.launch(Dispatchers.IO) { core.setSetting("atmos_width", clamped.toString()) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyAndroidVirtualizer() {
+        try {
+            val st = _state.value
+            val active = st.atmosMode != AtmosSpatialMode.OFF
+            if (virtualizer == null && active) {
+                virtualizer = Virtualizer(0, 0)
+            }
+            val virt = virtualizer ?: return
+            virt.enabled = active
+            if (active && virt.strengthSupported) {
+                val baseFactor = when (st.atmosMode) {
+                    AtmosSpatialMode.DOLBY_ATMOS -> 1.0f
+                    AtmosSpatialMode.CONCERT_HALL -> 0.85f
+                    AtmosSpatialMode.BINAURAL_STUDIO -> 0.65f
+                    AtmosSpatialMode.OFF -> 0f
+                }
+                val strength = (st.atmosSpatialWidth * 10f * baseFactor).toInt().coerceIn(0, 1000).toShort()
+                virt.setStrength(strength)
+            }
+        } catch (_: Throwable) {
+            // Hardware spatializer/virtualizer unavailable; state tracked cleanly for honest DSP reporting.
+        }
+    }
+
+    fun applyAutoEqProfile(profile: AutoEqProfile) {
+        _state.update {
+            it.copy(
+                activeEqPresetId = "autoeq_${profile.id}",
+                customEqGainsDb = profile.gainsDb,
+                eqEnabled = true
+            )
+        }
+        applyAndroidEqualizer()
+        _state.value.currentTrack?.let { updateSignalPath(it) }
+    }
+
+    fun importLocalLyrics(rawContent: String, providerLabel: String = "Local File") {
+        scope.launch(Dispatchers.IO) {
+            val doc = core.parseLyrics(rawContent, providerLabel)
+            if (doc != null) {
+                _state.update { it.copy(lyricsDocument = doc, lyricsLoading = false) }
+            }
+        }
+    }
+
+    fun setLyricsDisplayPrefs(
+        prioritizeSyllable: Boolean = _state.value.prioritizeSyllableLyrics,
+        showTranslation: Boolean = _state.value.showLyricsTranslation,
+        showRomanization: Boolean = _state.value.showLyricsRomanization
+    ) {
+        _state.update {
+            it.copy(
+                prioritizeSyllableLyrics = prioritizeSyllable,
+                showLyricsTranslation = showTranslation,
+                showLyricsRomanization = showRomanization
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("prioritize_syllable_lyrics", prioritizeSyllable.toString())
+            core.setSetting("show_lyrics_translation", showTranslation.toString())
+            core.setSetting("show_lyrics_romanization", showRomanization.toString())
+        }
+    }
+
+    fun setPlaybackPref(
+        crossfadeSec: Int = _state.value.crossfadeSec,
+        gapless: Boolean = _state.value.gapless,
+        skipSilence: Boolean = _state.value.skipSilence,
+        replayGain: Boolean = _state.value.replayGain,
+        qualityCeiling: String = _state.value.qualityCeiling,
+        ecoDataMode: Boolean = _state.value.ecoDataMode
+    ) {
+        _state.update {
+            it.copy(
+                crossfadeSec = crossfadeSec.coerceIn(0, 12),
+                gapless = gapless,
+                skipSilence = skipSilence,
+                replayGain = replayGain,
+                qualityCeiling = qualityCeiling,
+                ecoDataMode = ecoDataMode
+            )
+        }
+        _state.value.currentTrack?.let { updateSignalPath(it) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("crossfade_sec", crossfadeSec.toString())
+            core.setSetting("gapless", gapless.toString())
+            core.setSetting("skip_silence", skipSilence.toString())
+            core.setSetting("replay_gain", replayGain.toString())
+            core.setSetting("quality_ceiling", qualityCeiling)
+            core.setSetting("eco_data_mode", ecoDataMode.toString())
+        }
+    }
+
+    fun setProfileName(name: String) {
+        val clean = name.trim().ifBlank { "Listener" }
+        _state.update { it.copy(profileName = clean) }
+        scope.launch(Dispatchers.IO) { core.setSetting("profile_name", clean) }
+    }
+
+    fun toggleDiscoveryProvider(providerId: String) {
+        val current = _state.value.enabledDiscoveryProviders
+        val next = if (providerId in current) {
+            if (current.size <= 1) current else current - providerId
+        } else {
+            current + providerId
+        }
+        _state.update { it.copy(enabledDiscoveryProviders = next) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("enabled_discovery_providers", next.joinToString(","))
+        }
+    }
+
+    fun toggleDiscoveryShelf(shelfId: String) {
+        val next = _state.value.hiddenDiscoveryShelves.let {
+            if (shelfId in it) it - shelfId else it + shelfId
+        }
+        _state.update { it.copy(hiddenDiscoveryShelves = next) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("hidden_discovery_shelves", next.joinToString(","))
+        }
+    }
+
+    fun toggleFollowArtist(artist: String) {
+        val next = _state.value.followedArtists.let {
+            if (artist in it) it - artist else it + artist
+        }
+        _state.update { it.copy(followedArtists = next) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("followed_artists", next.joinToString("||"))
+        }
+    }
+
+    fun updateFlowConfig(config: FlowConfig) {
+        _state.update { it.copy(flowConfig = config) }
+    }
+
+    fun saveTracksAsPlaylist(name: String, tracks: List<Track>) {
+        if (name.isBlank() || tracks.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val pl = core.createPlaylist(name.trim(), "Saved from Flow Radio") ?: return@launch
+            tracks.forEach { core.addTrackToPlaylist(pl.id, it.id) }
+            val pls = core.listPlaylists()
+            _state.update { it.copy(playlists = pls) }
+        }
+    }
+
+    fun startRadioFromTrack(seed: Track) {
+        val all = _state.value.tracks
+        val related = all.filter {
+            it.id != seed.id && (
+                it.artist.equals(seed.artist, ignoreCase = true) ||
+                    (seed.genre.isNotBlank() && it.genre.equals(seed.genre, ignoreCase = true))
+                )
+        }
+        val pool = (listOf(seed) + related + all.filter { it.id != seed.id }).distinctBy { it.id }.take(40)
+        playSmartShuffled(pool, source = "Radio · ${seed.title}")
+    }
+
+    fun updateAccountSettings(
+        spotifyConnected: Boolean = _state.value.spotifyConnected,
+        spotifyUsername: String = _state.value.spotifyUsername,
+        youtubeMusicConnected: Boolean = _state.value.youtubeMusicConnected,
+        youtubeMusicUsername: String = _state.value.youtubeMusicUsername,
+        youtubeMusicResolverClient: String = _state.value.youtubeMusicResolverClient,
+        youtubeMusicPoTokenSolver: Boolean = _state.value.youtubeMusicPoTokenSolver,
+        youtubeMusicMatchVideos: Boolean = _state.value.youtubeMusicMatchVideos,
+        lastFmConnected: Boolean = _state.value.lastFmConnected,
+        lastFmUsername: String = _state.value.lastFmUsername,
+        listenBrainzConnected: Boolean = _state.value.listenBrainzConnected,
+        listenBrainzUsername: String = _state.value.listenBrainzUsername
+    ) {
+        _state.update {
+            it.copy(
+                spotifyConnected = spotifyConnected,
+                spotifyUsername = spotifyUsername,
+                youtubeMusicConnected = youtubeMusicConnected,
+                youtubeMusicUsername = youtubeMusicUsername,
+                youtubeMusicResolverClient = youtubeMusicResolverClient,
+                youtubeMusicPoTokenSolver = youtubeMusicPoTokenSolver,
+                youtubeMusicMatchVideos = youtubeMusicMatchVideos,
+                musicVideosEnabled = youtubeMusicMatchVideos,
+                lastFmConnected = lastFmConnected,
+                lastFmUsername = lastFmUsername,
+                listenBrainzConnected = listenBrainzConnected,
+                listenBrainzUsername = listenBrainzUsername
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("spotify_connected", spotifyConnected.toString())
+            core.setSetting("spotify_username", spotifyUsername)
+            core.setSetting("ytm_connected", youtubeMusicConnected.toString())
+            core.setSetting("ytm_username", youtubeMusicUsername)
+            core.setSetting("ytm_resolver_client", youtubeMusicResolverClient)
+            core.setSetting("ytm_po_token_solver", youtubeMusicPoTokenSolver.toString())
+            core.setSetting("ytm_match_videos", youtubeMusicMatchVideos.toString())
+            core.setSetting("music_videos_enabled", youtubeMusicMatchVideos.toString())
+            core.setSetting("lastfm_connected", lastFmConnected.toString())
+            core.setSetting("lastfm_username", lastFmUsername)
+            core.setSetting("listenbrainz_connected", listenBrainzConnected.toString())
+            core.setSetting("listenbrainz_username", listenBrainzUsername)
         }
     }
 
@@ -1141,6 +1591,7 @@ class PlayerController(
         remotePollJob?.cancel()
         discoveryPollJob?.cancel()
         sleepTimerJob?.cancel()
+        virtualizer?.release()
         equalizer?.release()
         mediaController?.release()
         scope.cancel()

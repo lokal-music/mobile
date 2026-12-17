@@ -10,6 +10,10 @@ import com.lokal.music.nativeapp.model.Track
 object MediaStoreScanner {
     private val ALBUM_ART_URI = Uri.parse("content://media/external/audio/albumart")
 
+    /**
+     * Unbounded MediaStore audio scanner (no 500-song cap).
+     * Indexes 100% of device audio tracks with folder paths, release year, codec, and bitrate.
+     */
     fun scanLocalAudio(context: Context): List<Track> {
         val results = mutableListOf<Track>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -26,8 +30,12 @@ object MediaStoreScanner {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.MIME_TYPE,
-            MediaStore.Audio.Media.DISPLAY_NAME
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.YEAR
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection.add(MediaStore.Audio.Media.BITRATE)
             projection.add(MediaStore.Audio.Media.GENRE)
@@ -51,6 +59,12 @@ object MediaStoreScanner {
             val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val yearCol = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+            val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
             val bitrateCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 cursor.getColumnIndex(MediaStore.Audio.Media.BITRATE)
             } else {
@@ -71,6 +85,12 @@ object MediaStoreScanner {
                 val durationMs = cursor.getLong(durationCol)
                 val mime = cursor.getString(mimeCol) ?: ""
                 val displayName = cursor.getString(nameCol) ?: ""
+                val year = if (yearCol >= 0 && !cursor.isNull(yearCol)) cursor.getInt(yearCol).coerceAtLeast(0) else 0
+                val folderPath = if (relPathCol >= 0 && !cursor.isNull(relPathCol)) {
+                    cursor.getString(relPathCol)?.trimEnd('/') ?: "Music"
+                } else {
+                    "Music"
+                }
                 val bitrateKbps = if (bitrateCol >= 0 && !cursor.isNull(bitrateCol)) {
                     val raw = cursor.getInt(bitrateCol)
                     if (raw > 1000) raw / 1000 else raw
@@ -90,6 +110,8 @@ object MediaStoreScanner {
                     null
                 }
                 val codec = inferCodec(mime, displayName)
+                val hasAtmos = displayName.contains("atmos", ignoreCase = true) ||
+                    mime.contains("eac3", ignoreCase = true)
 
                 results.add(
                     Track(
@@ -98,11 +120,14 @@ object MediaStoreScanner {
                         artist = artist,
                         album = album,
                         genre = genre,
+                        year = year,
+                        folderPath = folderPath,
                         durationMs = durationMs,
                         uri = contentUri,
                         artworkUri = artUri,
                         codec = codec,
-                        bitrateKbps = bitrateKbps
+                        bitrateKbps = bitrateKbps,
+                        hasAtmos = hasAtmos
                     )
                 )
             }

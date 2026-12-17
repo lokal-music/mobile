@@ -83,13 +83,13 @@ class LokalCoreClient {
         }
     }
 
-    fun listTracks(limit: Int = 500, offset: Int = 0): List<Track> {
+    fun listTracks(limit: Int = 1_000_000, offset: Int = 0): List<Track> {
         val res = dispatchRaw("list_tracks", JSONObject().put("limit", limit).put("offset", offset))
         val arr = res.getOrNull() as? JSONArray ?: return emptyList()
         return parseTrackArray(arr)
     }
 
-    fun searchTracks(query: String, limit: Int = 200): List<Track> {
+    fun searchTracks(query: String, limit: Int = 100_000): List<Track> {
         val res = dispatchRaw("search_tracks", JSONObject().put("query", query).put("limit", limit))
         val arr = res.getOrNull() as? JSONArray ?: return emptyList()
         return parseTrackArray(arr)
@@ -270,7 +270,8 @@ class LokalCoreClient {
         track: Track,
         eqEnabled: Boolean,
         playbackSpeed: Float,
-        outputRoute: String = "Android Media3 / OS Mixer"
+        outputRoute: String = "Android Media3 / OS Mixer",
+        extraDspActive: Boolean = false
     ): SignalPathVerdict? {
         val payload = JSONObject()
             .put("platform", "Android")
@@ -282,7 +283,7 @@ class LokalCoreClient {
             .put("os_mixed", true)
             .put("exclusive_hardware_transport", false)
             .put("eq_enabled", eqEnabled)
-            .put("dsp_enabled", eqEnabled || kotlin.math.abs(playbackSpeed - 1.0f) > 0.005f)
+            .put("dsp_enabled", eqEnabled || extraDspActive || kotlin.math.abs(playbackSpeed - 1.0f) > 0.005f)
             .put("playback_speed", playbackSpeed.toDouble())
             .put("output_route", outputRoute)
 
@@ -311,6 +312,14 @@ class LokalCoreClient {
                 for (i in 0 until warningsArr.length()) add(warningsArr.optString(i))
             }
         )
+    }
+
+    fun parseLyrics(raw: String, provider: String = "local"): LyricsDocument? {
+        val payload = JSONObject()
+            .put("raw", raw)
+            .put("provider", provider)
+        val obj = dispatchRaw("parse_lyrics", payload).getOrNull() as? JSONObject ?: return null
+        return parseLyricsDoc(obj)
     }
 
     fun fetchLyrics(

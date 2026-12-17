@@ -3,6 +3,7 @@ package com.lokal.music.nativeapp.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -10,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,18 +30,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.model.CoverFlowAlbum
 import com.lokal.music.nativeapp.model.Playlist
 import com.lokal.music.nativeapp.model.Track
+import com.lokal.music.nativeapp.model.formatTrackSpec
+import com.lokal.music.nativeapp.ui.components.AppleCoverFlow
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.components.TrackRow
+import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
-import com.lokal.music.nativeapp.ui.theme.obsidianCard
+import com.lokal.music.nativeapp.ui.theme.lokalSurface
+import com.lokal.music.nativeapp.ui.theme.lokalSurface2
 
-private sealed interface LibraryDetailSheet {
-    data class AlbumDetail(val album: String, val artist: String, val tracks: List<Track>) : LibraryDetailSheet
-    data class ArtistDetail(val artist: String, val tracks: List<Track>) : LibraryDetailSheet
-    data class PlaylistDetail(val playlist: Playlist) : LibraryDetailSheet
+private enum class LibrarySectionTab(val label: String) {
+    ALBUMS("Albums"),
+    SONGS("Songs"),
+    ARTISTS("Artists"),
+    GENRES("Genres"),
+    FOLDERS("Folders"),
+    PLAYLISTS("Playlists")
+}
+
+private enum class QualityFilter(val label: String) {
+    ALL("All"),
+    HI_RES("Hi-Res"),
+    LOSSLESS("Lossless"),
+    HIGH("High"),
+    STANDARD("Standard")
+}
+
+private sealed interface LibraryDetail {
+    data class Album(val name: String, val artist: String, val year: Int, val tracks: List<Track>) : LibraryDetail
+    data class Artist(val name: String, val tracks: List<Track>) : LibraryDetail
+    data class PlaylistItem(val playlist: Playlist) : LibraryDetail
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,434 +71,682 @@ private sealed interface LibraryDetailSheet {
 fun LibraryScreen(
     state: LokalUiState,
     controller: PlayerController,
-    onScanLibrary: () -> Unit
+    isTablet: Boolean,
+    initialAlbumName: String?,
+    initialArtistName: String?,
+    onConsumeInitialNav: () -> Unit,
+    onScanLibrary: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onAddToPlaylist: (Track) -> Unit
 ) {
     val palette = LocalLokalPalette.current
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var section by remember { mutableStateOf(LibrarySectionTab.ALBUMS) }
+    var albumViewCoverFlow by remember { mutableStateOf(false) }
+    var qualityFilter by remember { mutableStateOf(QualityFilter.ALL) }
+    var localFilter by remember { mutableStateOf("") }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
-    var activeDetail by remember { mutableStateOf<LibraryDetailSheet?>(null) }
-    val tabs = listOf("Songs", "Albums", "Artists", "Playlists")
+    var activeDetail by remember { mutableStateOf<LibraryDetail?>(null) }
 
-    val albums = remember(state.filteredTracks) {
-        state.filteredTracks
-            .groupBy { it.album.ifBlank { "Unknown Album" } }
-            .entries
-            .sortedBy { it.key.lowercase() }
+    val albums = remember(state.tracks) {
+        val map = LinkedHashMap<String, MutableList<Track>>()
+        state.tracks.forEach { t ->
+            val key = "${t.album.ifBlank { "Unknown Album" }}__${t.artist.ifBlank { "Unknown Artist" }}"
+            map.getOrPut(key) { mutableListOf() }.add(t)
+        }
+        map.entries.map { (key, list) ->
+            val first = list.first()
+            CoverFlowAlbum(
+                key = key,
+                album = first.album.ifBlank { "Unknown Album" },
+                artist = first.artist.ifBlank { "Unknown Artist" },
+                year = first.year,
+                artworkUri = list.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                tracks = list,
+                specSummary = formatTrackSpec(first)
+            )
+        }.sortedBy { it.album.lowercase() }
     }
-    val artists = remember(state.filteredTracks) {
-        state.filteredTracks
+
+    val artists = remember(state.tracks) {
+        state.tracks
             .groupBy { it.artist.ifBlank { "Unknown Artist" } }
             .entries
             .sortedBy { it.key.lowercase() }
     }
 
-    fun openAlbumByName(albumName: String) {
-        val matching = state.tracks.filter { it.album.equals(albumName, ignoreCase = true) }
-        if (matching.isNotEmpty()) {
-            activeDetail = LibraryDetailSheet.AlbumDetail(
-                album = matching.first().album,
-                artist = matching.first().artist,
-                tracks = matching
-            )
+    val genres = remember(state.tracks) {
+        state.tracks
+            .groupBy { it.genre.ifBlank { "Uncategorized" } }
+            .entries
+            .sortedByDescending { it.value.size }
+    }
+
+    val folders = remember(state.tracks) {
+        state.tracks
+            .groupBy { it.folderPath.ifBlank { "Music" } }
+            .entries
+            .sortedBy { it.key.lowercase() }
+    }
+
+    // Handle external navigation from Cover Flow / Full Player ("Go to Album" / "Go to Artist")
+    LaunchedEffect(initialAlbumName, initialArtistName, state.tracks.size) {
+        if (!initialAlbumName.isNullOrBlank()) {
+            val match = state.tracks.filter { it.album.equals(initialAlbumName, ignoreCase = true) }
+            if (match.isNotEmpty()) {
+                section = LibrarySectionTab.ALBUMS
+                activeDetail = LibraryDetail.Album(
+                    name = match.first().album,
+                    artist = match.first().artist,
+                    year = match.first().year,
+                    tracks = match
+                )
+            }
+            onConsumeInitialNav()
+        } else if (!initialArtistName.isNullOrBlank()) {
+            val match = state.tracks.filter { it.artist.equals(initialArtistName, ignoreCase = true) }
+            if (match.isNotEmpty()) {
+                section = LibrarySectionTab.ARTISTS
+                activeDetail = LibraryDetail.Artist(match.first().artist, match)
+            }
+            onConsumeInitialNav()
         }
+    }
+
+    val filteredSongs = remember(state.tracks, qualityFilter, localFilter) {
+        val q = localFilter.trim().lowercase()
+        state.tracks.filter { t ->
+            val matchesQuality = when (qualityFilter) {
+                QualityFilter.ALL -> true
+                QualityFilter.HI_RES -> t.qualityTier.contains("Hi-Res", ignoreCase = true)
+                QualityFilter.LOSSLESS -> t.qualityTier.equals("Lossless", ignoreCase = true)
+                QualityFilter.HIGH -> t.qualityTier.equals("High", ignoreCase = true)
+                QualityFilter.STANDARD -> t.qualityTier.equals("Standard", ignoreCase = true)
+            }
+            val matchesQuery = q.isBlank() ||
+                t.title.lowercase().contains(q) ||
+                t.artist.lowercase().contains(q) ||
+                t.album.lowercase().contains(q)
+            matchesQuality && matchesQuery
+        }
+    }
+
+    val qualityCounts = remember(state.tracks) {
+        mapOf(
+            QualityFilter.ALL to state.tracks.size,
+            QualityFilter.HI_RES to state.tracks.count { it.qualityTier.contains("Hi-Res", ignoreCase = true) },
+            QualityFilter.LOSSLESS to state.tracks.count { it.qualityTier.equals("Lossless", ignoreCase = true) },
+            QualityFilter.HIGH to state.tracks.count { it.qualityTier.equals("High", ignoreCase = true) },
+            QualityFilter.STANDARD to state.tracks.count { it.qualityTier.equals("Standard", ignoreCase = true) }
+        )
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.obsidianBg)
-            .padding(horizontal = 16.dp)
     ) {
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text("Library", style = MaterialTheme.typography.headlineLarge, color = palette.textPrimary)
-                Text(
-                    "${state.tracks.size} songs · ${albums.size} albums · ${artists.size} artists",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.tracks.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent.copy(alpha = 0.16f))
-                            .border(1.dp, palette.accent.copy(alpha = 0.4f), CircleShape)
-                            .clickable { controller.playSmartShuffled(state.filteredTracks.ifEmpty { state.tracks }, "Library Shuffle") },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Shuffle, contentDescription = "Smart Shuffle", tint = palette.accent, modifier = Modifier.size(18.dp))
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(palette.surfaceCard)
-                        .border(1.dp, palette.cardBorderTop, CircleShape)
-                        .clickable(onClick = onScanLibrary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = "Scan MediaStore",
-                        tint = if (state.isScanning) palette.accent else palette.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-
-        state.scanStatus?.let {
-            Spacer(Modifier.height(6.dp))
-            Text(it, fontSize = 12.sp, color = palette.secondaryAccent)
-        }
-
-        // Floating Search Capsule
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = { controller.updateSearchQuery(it) },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Search songs, albums, artists…", color = palette.textMuted, fontSize = 14.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp)) },
-            trailingIcon = {
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { controller.updateSearchQuery("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(50),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = palette.accent.copy(alpha = 0.7f),
-                unfocusedBorderColor = palette.cardBorderTop,
-                focusedContainerColor = palette.surfaceCard,
-                unfocusedContainerColor = palette.surfaceCard,
-                focusedTextColor = palette.textPrimary,
-                unfocusedTextColor = palette.textPrimary
-            )
-        )
-
-        // Segmented Pill Bar
-        Spacer(Modifier.height(12.dp))
-        Row(
+        // Clean Unified Header matching HomeScreen (NO Appearance icon!)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
-                .background(palette.surfaceCard)
-                .border(1.dp, palette.cardBorderTop, RoundedCornerShape(50))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 18.dp)
+                .padding(top = 14.dp)
         ) {
-            tabs.forEachIndexed { idx, title ->
-                val selected = selectedTab == idx
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) palette.accent else Color.Transparent)
-                        .clickable { selectedTab = idx }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = title,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (selected) Color(0xFF0A0A0F) else palette.textSecondary,
-                        maxLines = 1
+                        text = "Library",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "${state.tracks.size} songs · ${albums.size} albums",
+                        fontFamily = DMMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 3.dp)
                     )
                 }
-            }
-        }
 
-        Spacer(Modifier.height(10.dp))
-        when (selectedTab) {
-            // Songs
-            0 -> LazyColumn(
-                contentPadding = PaddingValues(bottom = 180.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                itemsIndexed(state.filteredTracks, key = { _, t -> t.id }) { idx, track ->
-                    TrackRow(
-                        track = track,
-                        isActive = state.currentTrack?.id == track.id,
-                        onClick = { controller.playQueue(state.filteredTracks, idx, source = "Library") },
-                        onToggleLike = { controller.toggleLike(track.id) },
-                        onPlayNext = { controller.playNext(track) },
-                        onAddToQueue = { controller.addToQueue(track) },
-                        onViewAlbum = { openAlbumByName(it) }
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onScanLibrary)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.CreateNewFolder,
+                            contentDescription = "Scan Folder",
+                            tint = if (state.isScanning) palette.accent else palette.textPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            if (state.isScanning) "Scanning…" else "Scan",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (state.isScanning) palette.accent else palette.textPrimary
+                        )
+                    }
+                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.Settings, "Settings", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
+                    }
                 }
             }
 
-            // Albums — Clean 2-Column Visual Grid
-            1 -> LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(bottom = 180.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            state.scanStatus?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = palette.accent)
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Clean Underlined Section Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                items(albums, key = { it.key }) { (albumName, albumTracks) ->
-                    val artistName = albumTracks.firstOrNull()?.artist ?: "Unknown Artist"
-                    val artUri = albumTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                LibrarySectionTab.entries.forEach { tab ->
+                    val active = section == tab
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .obsidianCard(cornerRadius = 18.dp)
                             .clickable {
-                                activeDetail = LibraryDetailSheet.AlbumDetail(albumName, artistName, albumTracks)
+                                section = tab
+                                activeDetail = null
                             }
-                            .padding(10.dp)
+                            .padding(top = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        Text(
+                            text = tab.label,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) palette.textPrimary else palette.textSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                        ) {
-                            TrackArtwork(
-                                artworkUri = artUri,
-                                size = 160.dp,
-                                cornerRadius = 14.dp,
-                                seed = "$artistName:$albumName",
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xCC0A0A0F))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    "${albumTracks.size}",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.accent
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(9.dp))
-                        Text(
-                            text = albumName,
-                            color = palette.textPrimary,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = artistName,
-                            color = palette.textSecondary,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                                .width(if (active) 34.dp else 0.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(if (active) palette.accent else Color.Transparent)
                         )
                     }
                 }
             }
+            HorizontalDivider(color = palette.border)
+        }
 
-            // Artists — Clean Artist Cards with Monogram / Artwork Avatar
-            2 -> LazyColumn(
-                contentPadding = PaddingValues(bottom = 180.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(artists, key = { it.key }) { (artistName, artistTracks) ->
-                    val albumCount = remember(artistTracks) {
-                        artistTracks.map { it.album }.distinct().size
-                    }
-                    val artistTint = remember(artistName, palette.accent) {
-                        ambientColorForSeed(artistName, palette.accent)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .obsidianCard(cornerRadius = 18.dp)
-                            .clickable {
-                                activeDetail = LibraryDetailSheet.ArtistDetail(artistName, artistTracks)
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+        // Body
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (section) {
+                LibrarySectionTab.ALBUMS -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(artistTint.copy(alpha = 0.35f), palette.surfaceElevated)
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${albums.size} Albums", fontSize = 12.5.sp, color = palette.textSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Text(
+                                    "Grid",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (!albumViewCoverFlow) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.clickable { albumViewCoverFlow = false }
+                                )
+                                Text(
+                                    "Cover Flow",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (albumViewCoverFlow) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.clickable { albumViewCoverFlow = true }
+                                )
+                            }
+                        }
+
+                        if (albumViewCoverFlow) {
+                            Box(modifier = Modifier.fillMaxSize().padding(top = 12.dp)) {
+                                AppleCoverFlow(
+                                    albums = albums,
+                                    onPlayAlbum = { controller.playQueue(it.tracks, 0, source = it.album) },
+                                    onPlayTrackFromAlbum = { tr, list, name ->
+                                        val idx = list.indexOfFirst { it.id == tr.id }.coerceAtLeast(0)
+                                        controller.playQueue(list, idx, source = name)
+                                    },
+                                    onSelectAlbum = {
+                                        activeDetail = LibraryDetail.Album(it.album, it.artist, it.year, it.tracks)
+                                    }
+                                )
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(if (isTablet) 4 else 2),
+                                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 175.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(albums, key = { it.key }) { album ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                activeDetail = LibraryDetail.Album(album.album, album.artist, album.year, album.tracks)
+                                            },
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
+                                            TrackArtwork(
+                                                artworkUri = album.artworkUri,
+                                                size = 180.dp,
+                                                cornerRadius = 8.dp,
+                                                seed = album.key,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(8.dp)
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent)
+                                                    .clickable { controller.playQueue(album.tracks, 0, source = album.album) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Default.PlayArrow, "Play Album", tint = palette.onAccent, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        Text(
+                                            album.album,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            buildString {
+                                                append(album.artist)
+                                                if (album.year > 0) append(" · ${album.year}")
+                                            },
+                                            fontSize = 12.sp,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // UNBOUNDED SONGS LIST (Zero 500-song cap!)
+                LibrarySectionTab.SONGS -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                QualityFilter.entries.forEach { qf ->
+                                    val active = qualityFilter == qf
+                                    val cnt = qualityCounts[qf] ?: 0
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (active) palette.accent else palette.surfaceElevated)
+                                            .clickable { qualityFilter = qf }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            "${qf.label} ($cnt)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (active) palette.onAccent else palette.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = localFilter,
+                                    onValueChange = { localFilter = it },
+                                    placeholder = { Text("Filter all ${state.tracks.size} songs…", fontSize = 12.5.sp, color = palette.textMuted) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = palette.accent,
+                                        unfocusedBorderColor = palette.border,
+                                        focusedContainerColor = palette.surfaceElevated,
+                                        unfocusedContainerColor = palette.surfaceElevated,
+                                        focusedTextColor = palette.textPrimary,
+                                        unfocusedTextColor = palette.textPrimary
                                     )
                                 )
-                                .border(1.dp, artistTint.copy(alpha = 0.45f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = artistName.trim().take(1).uppercase(),
-                                color = palette.textPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(palette.accent)
+                                        .clickable {
+                                            if (filteredSongs.isNotEmpty()) {
+                                                controller.playQueue(filteredSongs, 0, source = "Songs")
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Text("Play", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(palette.surfaceElevated)
+                                        .clickable {
+                                            if (filteredSongs.isNotEmpty()) {
+                                                controller.playSmartShuffled(filteredSongs, source = "Library Shuffle")
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Shuffle, "Shuffle", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                artistName,
-                                color = palette.textPrimary,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "$albumCount album${if (albumCount == 1) "" else "s"} · ${artistTracks.size} songs",
-                                color = palette.textSecondary,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.textMuted
-                        )
-                    }
-                }
-            }
 
-            // Playlists
-            else -> LazyColumn(
-                contentPadding = PaddingValues(bottom = 180.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    Button(
-                        onClick = { showCreatePlaylist = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF0A0A0F)),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New Playlist", fontWeight = FontWeight.Bold)
-                    }
-                }
-                if (state.playlists.isEmpty()) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .obsidianCard(cornerRadius = 18.dp)
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        HorizontalDivider(color = palette.border)
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 175.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(32.dp))
-                            Text("No playlists yet", color = palette.textPrimary, style = MaterialTheme.typography.titleMedium)
-                            Text("Create a playlist stored in Rust SQLite WAL.", color = palette.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                            itemsIndexed(filteredSongs, key = { _, t -> t.id }) { idx, track ->
+                                TrackRow(
+                                    track = track,
+                                    index = idx,
+                                    isActive = state.currentTrack?.id == track.id,
+                                    isPlaying = state.isPlaying,
+                                    onClick = { controller.playQueue(filteredSongs, idx, source = "Library") },
+                                    onToggleLike = { controller.toggleLike(track.id) },
+                                    onPlayNext = { controller.playNext(track) },
+                                    onAddToQueue = { controller.addToQueue(track) },
+                                    onAddToPlaylist = { onAddToPlaylist(track) },
+                                    onViewAlbum = { albumName ->
+                                        val match = state.tracks.filter { it.album.equals(albumName, ignoreCase = true) }
+                                        if (match.isNotEmpty()) {
+                                            activeDetail = LibraryDetail.Album(match.first().album, match.first().artist, match.first().year, match)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
-                items(state.playlists, key = { it.id }) { pl ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .obsidianCard(cornerRadius = 18.dp)
-                            .clickable { activeDetail = LibraryDetailSheet.PlaylistDetail(pl) }
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+
+                LibrarySectionTab.ARTISTS -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 175.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.accent.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = palette.accent, modifier = Modifier.size(24.dp))
+                        items(artists, key = { it.key }) { (artistName, artistTracks) ->
+                            val albumCount = remember(artistTracks) { artistTracks.map { it.album }.distinct().size }
+                            val artUri = artistTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activeDetail = LibraryDetail.Artist(artistName, artistTracks) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TrackArtwork(artworkUri = artUri, size = 46.dp, cornerRadius = 50.dp, seed = artistName)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(artistName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("$albumCount album${if (albumCount == 1) "" else "s"} · ${artistTracks.size} tracks", fontSize = 12.sp, color = palette.textSecondary)
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                            HorizontalDivider(color = palette.border)
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(pl.name, color = palette.textPrimary, style = MaterialTheme.typography.titleMedium)
-                            Text("${pl.trackCount} songs", color = palette.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+
+                LibrarySectionTab.GENRES -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 175.dp)
+                    ) {
+                        items(genres, key = { it.key }) { (genreName, genreTracks) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { controller.playQueue(genreTracks, 0, source = genreName) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                                    TrackArtwork(artworkUri = genreTracks.firstOrNull()?.artworkUri, size = 46.dp, cornerRadius = 8.dp, seed = genreName)
+                                    Column {
+                                        Text(genreName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                        Text("${genreTracks.size} tracks", fontSize = 12.sp, color = palette.textSecondary)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, "Play", tint = palette.onAccent, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            HorizontalDivider(color = palette.border)
                         }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = palette.textMuted)
+                    }
+                }
+
+                LibrarySectionTab.FOLDERS -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 175.dp)
+                    ) {
+                        items(folders, key = { it.key }) { (folderPath, folderTracks) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { controller.playQueue(folderTracks, 0, source = folderPath) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.Folder, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(folderPath, fontFamily = DMMonoFontFamily, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${folderTracks.size} files · ${formatTrackSpec(folderTracks.first())}", fontSize = 11.5.sp, color = palette.textSecondary)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(palette.accent)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Play", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                                }
+                            }
+                            HorizontalDivider(color = palette.border)
+                        }
+                    }
+                }
+
+                LibrarySectionTab.PLAYLISTS -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 175.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Button(
+                                onClick = { showCreatePlaylist = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Add, null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New Playlist", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // Smart Playlists (Liked & Lossless)
+                        item {
+                            val likedTracks = remember(state.tracks) { state.tracks.filter { it.liked } }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lokalSurface(cornerRadius = 14.dp)
+                                    .clickable {
+                                        if (likedTracks.isNotEmpty()) controller.playQueue(likedTracks, 0, source = "Liked Songs")
+                                    }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Box(
+                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(palette.accent.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.Favorite, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                    }
+                                    Column {
+                                        Text("Liked Songs", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                        Text("${likedTracks.size} favorites", fontSize = 12.sp, color = palette.textSecondary)
+                                    }
+                                }
+                                Icon(Icons.Default.PlayArrow, null, tint = palette.accent)
+                            }
+                        }
+
+                        items(state.playlists, key = { it.id }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lokalSurface(cornerRadius = 14.dp)
+                                    .clickable { activeDetail = LibraryDetail.PlaylistItem(pl) }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(palette.surfaceElevated),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                                    }
+                                    Column {
+                                        Text(pl.name, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                        Text("${pl.trackCount} songs", fontSize = 12.sp, color = palette.textSecondary)
+                                    }
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted)
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // Detail Modal Sheet (Album / Artist / Playlist)
+    // Detail Sheet (Album / Artist / Playlist)
     activeDetail?.let { detail ->
         ModalBottomSheet(
             onDismissRequest = { activeDetail = null },
-            containerColor = Color(0xFF101018),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.25f)) }
+            containerColor = palette.surfaceCard,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border2) }
         ) {
             when (detail) {
-                is LibraryDetailSheet.AlbumDetail -> {
-                    CollectionDetailContent(
-                        eyebrow = "ALBUM",
-                        title = detail.album,
-                        subtitle = "${detail.artist} · ${detail.tracks.size} songs",
-                        artworkUri = detail.tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
-                        seed = "${detail.artist}:${detail.album}",
-                        tracks = detail.tracks,
-                        activeTrackId = state.currentTrack?.id,
-                        onPlayAll = {
-                            controller.playQueue(detail.tracks, 0, source = detail.album)
-                            activeDetail = null
-                        },
-                        onSmartShuffle = {
-                            controller.playSmartShuffled(detail.tracks, source = detail.album)
-                            activeDetail = null
-                        },
-                        onPlayTrack = { idx -> controller.playQueue(detail.tracks, idx, source = detail.album) },
-                        onToggleLike = { controller.toggleLike(it) },
-                        onPlayNext = { controller.playNext(it) },
-                        onAddToQueue = { controller.addToQueue(it) }
-                    )
-                }
-
-                is LibraryDetailSheet.ArtistDetail -> {
-                    val albumCount = detail.tracks.map { it.album }.distinct().size
-                    CollectionDetailContent(
-                        eyebrow = "ARTIST",
-                        title = detail.artist,
-                        subtitle = "$albumCount album${if (albumCount == 1) "" else "s"} · ${detail.tracks.size} songs",
-                        artworkUri = detail.tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
-                        seed = detail.artist,
-                        tracks = detail.tracks,
-                        activeTrackId = state.currentTrack?.id,
-                        onPlayAll = {
-                            controller.playQueue(detail.tracks, 0, source = detail.artist)
-                            activeDetail = null
-                        },
-                        onSmartShuffle = {
-                            controller.playSmartShuffled(detail.tracks, source = detail.artist)
-                            activeDetail = null
-                        },
-                        onPlayTrack = { idx -> controller.playQueue(detail.tracks, idx, source = detail.artist) },
-                        onToggleLike = { controller.toggleLike(it) },
-                        onPlayNext = { controller.playNext(it) },
-                        onAddToQueue = { controller.addToQueue(it) }
-                    )
-                }
-
-                is LibraryDetailSheet.PlaylistDetail -> {
+                is LibraryDetail.Album -> CollectionDetailSheet(
+                    eyebrow = "ALBUM",
+                    title = detail.name,
+                    subtitle = buildString {
+                        append(detail.artist)
+                        if (detail.year > 0) append(" · ${detail.year}")
+                        append(" · ${detail.tracks.size} songs")
+                    },
+                    artworkUri = detail.tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    seed = "${detail.artist}:${detail.name}",
+                    tracks = detail.tracks,
+                    activeTrackId = state.currentTrack?.id,
+                    isPlaying = state.isPlaying,
+                    onPlayAll = {
+                        controller.playQueue(detail.tracks, 0, source = detail.name)
+                        activeDetail = null
+                    },
+                    onShuffle = {
+                        controller.playSmartShuffled(detail.tracks, source = detail.name)
+                        activeDetail = null
+                    },
+                    onPlayTrack = { idx -> controller.playQueue(detail.tracks, idx, source = detail.name) },
+                    onToggleLike = { controller.toggleLike(it) },
+                    onPlayNext = { controller.playNext(it) },
+                    onAddToQueue = { controller.addToQueue(it) },
+                    onAddToPlaylist = onAddToPlaylist
+                )
+                is LibraryDetail.Artist -> CollectionDetailSheet(
+                    eyebrow = "ARTIST",
+                    title = detail.name,
+                    subtitle = "${detail.tracks.map { it.album }.distinct().size} albums · ${detail.tracks.size} songs",
+                    artworkUri = detail.tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    seed = detail.name,
+                    tracks = detail.tracks,
+                    activeTrackId = state.currentTrack?.id,
+                    isPlaying = state.isPlaying,
+                    onPlayAll = {
+                        controller.playQueue(detail.tracks, 0, source = detail.name)
+                        activeDetail = null
+                    },
+                    onShuffle = {
+                        controller.playSmartShuffled(detail.tracks, source = detail.name)
+                        activeDetail = null
+                    },
+                    onPlayTrack = { idx -> controller.playQueue(detail.tracks, idx, source = detail.name) },
+                    onToggleLike = { controller.toggleLike(it) },
+                    onPlayNext = { controller.playNext(it) },
+                    onAddToQueue = { controller.addToQueue(it) },
+                    onAddToPlaylist = onAddToPlaylist
+                )
+                is LibraryDetail.PlaylistItem -> {
                     var plTracks by remember(detail.playlist.id) { mutableStateOf<List<Track>>(emptyList()) }
                     LaunchedEffect(detail.playlist.id) {
                         controller.loadPlaylistTracks(detail.playlist.id) { plTracks = it }
                     }
-                    CollectionDetailContent(
+                    CollectionDetailSheet(
                         eyebrow = "PLAYLIST",
                         title = detail.playlist.name,
                         subtitle = "${plTracks.size} songs",
@@ -482,18 +754,20 @@ fun LibraryScreen(
                         seed = detail.playlist.name,
                         tracks = plTracks,
                         activeTrackId = state.currentTrack?.id,
+                        isPlaying = state.isPlaying,
                         onPlayAll = {
                             controller.playPlaylist(detail.playlist.id, detail.playlist.name)
                             activeDetail = null
                         },
-                        onSmartShuffle = {
+                        onShuffle = {
                             controller.playPlaylistShuffled(detail.playlist.id, detail.playlist.name)
                             activeDetail = null
                         },
                         onPlayTrack = { idx -> controller.playQueue(plTracks, idx, source = detail.playlist.name) },
                         onToggleLike = { controller.toggleLike(it) },
                         onPlayNext = { controller.playNext(it) },
-                        onAddToQueue = { controller.addToQueue(it) }
+                        onAddToQueue = { controller.addToQueue(it) },
+                        onAddToPlaylist = onAddToPlaylist
                     )
                 }
             }
@@ -503,15 +777,15 @@ fun LibraryScreen(
     if (showCreatePlaylist) {
         AlertDialog(
             onDismissRequest = { showCreatePlaylist = false },
-            containerColor = Color(0xFF151520),
-            title = { Text("Create Playlist", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
+            containerColor = palette.surfaceElevated,
+            title = { Text("Create Playlist", color = palette.textPrimary) },
             text = {
                 OutlinedTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
                     placeholder = { Text("Playlist name") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 )
             },
             confirmButton = {
@@ -529,7 +803,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun CollectionDetailContent(
+private fun CollectionDetailSheet(
     eyebrow: String,
     title: String,
     subtitle: String,
@@ -537,12 +811,14 @@ private fun CollectionDetailContent(
     seed: String,
     tracks: List<Track>,
     activeTrackId: String?,
+    isPlaying: Boolean,
     onPlayAll: () -> Unit,
-    onSmartShuffle: () -> Unit,
+    onShuffle: () -> Unit,
     onPlayTrack: (Int) -> Unit,
     onToggleLike: (String) -> Unit,
     onPlayNext: (Track) -> Unit,
-    onAddToQueue: (Track) -> Unit
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit
 ) {
     val palette = LocalLokalPalette.current
     val ambient = remember(seed, palette.accent) { ambientColorForSeed(seed, palette.accent) }
@@ -556,23 +832,15 @@ private fun CollectionDetailContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .obsidianCard(cornerRadius = 22.dp, highlightAccent = true, accentOverride = ambient)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(ambient.copy(alpha = 0.25f), Color.Transparent),
-                        radius = 650f
-                    )
-                )
+                .lokalSurface(cornerRadius = 18.dp, highlightAccent = true, accentOverride = ambient)
+                .background(Brush.radialGradient(listOf(ambient.copy(alpha = 0.20f), Color.Transparent), radius = 600f))
                 .padding(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    TrackArtwork(artworkUri = artworkUri, size = 76.dp, cornerRadius = 16.dp, seed = seed)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    TrackArtwork(artworkUri = artworkUri, size = 76.dp, cornerRadius = 10.dp, seed = seed)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(eyebrow, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp, color = palette.accent)
+                        Text(eyebrow, fontFamily = DMMonoFontFamily, fontSize = 10.sp, color = palette.accent)
                         Text(title, style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                     }
@@ -581,48 +849,41 @@ private fun CollectionDetailContent(
                     Button(
                         onClick = onPlayAll,
                         enabled = tracks.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF0A0A0F)),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Play All", fontWeight = FontWeight.Bold)
+                        Text("Play", fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
-                        onClick = onSmartShuffle,
+                        onClick = onShuffle,
                         enabled = tracks.isNotEmpty(),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Shuffle, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Shuffle, null, tint = palette.accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Smart Shuffle", color = palette.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Shuffle", color = palette.textPrimary)
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(12.dp))
-        if (tracks.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                Text("No tracks in this collection yet.", color = palette.textSecondary)
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
-                    TrackRow(
-                        track = track,
-                        isActive = activeTrackId == track.id,
-                        onClick = { onPlayTrack(idx) },
-                        onToggleLike = { onToggleLike(track.id) },
-                        onPlayNext = { onPlayNext(track) },
-                        onAddToQueue = { onAddToQueue(track) }
-                    )
-                }
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+            itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                TrackRow(
+                    track = track,
+                    index = idx,
+                    isActive = activeTrackId == track.id,
+                    isPlaying = isPlaying,
+                    onClick = { onPlayTrack(idx) },
+                    onToggleLike = { onToggleLike(track.id) },
+                    onPlayNext = { onPlayNext(track) },
+                    onAddToQueue = { onAddToQueue(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) }
+                )
             }
         }
     }
