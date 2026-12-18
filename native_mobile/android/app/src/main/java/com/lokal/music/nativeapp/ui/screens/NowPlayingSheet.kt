@@ -132,6 +132,16 @@ fun NowPlayingFullSheet(
             likeBurst = false
         }
     }
+    val heartAlpha by animateFloatAsState(
+        targetValue = if (likeBurst) 1f else 0f,
+        animationSpec = tween(if (likeBurst) 80 else 220),
+        label = "likeHeartAlpha"
+    )
+    val heartScale by animateFloatAsState(
+        targetValue = if (likeBurst) 1f else 0.4f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "likeHeartScale"
+    )
     val likeFromArtwork = {
         state.currentTrack?.let { t ->
             if (!t.liked) likeBurst = true
@@ -514,20 +524,20 @@ fun NowPlayingFullSheet(
                                                         onDoubleClick = likeFromArtwork
                                                     )
                                             ) {
-                                                AnimatedVisibility(
-                                                    modifier = Modifier.align(Alignment.Center).zIndex(1f),
-                                                    visible = likeBurst,
-                                                    enter = scaleIn(
-                                                        initialScale = 0.4f,
-                                                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-                                                    ) + fadeIn(tween(80)),
-                                                    exit = fadeOut(tween(220))
-                                                ) {
+                                                if (heartAlpha > 0f) {
                                                     Icon(
                                                         imageVector = Icons.Default.Favorite,
                                                         contentDescription = null,
                                                         tint = Color.White,
-                                                        modifier = Modifier.size(92.dp)
+                                                        modifier = Modifier
+                                                            .align(Alignment.Center)
+                                                            .zIndex(1f)
+                                                            .size(92.dp)
+                                                            .graphicsLayer {
+                                                                alpha = heartAlpha
+                                                                scaleX = heartScale
+                                                                scaleY = heartScale
+                                                            }
                                                     )
                                                 }
                                                 ResponsiveTrackArtwork(

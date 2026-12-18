@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -37,6 +38,7 @@ import kotlin.math.abs
  * variation instead of the same static face, so Medium/SemiBold/Bold are drawn by the font
  * (not synthesised), and the optical size is set for display use as the Flutter app does.
  */
+@OptIn(ExperimentalTextApi::class)
 private fun calSans(weight: FontWeight) = Font(
     resId = R.font.cal_sans,
     weight = weight,
