@@ -666,6 +666,21 @@ class PlayerController(
         }
     }
 
+    fun moveQueueItem(from: Int, to: Int) {
+        val q = _state.value.queue.toMutableList()
+        if (from !in q.indices || to !in q.indices || from == to) return
+        q.add(to, q.removeAt(from))
+        mediaController?.moveMediaItem(from, to)
+        val newIdx = mediaController?.currentMediaItemIndex ?: _state.value.currentIndex
+        _state.update {
+            it.copy(
+                queue = q,
+                currentIndex = newIdx,
+                currentTrack = q.getOrNull(newIdx) ?: it.currentTrack
+            )
+        }
+    }
+
     fun clearQueue() {
         mediaController?.clearMediaItems()
         unshuffledQueue = emptyList()

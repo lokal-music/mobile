@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -1824,6 +1825,10 @@ private fun LyricsStagePanel(
 @Composable
 private fun QueueStagePanel(state: LokalUiState, controller: PlayerController) {
     val palette = LocalLokalPalette.current
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    var draggingIdx by remember { mutableIntStateOf(-1) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -1848,16 +1853,34 @@ private fun QueueStagePanel(state: LokalUiState, controller: PlayerController) {
         }
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             itemsIndexed(state.queue) { idx, item ->
                 val isCur = idx == state.currentIndex
+                val lifted = idx == draggingIdx
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (lifted) dragOffset else 0f
+                            val lift = if (lifted) 1.03f else 1f
+                            scaleX = lift
+                            scaleY = lift
+                            shadowElevation = if (lifted) 16.dp.toPx() else 0f
+                            shape = RoundedCornerShape(10.dp)
+                            clip = false
+                        }
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (isCur) Color.White.copy(alpha = 0.09f) else Color.Transparent)
+                        .background(
+                            when {
+                                lifted -> Color(0xFF26242B)
+                                isCur -> Color.White.copy(alpha = 0.09f)
+                                else -> Color.Transparent
+                            }
+                        )
                         .clickable { controller.jumpToQueueIndex(idx) }
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1879,6 +1902,43 @@ private fun QueueStagePanel(state: LokalUiState, controller: PlayerController) {
                     IconButton(onClick = { controller.removeFromQueue(idx) }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.Close, "Remove", tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(16.dp))
                     }
+                    Icon(
+                        imageVector = Icons.Default.DragHandle,
+                        contentDescription = "Hold and drag to reorder",
+                        tint = Color.White.copy(alpha = if (lifted) 0.9f else 0.45f),
+                        modifier = Modifier
+                            .size(30.dp)
+                            .padding(4.dp)
+                            .pointerInput(Unit) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingIdx = idx
+                                        dragOffset = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragOffset += amount.y
+                                        val items = listState.layoutInfo.visibleItemsInfo
+                                        val cur = items.firstOrNull { it.index == draggingIdx }
+                                        if (cur != null) {
+                                            val center = cur.offset + cur.size / 2f + dragOffset
+                                            val target = items.firstOrNull {
+                                                it.index != draggingIdx && center >= it.offset && center <= it.offset + it.size
+                                            }
+                                            if (target != null) {
+                                                controller.moveQueueItem(draggingIdx, target.index)
+                                                dragOffset += (cur.offset - target.offset).toFloat()
+                                                draggingIdx = target.index
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = { draggingIdx = -1; dragOffset = 0f },
+                                    onDragCancel = { draggingIdx = -1; dragOffset = 0f }
+                                )
+                            }
+                    )
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
             }
