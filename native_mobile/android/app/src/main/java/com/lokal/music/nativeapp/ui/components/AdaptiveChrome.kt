@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,7 +58,8 @@ fun MobileGlassDock(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onOpenFullPlayer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPrevious: () -> Unit = {}
 ) {
     val palette = LocalLokalPalette.current
 
@@ -76,6 +81,7 @@ fun MobileGlassDock(
                 onExpand = onOpenFullPlayer,
                 onTogglePlayPause = onTogglePlayPause,
                 onNext = onNext,
+                onPrevious = onPrevious,
                 modifier = Modifier.widthIn(max = 440.dp)
             )
         }
@@ -179,7 +185,8 @@ fun MobileFloatingMiniPlayer(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPrevious: () -> Unit = {}
 ) {
     val track = state.currentTrack ?: return
     val palette = LocalLokalPalette.current
@@ -187,9 +194,31 @@ fun MobileFloatingMiniPlayer(
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    val skipState = rememberSwipeToSkipState()
+    val haptic = LocalHapticFeedback.current
+
     Column(
         modifier = modifier
             .fillMaxWidth()
+            // Swipe left/right to skip, swipe up to open the full player.
+            .swipeToSkip(
+                state = skipState,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            )
+            .pointerInput(onExpand) {
+                var total = 0f
+                val openThreshold = 40.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = { if (total < -openThreshold) onExpand() },
+                    onDragCancel = { total = 0f }
+                ) { change, amount ->
+                    change.consume()
+                    total += amount
+                }
+            }
             .lokalGlass(cornerRadius = 20.dp, strong = false)
             .clickable(onClick = onExpand)
     ) {

@@ -277,6 +277,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 },
                 onTogglePlayPause = { controller.togglePlayPause() },
                 onNext = { controller.nextTrack() },
+                onPrevious = { controller.previousTrack() },
                 onOpenFullPlayer = { nowPlayingExpanded = true },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
