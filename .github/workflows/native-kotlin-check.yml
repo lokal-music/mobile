@@ -42,6 +42,21 @@ jobs:
 
       - name: Compile Kotlin and package debug APK
         working-directory: native_mobile/android
+        shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --console=plain assembleDebug
+          set +e
+          ./gradlew --no-daemon --console=plain assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Gradle failed'
+              echo '```'
+              grep -nE '^e: |^w: .*error|error:|What went wrong|Execution failed|> |FAILURE' "$RUNNER_TEMP/gradle.log" | head -80
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^e: ' "$RUNNER_TEMP/gradle.log" | head -20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+          exit "$status"
