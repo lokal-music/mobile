@@ -45,6 +45,7 @@ import com.lokal.music.nativeapp.model.formatTrackSpec
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.lokalGlass
+import dev.chrisbanes.haze.HazeState
 
 /**
  * 1:1 Apple Music iOS 26 Optical Liquid Glass Mobile Dock (`FloatingChrome.tsx`):
@@ -61,7 +62,8 @@ fun MobileGlassDock(
     onNext: () -> Unit,
     onOpenFullPlayer: () -> Unit,
     modifier: Modifier = Modifier,
-    onPrevious: () -> Unit = {}
+    onPrevious: () -> Unit = {},
+    hazeState: HazeState? = null
 ) {
     val palette = LocalLokalPalette.current
 
@@ -84,6 +86,7 @@ fun MobileGlassDock(
                 onTogglePlayPause = onTogglePlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
+                hazeState = hazeState,
                 modifier = Modifier.widthIn(max = 440.dp)
             )
         }
@@ -100,7 +103,7 @@ fun MobileGlassDock(
                 modifier = Modifier
                     .weight(1f)
                     .height(54.dp)
-                    .lokalGlass(cornerRadius = 50.dp, strong = true)
+                    .lokalGlass(cornerRadius = 50.dp, strong = true, hazeState = hazeState)
                     .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
@@ -165,7 +168,8 @@ fun MobileGlassDock(
                     .lokalGlass(
                         cornerRadius = 50.dp,
                         strong = true,
-                        highlightColor = if (searchActive) palette.accent else null
+                        highlightColor = if (searchActive) palette.accent else null,
+                        hazeState = hazeState
                     )
                     .clickable { onSelectTab(PrimaryTab.SEARCH) },
                 contentAlignment = Alignment.Center
@@ -188,7 +192,8 @@ fun MobileFloatingMiniPlayer(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
-    onPrevious: () -> Unit = {}
+    onPrevious: () -> Unit = {},
+    hazeState: HazeState? = null
 ) {
     val track = state.currentTrack ?: return
     val palette = LocalLokalPalette.current
@@ -221,7 +226,7 @@ fun MobileFloatingMiniPlayer(
                     total += amount
                 }
             }
-            .lokalGlass(cornerRadius = LokalRadius.Xl, strong = false)
+            .lokalGlass(cornerRadius = LokalRadius.Xl, strong = false, hazeState = hazeState)
             .clickable(onClick = onExpand)
     ) {
         Row(

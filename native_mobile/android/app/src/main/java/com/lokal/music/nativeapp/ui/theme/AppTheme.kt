@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.lokal.music.nativeapp.R
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
 import com.lokal.music.nativeapp.model.LokalThemeId
 import com.lokal.music.nativeapp.model.RenderingBudget
 import kotlin.math.abs
@@ -325,7 +327,9 @@ fun Modifier.obsidianCard(
 fun Modifier.lokalGlass(
     cornerRadius: Dp = 24.dp,
     strong: Boolean = false,
-    highlightColor: Color? = null
+    highlightColor: Color? = null,
+    /** When set (and the rendering budget is Full) the content behind is genuinely blurred. */
+    hazeState: HazeState? = null
 ): Modifier {
     val palette = LocalLokalPalette.current
     val shape = RoundedCornerShape(cornerRadius)
@@ -358,6 +362,14 @@ fun Modifier.lokalGlass(
             )
         )
         .clip(shape)
+        .then(
+            if (hazeState != null && palette.renderingBudget == RenderingBudget.FULL) {
+                Modifier.hazeEffect(hazeState) {
+                    blurRadius = 24.dp
+                    noiseFactor = 0.02f
+                }
+            } else Modifier
+        )
         .background(
             Brush.verticalGradient(
                 listOf(topSpecular, baseFill)

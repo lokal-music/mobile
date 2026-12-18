@@ -11,6 +11,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -144,6 +146,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
         settingsOpen = false
     }
 
+    val hazeState = rememberHazeState()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -175,6 +179,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     .weight(1f)
                     .fillMaxHeight()
                     .statusBarsPadding()
+                    // Everything the glass dock / mini player floats over.
+                    .hazeSource(hazeState)
             ) {
                 if (settingsOpen) {
                     SettingsScreen(
@@ -281,6 +287,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 onNext = { controller.nextTrack() },
                 onPrevious = { controller.previousTrack() },
                 onOpenFullPlayer = { nowPlayingExpanded = true },
+                hazeState = hazeState,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
