@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -211,7 +213,7 @@ fun LibraryScreen(
                     Text(
                         text = "${state.tracks.size} songs · ${albums.size} albums",
                         fontFamily = DMMonoFontFamily,
-                        fontSize = 11.5.sp,
+                        fontSize = LokalType.Small,
                         color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -236,7 +238,7 @@ fun LibraryScreen(
                         )
                         Text(
                             if (state.isScanning) "Scanning…" else "Scan",
-                            fontSize = 12.sp,
+                            fontSize = LokalType.Small,
                             fontWeight = FontWeight.Medium,
                             color = if (state.isScanning) palette.accent else palette.textPrimary
                         )
@@ -249,7 +251,7 @@ fun LibraryScreen(
 
             state.scanStatus?.let {
                 Spacer(Modifier.height(4.dp))
-                Text(it, fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = palette.accent)
+                Text(it, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -274,7 +276,7 @@ fun LibraryScreen(
                     ) {
                         Text(
                             text = tab.label,
-                            fontSize = 13.5.sp,
+                            fontSize = LokalType.BodyLarge,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) palette.textPrimary else palette.textSecondary
                         )
@@ -304,18 +306,18 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${albums.size} Albums", fontSize = 12.5.sp, color = palette.textSecondary)
+                            Text("${albums.size} Albums", fontSize = LokalType.Body, color = palette.textSecondary)
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Text(
                                     "Grid",
-                                    fontSize = 12.sp,
+                                    fontSize = LokalType.Small,
                                     fontWeight = FontWeight.Medium,
                                     color = if (!albumViewCoverFlow) palette.accent else palette.textSecondary,
                                     modifier = Modifier.clickable { albumViewCoverFlow = false }
                                 )
                                 Text(
                                     "Cover Flow",
-                                    fontSize = 12.sp,
+                                    fontSize = LokalType.Small,
                                     fontWeight = FontWeight.Medium,
                                     color = if (albumViewCoverFlow) palette.accent else palette.textSecondary,
                                     modifier = Modifier.clickable { albumViewCoverFlow = true }
@@ -357,7 +359,7 @@ fun LibraryScreen(
                                             TrackArtwork(
                                                 artworkUri = album.artworkUri,
                                                 size = 180.dp,
-                                                cornerRadius = 8.dp,
+                                                cornerRadius = LokalRadius.Sm,
                                                 seed = album.key,
                                                 modifier = Modifier.fillMaxSize()
                                             )
@@ -386,7 +388,7 @@ fun LibraryScreen(
                                                 append(album.artist)
                                                 if (album.year > 0) append(" · ${album.year}")
                                             },
-                                            fontSize = 12.sp,
+                                            fontSize = LokalType.Small,
                                             color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -421,7 +423,7 @@ fun LibraryScreen(
                                     ) {
                                         Text(
                                             "${qf.label} ($cnt)",
-                                            fontSize = 11.5.sp,
+                                            fontSize = LokalType.Small,
                                             fontWeight = FontWeight.Medium,
                                             color = if (active) palette.onAccent else palette.textSecondary
                                         )
@@ -437,7 +439,7 @@ fun LibraryScreen(
                                 OutlinedTextField(
                                     value = localFilter,
                                     onValueChange = { localFilter = it },
-                                    placeholder = { Text("Filter all ${state.tracks.size} songs…", fontSize = 12.5.sp, color = palette.textMuted) },
+                                    placeholder = { Text("Filter all ${state.tracks.size} songs…", fontSize = LokalType.Body, color = palette.textMuted) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.weight(1f),
@@ -461,7 +463,7 @@ fun LibraryScreen(
                                         }
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    Text("Play", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                                    Text("Play", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -526,7 +528,7 @@ fun LibraryScreen(
                                 TrackArtwork(artworkUri = artUri, size = 46.dp, cornerRadius = 50.dp, seed = artistName)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(artistName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("$albumCount album${if (albumCount == 1) "" else "s"} · ${artistTracks.size} tracks", fontSize = 12.sp, color = palette.textSecondary)
+                                    Text("$albumCount album${if (albumCount == 1) "" else "s"} · ${artistTracks.size} tracks", fontSize = LokalType.Small, color = palette.textSecondary)
                                 }
                                 Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
                             }
@@ -549,10 +551,10 @@ fun LibraryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
-                                    TrackArtwork(artworkUri = genreTracks.firstOrNull()?.artworkUri, size = 46.dp, cornerRadius = 8.dp, seed = genreName)
+                                    TrackArtwork(artworkUri = genreTracks.firstOrNull()?.artworkUri, size = 46.dp, cornerRadius = LokalRadius.Sm, seed = genreName)
                                     Column {
                                         Text(genreName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                        Text("${genreTracks.size} tracks", fontSize = 12.sp, color = palette.textSecondary)
+                                        Text("${genreTracks.size} tracks", fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                 }
                                 Box(
@@ -586,8 +588,8 @@ fun LibraryScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
                                     Icon(Icons.Default.Folder, null, tint = palette.accent, modifier = Modifier.size(20.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(folderPath, fontFamily = DMMonoFontFamily, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${folderTracks.size} files · ${formatTrackSpec(folderTracks.first())}", fontSize = 11.5.sp, color = palette.textSecondary)
+                                        Text(folderPath, fontFamily = DMMonoFontFamily, fontSize = LokalType.Body, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${folderTracks.size} files · ${formatTrackSpec(folderTracks.first())}", fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                 }
                                 Box(
@@ -596,7 +598,7 @@ fun LibraryScreen(
                                         .background(palette.accent)
                                         .padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Play", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                                    Text("Play", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
                                 }
                             }
                             HorizontalDivider(color = palette.border)
@@ -628,7 +630,7 @@ fun LibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .lokalSurface(cornerRadius = 14.dp)
+                                    .lokalSurface(cornerRadius = LokalRadius.Lg)
                                     .clickable {
                                         if (likedTracks.isNotEmpty()) controller.playQueue(likedTracks, 0, source = "Liked Songs")
                                     }
@@ -638,14 +640,14 @@ fun LibraryScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Box(
-                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(palette.accent.copy(alpha = 0.16f)),
+                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(LokalRadius.Md)).background(palette.accent.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.Default.Favorite, null, tint = palette.accent, modifier = Modifier.size(20.dp))
                                     }
                                     Column {
                                         Text("Liked Songs", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                        Text("${likedTracks.size} favorites", fontSize = 12.sp, color = palette.textSecondary)
+                                        Text("${likedTracks.size} favorites", fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                 }
                                 Icon(Icons.Default.PlayArrow, null, tint = palette.accent)
@@ -656,7 +658,7 @@ fun LibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .lokalSurface(cornerRadius = 14.dp)
+                                    .lokalSurface(cornerRadius = LokalRadius.Lg)
                                     .clickable { activeDetail = LibraryDetail.PlaylistItem(pl) }
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -664,14 +666,14 @@ fun LibraryScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
                                     Box(
-                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(palette.surfaceElevated),
+                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(LokalRadius.Md)).background(palette.surfaceElevated),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
                                     }
                                     Column {
                                         Text(pl.name, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                        Text("${pl.trackCount} songs", fontSize = 12.sp, color = palette.textSecondary)
+                                        Text("${pl.trackCount} songs", fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                 }
                                 Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted)
@@ -785,7 +787,7 @@ fun LibraryScreen(
                     onValueChange = { newPlaylistName = it },
                     placeholder = { Text("Playlist name") },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(LokalRadius.Md)
                 )
             },
             confirmButton = {
@@ -832,15 +834,15 @@ private fun CollectionDetailSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .lokalSurface(cornerRadius = 18.dp, highlightAccent = true, accentOverride = ambient)
+                .lokalSurface(cornerRadius = LokalRadius.Xl, highlightAccent = true, accentOverride = ambient)
                 .background(Brush.radialGradient(listOf(ambient.copy(alpha = 0.20f), Color.Transparent), radius = 600f))
                 .padding(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    TrackArtwork(artworkUri = artworkUri, size = 76.dp, cornerRadius = 10.dp, seed = seed)
+                    TrackArtwork(artworkUri = artworkUri, size = 76.dp, cornerRadius = LokalRadius.Md, seed = seed)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(eyebrow, fontFamily = DMMonoFontFamily, fontSize = 10.sp, color = palette.accent)
+                        Text(eyebrow, fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.accent)
                         Text(title, style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                     }

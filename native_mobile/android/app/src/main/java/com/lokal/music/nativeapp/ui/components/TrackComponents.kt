@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.components
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -138,16 +140,16 @@ fun QualityBadge(tier: String, modifier: Modifier = Modifier) {
     }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(LokalRadius.Sm))
             .background(tint.copy(alpha = 0.13f))
-            .border(0.75.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(6.dp))
+            .border(0.75.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(LokalRadius.Sm))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
             text = label,
             fontFamily = DMMonoFontFamily,
             color = tint,
-            fontSize = 9.sp,
+            fontSize = LokalType.Micro,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.4.sp,
             maxLines = 1
@@ -220,7 +222,7 @@ fun TrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(LokalRadius.Lg))
             .background(if (isActive) palette.accent.copy(alpha = 0.10f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -234,7 +236,7 @@ fun TrackRow(
                     Text(
                         text = "${index + 1}",
                         style = TabularNumStyle,
-                        fontSize = 11.5.sp,
+                        fontSize = LokalType.Small,
                         color = if (isActive) palette.accent else palette.textMuted
                     )
                 }
@@ -245,7 +247,7 @@ fun TrackRow(
         TrackArtwork(
             artworkUri = track.artworkUri,
             size = 44.dp,
-            cornerRadius = 9.dp,
+            cornerRadius = LokalRadius.Sm,
             seed = "${track.artist}:${track.album}"
         )
         Spacer(Modifier.width(12.dp))
@@ -254,7 +256,7 @@ fun TrackRow(
             Text(
                 text = track.title,
                 color = if (isActive) palette.accent else palette.textPrimary,
-                fontSize = 14.sp,
+                fontSize = LokalType.BodyLarge,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -264,7 +266,7 @@ fun TrackRow(
                 Text(
                     text = track.artist,
                     color = palette.textSecondary,
-                    fontSize = 12.sp,
+                    fontSize = LokalType.Small,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -273,12 +275,12 @@ fun TrackRow(
                     Text(
                         text = " · ",
                         color = palette.textMuted,
-                        fontSize = 12.sp
+                        fontSize = LokalType.Small
                     )
                     Text(
                         text = spec,
                         style = TabularNumStyle,
-                        fontSize = 11.sp,
+                        fontSize = LokalType.Caption,
                         color = palette.textSecondary.copy(alpha = 0.85f),
                         maxLines = 1
                     )
@@ -291,7 +293,7 @@ fun TrackRow(
             Text(
                 text = formatTimeMs(track.durationMs),
                 style = TabularNumStyle,
-                fontSize = 11.sp,
+                fontSize = LokalType.Caption,
                 color = palette.textMuted
             )
         }

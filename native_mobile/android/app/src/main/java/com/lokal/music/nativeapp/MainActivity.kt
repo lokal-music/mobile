@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -357,10 +359,10 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        placeholder = { Text("New playlist name", color = palette.textMuted, fontSize = 13.sp) },
+                        placeholder = { Text("New playlist name", color = palette.textMuted, fontSize = LokalType.Body) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(LokalRadius.Md)
                     )
                     Button(
                         onClick = {
@@ -387,7 +389,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .lokalSurface2(cornerRadius = 12.dp)
+                                    .lokalSurface2(cornerRadius = LokalRadius.Md)
                                     .clickable {
                                         controller.addTrackToPlaylist(pl.id, targetTrack.id)
                                         trackForAddToPlaylist = null
@@ -403,7 +405,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                     Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = palette.accent, modifier = Modifier.size(18.dp))
                                     Text(pl.name, color = palette.textPrimary, fontWeight = FontWeight.Medium)
                                 }
-                                Text("${pl.trackCount} songs", fontSize = 12.sp, color = palette.textSecondary)
+                                Text("${pl.trackCount} songs", fontSize = LokalType.Small, color = palette.textSecondary)
                             }
                         }
                     }

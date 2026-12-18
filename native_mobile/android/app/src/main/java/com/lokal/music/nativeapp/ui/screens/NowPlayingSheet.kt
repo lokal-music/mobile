@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -343,7 +345,7 @@ fun NowPlayingFullSheet(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 10.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(LokalRadius.Md))
                         .clickable(enabled = track != null && track.album.isNotBlank()) {
                             track?.album?.takeIf { it.isNotBlank() }?.let(onNavigateToAlbum)
                         }
@@ -356,7 +358,7 @@ fun NowPlayingFullSheet(
                             track?.isRemoteStream == true -> "PLAYING FROM REMOTE DESKTOP"
                             else -> "PLAYING FROM ALBUM"
                         },
-                        fontSize = 10.sp,
+                        fontSize = LokalType.Micro,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.4.sp,
                         color = Color.White.copy(alpha = 0.58f),
@@ -365,7 +367,7 @@ fun NowPlayingFullSheet(
                     )
                     Text(
                         text = track?.album?.ifBlank { state.playingFrom } ?: state.playingFrom,
-                        fontSize = 13.sp,
+                        fontSize = LokalType.Body,
                         fontWeight = FontWeight.Medium,
                         color = Color.White,
                         maxLines = 1,
@@ -500,11 +502,11 @@ fun NowPlayingFullSheet(
                                                     .scale(coverScale)
                                                     .shadow(
                                                         elevation = if (state.isPlaying) 28.dp else 14.dp,
-                                                        shape = RoundedCornerShape(16.dp),
+                                                        shape = RoundedCornerShape(LokalRadius.Lg),
                                                         ambientColor = ambientColor,
                                                         spotColor = Color.Black.copy(alpha = 0.65f)
                                                     )
-                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clip(RoundedCornerShape(LokalRadius.Lg))
                                                     .combinedClickable(
                                                         interactionSource = remember { MutableInteractionSource() },
                                                         indication = null,
@@ -530,7 +532,7 @@ fun NowPlayingFullSheet(
                                                 }
                                                 ResponsiveTrackArtwork(
                                                     artworkUri = track.artworkUri,
-                                                    cornerRadius = 16.dp,
+                                                    cornerRadius = LokalRadius.Lg,
                                                     seed = "${track.artist}:${track.album}",
                                                     showBorder = true,
                                                     modifier = Modifier
@@ -559,7 +561,7 @@ fun NowPlayingFullSheet(
                                                         Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(13.dp))
                                                         Text(
                                                             "Canvas · ${state.movingCoverProvider}",
-                                                            fontSize = 11.sp,
+                                                            fontSize = LokalType.Caption,
                                                             fontWeight = FontWeight.Medium,
                                                             color = Color.White.copy(alpha = 0.9f)
                                                         )
@@ -584,7 +586,7 @@ fun NowPlayingFullSheet(
                                             Text(
                                                 text = track.title,
                                                 fontFamily = CalSansFontFamily,
-                                                fontSize = 25.sp,
+                                                fontSize = LokalType.Display,
                                                 lineHeight = 29.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = Color.White,
@@ -595,7 +597,7 @@ fun NowPlayingFullSheet(
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
                                                     text = track.artist,
-                                                    fontSize = 14.sp,
+                                                    fontSize = LokalType.BodyLarge,
                                                     color = Color.White.copy(alpha = 0.74f),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -603,14 +605,14 @@ fun NowPlayingFullSheet(
                                                         .weight(1f, fill = false)
                                                         .clickable { onNavigateToArtist(track.artist) }
                                                 )
-                                                Text(" · ", color = Color.White.copy(alpha = 0.45f), fontSize = 14.sp)
+                                                Text(" · ", color = Color.White.copy(alpha = 0.45f), fontSize = LokalType.BodyLarge)
                                                 Text(
                                                     text = buildString {
                                                         append(formatTrackSpec(track))
                                                         if (track.hasAtmos || state.atmosMode != AtmosSpatialMode.OFF) append(" · Atmos")
                                                     },
                                                     fontFamily = DMMonoFontFamily,
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = LokalType.Small,
                                                     color = Color.White.copy(alpha = 0.72f),
                                                     maxLines = 1,
                                                     modifier = Modifier.clickable { openPanel(RightStageMode.INFO) }
@@ -730,8 +732,8 @@ fun NowPlayingFullSheet(
                                                 seed = "${track.artist}:${track.album}"
                                             )
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(track.title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(track.artist, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.62f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(track.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(track.artist, fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.62f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                         Box(
@@ -741,7 +743,7 @@ fun NowPlayingFullSheet(
                                                 .clickable { mobileOverlayOpen = false }
                                                 .padding(horizontal = 13.dp, vertical = 6.dp)
                                         ) {
-                                            Text("Player", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                            Text("Player", fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = Color.White)
                                         }
                                     }
                                     HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
@@ -898,10 +900,10 @@ fun NowPlayingFullSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    TrackArtwork(artworkUri = track.artworkUri, size = 46.dp, cornerRadius = 8.dp, seed = track.album)
+                    TrackArtwork(artworkUri = track.artworkUri, size = 46.dp, cornerRadius = LokalRadius.Sm, seed = track.album)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(track.title, fontFamily = CalSansFontFamily, fontSize = 16.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${track.artist} · ${track.album}", fontSize = 12.sp, color = Color.White.copy(alpha = 0.62f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(track.title, fontFamily = CalSansFontFamily, fontSize = LokalType.Title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${track.artist} · ${track.album}", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.62f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
@@ -1202,7 +1204,7 @@ private fun SpringTransportPad(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "padScale"
     )
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(LokalRadius.Xl)
     Box(
         modifier = modifier
             .scale(scale)
@@ -1248,7 +1250,7 @@ private fun FooterPillChip(
         )
         Text(
             text = label,
-            fontSize = 12.sp,
+            fontSize = LokalType.Small,
             fontWeight = FontWeight.Medium,
             color = if (active) Color.White else Color.White.copy(alpha = 0.85f),
             maxLines = 1
@@ -1263,7 +1265,7 @@ private fun FooterPillChip(
                 Text(
                     text = badge,
                     fontFamily = DMMonoFontFamily,
-                    fontSize = 10.sp,
+                    fontSize = LokalType.Micro,
                     color = palette.accent,
                     maxLines = 1
                 )
@@ -1287,9 +1289,9 @@ private fun VideoStageBox(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(LokalRadius.Lg))
             .background(Color.Black)
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(LokalRadius.Lg))
     ) {
         if (!track.artworkUri.isNullOrBlank()) {
             AsyncImage(
@@ -1322,7 +1324,7 @@ private fun VideoStageBox(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(Icons.Default.Movie, null, tint = palette.accent, modifier = Modifier.size(12.dp))
-                Text("Matched Music Video · InnerTubeX", fontSize = 10.5.sp, color = Color.White)
+                Text("Matched Music Video · InnerTubeX", fontSize = LokalType.Caption, color = Color.White)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
@@ -1332,7 +1334,7 @@ private fun VideoStageBox(
                         .clickable(onClick = onToggleFill)
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
-                    Text(if (fillMode) "Fill" else "Fit", fontSize = 10.5.sp, color = Color.White)
+                    Text(if (fillMode) "Fill" else "Fit", fontSize = LokalType.Caption, color = Color.White)
                 }
                 Box(
                     modifier = Modifier
@@ -1452,7 +1454,7 @@ private fun SpaceModeOverlay(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(Icons.Default.CloseFullscreen, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Text("Exit Space", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Exit Space", fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = Color.White)
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1489,13 +1491,13 @@ private fun SpaceModeOverlay(
             ) {
                 ResponsiveTrackArtwork(
                     artworkUri = track.artworkUri,
-                    cornerRadius = 20.dp,
+                    cornerRadius = LokalRadius.Xl,
                     seed = "${track.artist}:${track.album}",
                     showBorder = true,
                     modifier = Modifier
                         .size(180.dp)
                         .scale(coverScale)
-                        .shadow(28.dp, RoundedCornerShape(20.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                        .shadow(28.dp, RoundedCornerShape(LokalRadius.Xl), ambientColor = Color.Black, spotColor = Color.Black)
                 )
 
                 Spacer(Modifier.height(34.dp))
@@ -1529,7 +1531,7 @@ private fun SpaceModeOverlay(
                     Text(
                         text = annotated,
                         fontFamily = CalSansFontFamily,
-                        fontSize = 31.sp,
+                        fontSize = LokalType.Hero,
                         lineHeight = 38.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
@@ -1541,7 +1543,7 @@ private fun SpaceModeOverlay(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = activeLine.translation,
-                            fontSize = 16.sp,
+                            fontSize = LokalType.Title,
                             color = Color.White.copy(alpha = 0.76f),
                             textAlign = TextAlign.Center
                         )
@@ -1551,7 +1553,7 @@ private fun SpaceModeOverlay(
                         Text(
                             text = activeLine.romanization,
                             fontFamily = DMMonoFontFamily,
-                            fontSize = 13.sp,
+                            fontSize = LokalType.Body,
                             color = Color.White.copy(alpha = 0.62f),
                             textAlign = TextAlign.Center
                         )
@@ -1563,7 +1565,7 @@ private fun SpaceModeOverlay(
                     Text(
                         text = nextLine.text,
                         fontFamily = CalSansFontFamily,
-                        fontSize = 19.sp,
+                        fontSize = LokalType.TitleLarge,
                         lineHeight = 25.sp,
                         color = Color.White.copy(alpha = 0.36f),
                         textAlign = TextAlign.Center,
@@ -1624,7 +1626,7 @@ private fun SpaceModeOverlay(
                     }
                     Text(
                         text = "Tap anywhere to hide or reveal controls",
-                        fontSize = 11.sp,
+                        fontSize = LokalType.Caption,
                         color = Color.White.copy(alpha = 0.42f),
                         modifier = Modifier.padding(bottom = 10.dp)
                     )
@@ -1647,7 +1649,7 @@ private fun SpaceToggleChip(label: String, active: Boolean, onClick: () -> Unit)
     ) {
         Text(
             text = label,
-            fontSize = 11.5.sp,
+            fontSize = LokalType.Small,
             fontWeight = FontWeight.Medium,
             color = if (active) palette.onAccent else Color.White
         )
@@ -1690,11 +1692,11 @@ private fun LyricsStagePanel(
         ) {
             Icon(Icons.Default.FormatQuote, null, tint = Color.White.copy(alpha = 0.35f), modifier = Modifier.size(34.dp))
             Spacer(Modifier.height(10.dp))
-            Text("Instrumental / No Synced Lyrics", fontFamily = CalSansFontFamily, fontSize = 21.sp, color = Color.White, textAlign = TextAlign.Center)
+            Text("Instrumental / No Synced Lyrics", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, color = Color.White, textAlign = TextAlign.Center)
             Spacer(Modifier.height(6.dp))
             Text(
                 "Import a local .lrc or .ttml file or fetch synced lyrics from BetterLyrics / LRCLIB.",
-                fontSize = 13.sp,
+                fontSize = LokalType.Body,
                 color = Color.White.copy(alpha = 0.62f),
                 textAlign = TextAlign.Center
             )
@@ -1727,20 +1729,20 @@ private fun LyricsStagePanel(
             Text(
                 text = "${doc.provider} · ${if (doc.wordSynced) "Syllable" else if (doc.synced) "Synced" else "Plain"}",
                 fontFamily = DMMonoFontFamily,
-                fontSize = 11.sp,
+                fontSize = LokalType.Caption,
                 color = Color.White.copy(alpha = 0.72f)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Import .lrc",
-                    fontSize = 11.5.sp,
+                    fontSize = LokalType.Small,
                     color = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.clickable(onClick = onImportLyrics)
                 )
                 if (hasSyncedLyrics) {
                     Text(
                         "Space",
-                        fontSize = 11.5.sp,
+                        fontSize = LokalType.Small,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.accent,
                         modifier = Modifier.clickable(onClick = onOpenSpace)
@@ -1765,7 +1767,7 @@ private fun LyricsStagePanel(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(LokalRadius.Md))
                             .clickable { controller.seekTo(line.startMs) }
                             .padding(vertical = 3.dp)
                     ) {
@@ -1787,7 +1789,7 @@ private fun LyricsStagePanel(
                             Text(
                                 text = wordText,
                                 fontFamily = CalSansFontFamily,
-                                fontSize = 27.sp,
+                                fontSize = LokalType.DisplayLarge,
                                 lineHeight = 33.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -1796,16 +1798,16 @@ private fun LyricsStagePanel(
                                 text = line.text,
                                 fontFamily = CalSansFontFamily,
                                 color = color,
-                                fontSize = if (isCurrent) 27.sp else 21.sp,
+                                fontSize = if (isCurrent) LokalType.DisplayLarge else LokalType.Heading,
                                 lineHeight = if (isCurrent) 33.sp else 27.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         if (state.showLyricsTranslation && !line.translation.isNullOrBlank()) {
-                            Text(line.translation, fontSize = 13.5.sp, color = Color.White.copy(alpha = 0.65f))
+                            Text(line.translation, fontSize = LokalType.BodyLarge, color = Color.White.copy(alpha = 0.65f))
                         }
                         if (state.showLyricsRomanization && !line.romanization.isNullOrBlank()) {
-                            Text(line.romanization, fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.50f))
+                            Text(line.romanization, fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.50f))
                         }
                     }
                 }
@@ -1814,7 +1816,7 @@ private fun LyricsStagePanel(
             Text(
                 text = doc.plainText,
                 color = Color.White.copy(alpha = 0.88f),
-                fontSize = 16.sp,
+                fontSize = LokalType.Title,
                 lineHeight = 25.sp,
                 modifier = Modifier.verticalScroll(rememberScrollState()).padding(vertical = 14.dp)
             )
@@ -1835,17 +1837,17 @@ private fun QueueStagePanel(state: LokalUiState, controller: PlayerController) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Up Next", fontFamily = CalSansFontFamily, fontSize = 19.sp, color = Color.White)
+            Text("Up Next", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "${(state.currentIndex + 1).coerceAtLeast(0)} / ${state.queue.size}",
                     fontFamily = DMMonoFontFamily,
-                    fontSize = 12.sp,
+                    fontSize = LokalType.Small,
                     color = Color.White.copy(alpha = 0.62f)
                 )
                 Text(
                     "Clear",
-                    fontSize = 12.sp,
+                    fontSize = LokalType.Small,
                     color = palette.danger,
                     modifier = Modifier.clickable { controller.clearQueue() }
                 )
@@ -1870,10 +1872,10 @@ private fun QueueStagePanel(state: LokalUiState, controller: PlayerController) {
                             scaleX = lift
                             scaleY = lift
                             shadowElevation = if (lifted) 16.dp.toPx() else 0f
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(LokalRadius.Md)
                             clip = false
                         }
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(LokalRadius.Md))
                         .background(
                             when {
                                 lifted -> Color(0xFF26242B)
@@ -1889,15 +1891,15 @@ private fun QueueStagePanel(state: LokalUiState, controller: PlayerController) {
                     Text(
                         "${idx + 1}",
                         fontFamily = DMMonoFontFamily,
-                        fontSize = 11.sp,
+                        fontSize = LokalType.Caption,
                         color = if (isCur) palette.accent else Color.White.copy(alpha = 0.45f),
                         modifier = Modifier.width(20.dp),
                         textAlign = TextAlign.Center
                     )
-                    TrackArtwork(artworkUri = item.artworkUri, size = 38.dp, cornerRadius = 6.dp, seed = item.album)
+                    TrackArtwork(artworkUri = item.artworkUri, size = 38.dp, cornerRadius = LokalRadius.Sm, seed = item.album)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(item.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = if (isCur) palette.accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${item.artist} · ${formatTrackSpec(item)}", fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.60f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = if (isCur) palette.accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${item.artist} · ${formatTrackSpec(item)}", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { controller.removeFromQueue(idx) }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.Close, "Remove", tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(16.dp))
@@ -1959,8 +1961,8 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("10-Band EQ & AutoEQ", fontFamily = CalSansFontFamily, fontSize = 19.sp, color = Color.White)
-                Text("Android DSP · Honestly reported as Non-Bit-Perfect", fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.60f))
+                Text("10-Band EQ & AutoEQ", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
+                Text("Android DSP · Honestly reported as Non-Bit-Perfect", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
             }
             Box(
                 modifier = Modifier
@@ -1971,7 +1973,7 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
             ) {
                 Text(
                     if (state.eqEnabled) "Active" else "Bypassed",
-                    fontSize = 12.sp,
+                    fontSize = LokalType.Small,
                     fontWeight = FontWeight.SemiBold,
                     color = if (state.eqEnabled) palette.onAccent else Color.White
                 )
@@ -1992,7 +1994,7 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
                         .clickable { controller.selectEqPreset(preset) }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
-                    Text(preset.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
+                    Text(preset.name, fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
                 }
             }
         }
@@ -2002,7 +2004,7 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
             state.eqCatalog.bands.forEach { band ->
                 val gain = state.customEqGainsDb.getOrElse(band.index) { 0f }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(band.label, fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.72f), modifier = Modifier.width(38.dp))
+                    Text(band.label, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.72f), modifier = Modifier.width(38.dp))
                     Slider(
                         value = gain,
                         onValueChange = { controller.setEqBandGain(band.index, it) },
@@ -2014,13 +2016,13 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
                             inactiveTrackColor = Color.White.copy(alpha = 0.16f)
                         )
                     )
-                    Text("%+.1f".format(gain), fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = palette.accent, modifier = Modifier.width(40.dp), textAlign = TextAlign.End)
+                    Text("%+.1f".format(gain), fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent, modifier = Modifier.width(40.dp), textAlign = TextAlign.End)
                 }
             }
         }
 
         // AutoEQ Headphone Profiles
-        Text("AutoEQ Headphone Compensation", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.62f))
+        Text("AutoEQ Headphone Compensation", fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.62f))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LOKAL_AUTO_EQ_PROFILES.chunked(2).forEach { pair ->
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2029,13 +2031,13 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(LokalRadius.Md))
                                 .background(if (active) palette.accent else Color.White.copy(alpha = 0.09f))
                                 .clickable { controller.applyAutoEqProfile(hp) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
-                            Text("${hp.brand} ${hp.model}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (active) palette.onAccent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(hp.formFactor, fontSize = 10.5.sp, color = if (active) palette.onAccent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.60f))
+                            Text("${hp.brand} ${hp.model}", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = if (active) palette.onAccent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(hp.formFactor, fontSize = LokalType.Caption, color = if (active) palette.onAccent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.60f))
                         }
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -2052,11 +2054,11 @@ private fun AtmosStagePanel(state: LokalUiState, track: Track, controller: Playe
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("LOKAL ATMOS · SPATIAL AUDIO ENGINE", fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = palette.accent)
-        Text("Dolby Atmos & Spatial Audio", fontFamily = CalSansFontFamily, fontSize = 20.sp, color = Color.White)
+        Text("LOKAL ATMOS · SPATIAL AUDIO ENGINE", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent)
+        Text("Dolby Atmos & Spatial Audio", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, color = Color.White)
         Text(
             "Real-time spatial virtualization & soundstage DSP via Android audio effects (honestly reported as Non-Bit-Perfect when enabled).",
-            fontSize = 12.sp,
+            fontSize = LokalType.Small,
             color = Color.White.copy(alpha = 0.65f)
         )
 
@@ -2065,17 +2067,17 @@ private fun AtmosStagePanel(state: LokalUiState, track: Track, controller: Playe
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(LokalRadius.Lg))
                     .background(if (active) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, if (active) palette.accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                    .border(1.dp, if (active) palette.accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(LokalRadius.Lg))
                     .clickable { controller.setAtmosMode(mode) }
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text(mode.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text(mode.detail, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.60f))
+                    Text(mode.label, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text(mode.detail, fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
                 }
                 if (active) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
             }
@@ -2084,8 +2086,8 @@ private fun AtmosStagePanel(state: LokalUiState, track: Track, controller: Playe
         if (state.atmosMode != AtmosSpatialMode.OFF) {
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Soundstage Virtualization Width", fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.78f))
-                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                Text("Soundstage Virtualization Width", fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.78f))
+                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
             }
             Slider(
                 value = state.atmosSpatialWidth.toFloat(),
@@ -2103,14 +2105,14 @@ private fun AtmosStagePanel(state: LokalUiState, track: Track, controller: Playe
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(LokalRadius.Md))
                     .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(LokalRadius.Md))
                     .padding(12.dp)
             ) {
                 Text(
                     "Tagged Spatial / Atmos Master detected on this file. Active audio pipeline remains transparently reported in Signal.",
-                    fontSize = 12.sp,
+                    fontSize = LokalType.Small,
                     color = Color.White.copy(alpha = 0.78f)
                 )
             }
@@ -2125,13 +2127,13 @@ private fun SignalStagePanel(verdict: SignalPathVerdict?) {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("HONEST SIGNAL TELEMETRY", fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = palette.accent)
+        Text("HONEST SIGNAL TELEMETRY", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent)
         if (verdict == null) {
             Text("Play any track to inspect the active audio signal path.", color = Color.White.copy(alpha = 0.65f))
             return
         }
-        Text(verdict.verdictTitle, fontFamily = CalSansFontFamily, fontSize = 21.sp, color = Color.White)
-        Text(verdict.verdictDetail, fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.70f))
+        Text(verdict.verdictTitle, fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, color = Color.White)
+        Text(verdict.verdictDetail, fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.70f))
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
         verdict.stages.forEachIndexed { idx, st ->
@@ -2141,13 +2143,13 @@ private fun SignalStagePanel(verdict: SignalPathVerdict?) {
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text("0${idx + 1}  ${st.title}", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Color.White)
-                    Text(st.detail, fontSize = 12.sp, color = Color.White.copy(alpha = 0.65f))
+                    Text("0${idx + 1}  ${st.title}", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = Color.White)
+                    Text(st.detail, fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.65f))
                 }
                 Text(
                     text = if (st.altersSignal) "Modified" else "Pass",
                     fontFamily = DMMonoFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = LokalType.Caption,
                     color = if (st.altersSignal) palette.warning else palette.success
                 )
             }
@@ -2155,7 +2157,7 @@ private fun SignalStagePanel(verdict: SignalPathVerdict?) {
         }
 
         verdict.warnings.forEach { warn ->
-            Text("• $warn", fontSize = 12.sp, color = palette.warning)
+            Text("• $warn", fontSize = LokalType.Small, color = palette.warning)
         }
     }
 }
@@ -2171,7 +2173,7 @@ private fun OutputAndSleepPanel(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Output, Speed & Sleep Timer", fontFamily = CalSansFontFamily, fontSize = 19.sp, color = Color.White)
+        Text("Output, Speed & Sleep Timer", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
         Row(
@@ -2182,17 +2184,17 @@ private fun OutputAndSleepPanel(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.Speaker, null, tint = palette.accent, modifier = Modifier.size(18.dp))
                 Column {
-                    Text("This Device (Android OS Mixer)", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
-                    Text("Media3 ExoPlayer · Non-Bit-Perfect system route", fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.60f))
+                    Text("This Device (Android OS Mixer)", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = Color.White)
+                    Text("Media3 ExoPlayer · Non-Bit-Perfect system route", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
                 }
             }
-            Text("Active", fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = palette.accent)
+            Text("Active", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent)
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(LokalRadius.Md))
                 .background(Color.White.copy(alpha = 0.07f))
                 .clickable {
                     if (state.remoteState.connected) controller.handoffPushToDesktop() else onOpenLinkTab()
@@ -2206,20 +2208,20 @@ private fun OutputAndSleepPanel(
                 Column {
                     Text(
                         if (state.remoteState.connected) state.remoteState.deviceName else "Lokal Link v2 · Pair Desktop",
-                        fontSize = 13.5.sp,
+                        fontSize = LokalType.BodyLarge,
                         fontWeight = FontWeight.Medium,
                         color = Color.White
                     )
                     Text(
                         if (state.remoteState.connected) "Handoff at ${formatTimeMs(state.positionMs)}" else "Open You → Lokal Link v2 to discover LAN devices",
-                        fontSize = 11.5.sp,
+                        fontSize = LokalType.Small,
                         color = Color.White.copy(alpha = 0.60f)
                     )
                 }
             }
             Text(
                 if (state.remoteState.connected) "Handoff →" else "Open →",
-                fontSize = 12.sp,
+                fontSize = LokalType.Small,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.accent
             )
@@ -2227,7 +2229,7 @@ private fun OutputAndSleepPanel(
 
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-        Text("Playback Speed (${"%.2f×".format(state.playbackSpeed)})", fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.72f))
+        Text("Playback Speed (${"%.2f×".format(state.playbackSpeed)})", fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.72f))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
                 val active = abs(state.playbackSpeed - spd) < 0.01f
@@ -2240,13 +2242,13 @@ private fun OutputAndSleepPanel(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("${"%.2g".format(spd)}×", fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = if (active) palette.onAccent else Color.White)
+                    Text("${"%.2g".format(spd)}×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White)
                 }
             }
         }
 
         val sleepText = state.sleepTimerRemainingSec?.let { "${it / 60}m ${it % 60}s" } ?: "Off"
-        Text("Sleep Timer ($sleepText)", fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.72f))
+        Text("Sleep Timer ($sleepText)", fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.72f))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
                 val active = (mins == null && state.sleepTimerRemainingSec == null)
@@ -2259,7 +2261,7 @@ private fun OutputAndSleepPanel(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(label, fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = if (active) palette.onAccent else Color.White)
+                    Text(label, fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White)
                 }
             }
         }
@@ -2272,8 +2274,8 @@ private fun TrackInfoStagePanel(track: Track, state: LokalUiState) {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text("Song Metadata & Audio File", fontFamily = CalSansFontFamily, fontSize = 19.sp, color = Color.White)
-        Text("Verified tag & decoder record for this recording", fontSize = 12.sp, color = Color.White.copy(alpha = 0.60f))
+        Text("Song Metadata & Audio File", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
+        Text("Verified tag & decoder record for this recording", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
         Spacer(Modifier.height(6.dp))
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
@@ -2292,8 +2294,8 @@ private fun TrackInfoStagePanel(track: Track, state: LokalUiState) {
                 modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(k, fontSize = 13.sp, color = Color.White.copy(alpha = 0.56f))
-                Text(v, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp))
+                Text(k, fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.56f))
+                Text(v, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp))
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
         }
@@ -2316,24 +2318,24 @@ private fun ShareStudioStagePanel(track: Track, state: LokalUiState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(LokalRadius.Xl))
                 .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.45f))))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(LokalRadius.Xl))
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TrackArtwork(artworkUri = track.artworkUri, size = 50.dp, cornerRadius = 8.dp, seed = track.album)
+                TrackArtwork(artworkUri = track.artworkUri, size = 50.dp, cornerRadius = LokalRadius.Sm, seed = track.album)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(track.title, fontFamily = CalSansFontFamily, fontSize = 16.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(track.artist, fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, fontFamily = CalSansFontFamily, fontSize = LokalType.Title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.artist, fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text("“$quoteText”", fontFamily = CalSansFontFamily, fontSize = 21.sp, lineHeight = 27.sp, color = Color.White)
+            Text("“$quoteText”", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, lineHeight = 27.sp, color = Color.White)
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("LOKAL STUDIO", fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.55f))
-                Text(formatTrackSpec(track), fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.55f))
+                Text("LOKAL STUDIO", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.55f))
+                Text(formatTrackSpec(track), fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.55f))
             }
         }
 
@@ -2351,7 +2353,7 @@ private fun ShareStudioStagePanel(track: Track, state: LokalUiState) {
                             .clickable { quoteIdx = idx }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text(line.text.take(26), fontSize = 11.5.sp, color = if (active) palette.onAccent else Color.White, maxLines = 1)
+                        Text(line.text.take(26), fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White, maxLines = 1)
                     }
                 }
             }
@@ -2376,14 +2378,14 @@ private fun MoreMenuItem(icon: ImageVector, label: String, onClick: () -> Unit) 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(LokalRadius.Md))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Icon(icon, null, tint = Color.White.copy(alpha = 0.68f), modifier = Modifier.size(18.dp))
-        Text(label, fontSize = 14.sp, color = Color.White.copy(alpha = 0.92f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, fontSize = LokalType.BodyLarge, color = Color.White.copy(alpha = 0.92f), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
 }
@@ -2403,14 +2405,14 @@ private fun PlayerAppearanceQuickSheet(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Column {
-            Text("Player Appearance", fontFamily = CalSansFontFamily, fontSize = 20.sp, color = Color.White)
-            Text("Now Playing artwork style, seekbar, chromatic blur & theme", fontSize = 12.sp, color = Color.White.copy(alpha = 0.60f))
+            Text("Player Appearance", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, color = Color.White)
+            Text("Now Playing artwork style, seekbar, chromatic blur & theme", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
         }
         HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
 
         // Artwork Style (Album Cover | Rotating CD | Moving Canvas)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Artwork Style", fontSize = 12.sp, color = Color.White.copy(alpha = 0.60f))
+            Text("Artwork Style", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlayerArtworkStyle.entries.forEach { style ->
                     val active = state.playerArtworkStyle == style
@@ -2423,7 +2425,7 @@ private fun PlayerAppearanceQuickSheet(
                             .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(style.label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = if (active) palette.onAccent else Color.White, maxLines = 1)
+                        Text(style.label, fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = if (active) palette.onAccent else Color.White, maxLines = 1)
                     }
                 }
             }
@@ -2434,22 +2436,22 @@ private fun PlayerAppearanceQuickSheet(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(LokalRadius.Lg))
                     .background(if (state.fullscreenCoverMode) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, if (state.fullscreenCoverMode) palette.accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .border(1.dp, if (state.fullscreenCoverMode) palette.accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(LokalRadius.Lg))
                     .clickable { controller.setFullscreenCoverMode(!state.fullscreenCoverMode) }
                     .padding(12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Fullscreen Cover", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text("Double-tap art", fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.55f))
+                    Text("Fullscreen Cover", fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text("Double-tap art", fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.55f))
                 }
                 Text(
                     if (state.fullscreenCoverMode) "ON" else "OFF",
                     fontFamily = DMMonoFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = LokalType.Caption,
                     color = if (state.fullscreenCoverMode) palette.accent else Color.White.copy(alpha = 0.5f)
                 )
             }
@@ -2457,13 +2459,13 @@ private fun PlayerAppearanceQuickSheet(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(LokalRadius.Lg))
                     .background(Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(LokalRadius.Lg))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Seekbar Style", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text("Seekbar Style", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SeekbarStyle.entries.forEach { st ->
                         val active = state.seekbarStyle == st
@@ -2476,7 +2478,7 @@ private fun PlayerAppearanceQuickSheet(
                                 .padding(vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(st.shortLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
+                            Text(st.shortLabel, fontSize = LokalType.Caption, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
                         }
                     }
                 }
@@ -2486,8 +2488,8 @@ private fun PlayerAppearanceQuickSheet(
         // Chromatic Backdrop Intensity + Rendering Budget
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Chromatic Backdrop Intensity", fontSize = 12.sp, color = Color.White.copy(alpha = 0.72f))
-                Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                Text("Chromatic Backdrop Intensity", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.72f))
+                Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
             }
             Slider(
                 value = state.backgroundBlurIntensity.toFloat(),
@@ -2504,7 +2506,7 @@ private fun PlayerAppearanceQuickSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Rendering Budget", fontSize = 12.sp, color = Color.White.copy(alpha = 0.72f))
+                Text("Rendering Budget", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.72f))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RenderingBudget.entries.forEach { b ->
                         val active = state.renderingBudget == b
@@ -2515,7 +2517,7 @@ private fun PlayerAppearanceQuickSheet(
                                 .clickable { controller.setRenderingBudget(b) }
                                 .padding(horizontal = 11.dp, vertical = 6.dp)
                         ) {
-                            Text(b.label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
+                            Text(b.label, fontSize = LokalType.Caption, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
                         }
                     }
                 }
@@ -2525,7 +2527,7 @@ private fun PlayerAppearanceQuickSheet(
         // Quick Theme & Accent Swatches
         HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Theme & Accent", fontSize = 12.sp, color = Color.White.copy(alpha = 0.60f))
+            Text("Theme & Accent", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2540,7 +2542,7 @@ private fun PlayerAppearanceQuickSheet(
                             .clickable { controller.setThemeId(t) }
                             .padding(horizontal = 11.dp, vertical = 6.dp)
                     ) {
-                        Text(t.label, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Color(t.textHex))
+                        Text(t.label, fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = Color(t.textHex))
                     }
                 }
             }

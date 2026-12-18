@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.components
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -235,7 +237,7 @@ fun AppleCoverFlow(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Sleeve jacket (crisp 5dp Apple LP/CD jacket radius)
-                    val sleeveShape = RoundedCornerShape(5.dp)
+                    val sleeveShape = RoundedCornerShape(LokalRadius.Xs)
                     Box(
                         modifier = Modifier
                             .size(sleeveDp)
@@ -282,7 +284,7 @@ fun AppleCoverFlow(
                                         Text(
                                             text = album.album,
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontSize = 12.5.sp,
+                                            fontSize = LokalType.Body,
                                             color = palette.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -292,7 +294,7 @@ fun AppleCoverFlow(
                                                 append(album.artist)
                                                 if (album.year > 0) append(" · ${album.year}")
                                             },
-                                            fontSize = 10.5.sp,
+                                            fontSize = LokalType.Caption,
                                             color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -301,7 +303,7 @@ fun AppleCoverFlow(
                                     Text(
                                         text = "Flip",
                                         fontFamily = DMMonoFontFamily,
-                                        fontSize = 10.sp,
+                                        fontSize = LokalType.Micro,
                                         color = palette.accent,
                                         modifier = Modifier.clickable { flipped = false }
                                     )
@@ -315,7 +317,7 @@ fun AppleCoverFlow(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(4.dp))
+                                                .clip(RoundedCornerShape(LokalRadius.Xs))
                                                 .clickable { onPlayTrackFromAlbum(tr, album.tracks, album.album) }
                                                 .padding(horizontal = 4.dp, vertical = 3.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -323,12 +325,12 @@ fun AppleCoverFlow(
                                             Text(
                                                 text = "${tIdx + 1}. ",
                                                 fontFamily = DMMonoFontFamily,
-                                                fontSize = 10.sp,
+                                                fontSize = LokalType.Micro,
                                                 color = palette.textMuted
                                             )
                                             Text(
                                                 text = tr.title,
-                                                fontSize = 11.sp,
+                                                fontSize = LokalType.Caption,
                                                 color = palette.textPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -348,14 +350,14 @@ fun AppleCoverFlow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(26.dp)
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .clip(RoundedCornerShape(LokalRadius.Xs))
                                         .background(palette.accent)
                                         .clickable { onPlayAlbum(album) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = "Play Full Album",
-                                        fontSize = 10.5.sp,
+                                        fontSize = LokalType.Caption,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.onAccent
                                     )
@@ -409,13 +411,13 @@ fun AppleCoverFlow(
             Text(
                 text = active.album,
                 style = MaterialTheme.typography.headlineMedium,
-                fontSize = 20.sp,
+                fontSize = LokalType.Heading,
                 color = palette.textPrimary,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(LokalRadius.Sm))
                     .clickable { onSelectAlbum(active) }
                     .padding(horizontal = 6.dp, vertical = 1.dp)
             )
@@ -430,7 +432,7 @@ fun AppleCoverFlow(
                         if (active.year > 0) append(" · ${active.year}")
                         append(" · ")
                     },
-                    fontSize = 13.sp,
+                    fontSize = LokalType.Body,
                     color = palette.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -438,7 +440,7 @@ fun AppleCoverFlow(
                 Text(
                     text = active.specSummary,
                     fontFamily = DMMonoFontFamily,
-                    fontSize = 11.5.sp,
+                    fontSize = LokalType.Small,
                     color = palette.textSecondary,
                     maxLines = 1
                 )

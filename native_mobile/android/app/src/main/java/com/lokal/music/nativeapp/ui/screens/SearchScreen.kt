@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -82,7 +84,7 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("Unified Local Index", fontSize = 12.sp, color = palette.textSecondary)
+                    Text("Unified Local Index", fontSize = LokalType.Small, color = palette.textSecondary)
                     Text("Search", style = MaterialTheme.typography.headlineLarge, color = palette.textPrimary)
                 }
                 IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
@@ -97,7 +99,7 @@ fun SearchScreen(
                 value = state.searchQuery,
                 onValueChange = { controller.updateSearchQuery(it) },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search tracks, artists, albums, genres…", color = palette.textMuted, fontSize = 14.sp) },
+                placeholder = { Text("Search tracks, artists, albums, genres…", color = palette.textMuted, fontSize = LokalType.BodyLarge) },
                 leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary, modifier = Modifier.size(20.dp)) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
@@ -107,7 +109,7 @@ fun SearchScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(LokalRadius.Lg),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = palette.accent,
                     unfocusedBorderColor = palette.border2,
@@ -136,7 +138,7 @@ fun SearchScreen(
                     ) {
                         Text(
                             tab.label,
-                            fontSize = 12.5.sp,
+                            fontSize = LokalType.Body,
                             fontWeight = FontWeight.Medium,
                             color = if (active) palette.onAccent else palette.textSecondary
                         )
@@ -188,16 +190,16 @@ fun SearchScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .lokalSurface(cornerRadius = 14.dp)
+                        .lokalSurface(cornerRadius = LokalRadius.Lg)
                         .clickable { onViewAlbum(albumName) }
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    TrackArtwork(artworkUri = list.firstOrNull()?.artworkUri, size = 48.dp, cornerRadius = 8.dp, seed = albumName)
+                    TrackArtwork(artworkUri = list.firstOrNull()?.artworkUri, size = 48.dp, cornerRadius = LokalRadius.Sm, seed = albumName)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(albumName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${list.first().artist} · ${list.size} tracks", fontSize = 12.sp, color = palette.textSecondary, maxLines = 1)
+                        Text("${list.first().artist} · ${list.size} tracks", fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1)
                     }
                     Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted)
                 }
@@ -213,7 +215,7 @@ fun SearchScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .lokalSurface(cornerRadius = 14.dp)
+                        .lokalSurface(cornerRadius = LokalRadius.Lg)
                         .clickable { controller.playQueue(list, 0, source = artistName) }
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -222,7 +224,7 @@ fun SearchScreen(
                     TrackArtwork(artworkUri = list.firstOrNull()?.artworkUri, size = 44.dp, cornerRadius = 50.dp, seed = artistName)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(artistName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${list.size} local tracks", fontSize = 12.sp, color = palette.textSecondary)
+                        Text("${list.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
                     }
                     Icon(Icons.Default.PlayArrow, "Play", tint = palette.accent)
                 }

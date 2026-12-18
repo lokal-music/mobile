@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -124,7 +126,7 @@ fun SettingsScreen(
                     Text(
                         text = if (!isTablet && mobileDrillOpen) effectiveCategory.label else "Settings",
                         style = MaterialTheme.typography.headlineLarge,
-                        fontSize = 24.sp,
+                        fontSize = LokalType.Display,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -138,7 +140,7 @@ fun SettingsScreen(
                         .clickable(onClick = onClose)
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
-                    Text("Done", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                    Text("Done", fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
                 }
             }
 
@@ -147,7 +149,7 @@ fun SettingsScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Filter settings…", fontSize = 13.sp, color = palette.textMuted) },
+                placeholder = { Text("Filter settings…", fontSize = LokalType.Body, color = palette.textMuted) },
                 leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -187,7 +189,7 @@ fun SettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(LokalRadius.Lg))
                                     .background(if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
                                     .clickable {
                                         activeCategory = cat
@@ -200,8 +202,8 @@ fun SettingsScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
                                     Icon(cat.icon, null, tint = if (active) palette.accent else palette.textPrimary, modifier = Modifier.size(19.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(cat.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (active) palette.accent else palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(cat.subtitle, fontSize = 11.5.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(cat.label, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = if (active) palette.accent else palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(cat.subtitle, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 if (!isTablet) {
@@ -238,9 +240,9 @@ fun SettingsScreen(
                                                 Column(
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .clip(RoundedCornerShape(LokalRadius.Lg))
                                                         .background(Color(t.bgHex))
-                                                        .border(if (active) 2.dp else 1.dp, if (active) palette.accent else Color(t.border2Hex), RoundedCornerShape(14.dp))
+                                                        .border(if (active) 2.dp else 1.dp, if (active) palette.accent else Color(t.border2Hex), RoundedCornerShape(LokalRadius.Lg))
                                                         .clickable { controller.setThemeId(t) }
                                                         .padding(10.dp),
                                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -249,7 +251,7 @@ fun SettingsScreen(
                                                         Box(Modifier.size(14.dp).clip(CircleShape).background(Color(t.defaultAccentHex)))
                                                         if (active) Icon(Icons.Default.Check, null, tint = Color(t.textHex), modifier = Modifier.size(14.dp))
                                                     }
-                                                    Text(t.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(t.textHex), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(t.label, fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = Color(t.textHex), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
@@ -280,7 +282,7 @@ fun SettingsScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Box(Modifier.size(12.dp).clip(CircleShape).background(Color(preset.hex)))
-                                                Text(preset.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                                Text(preset.name, fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                             }
                                         }
                                     }
@@ -341,8 +343,8 @@ fun SettingsScreen(
                                     // Chromatic Background Blur Intensity
                                     Column {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("Chromatic Background Blur Intensity", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                            Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                                            Text("Chromatic Background Blur Intensity", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
                                         }
                                         Slider(
                                             value = state.backgroundBlurIntensity.toFloat(),
@@ -378,8 +380,8 @@ fun SettingsScreen(
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Crossfade Duration", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                        Text(if (state.crossfadeSec == 0) "Off" else "${state.crossfadeSec}s", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                                        Text("Crossfade Duration", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                        Text(if (state.crossfadeSec == 0) "Off" else "${state.crossfadeSec}s", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
                                     }
                                     Slider(
                                         value = state.crossfadeSec.toFloat(),
@@ -409,11 +411,11 @@ fun SettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                            Text("Smart Shuffle Cooldown Memory", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                            Text(state.shuffleStatusMessage ?: "Adaptive exponential-race weighting + O(N) artist de-clumping", fontSize = 12.sp, color = palette.textSecondary)
+                                            Text("Smart Shuffle Cooldown Memory", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text(state.shuffleStatusMessage ?: "Adaptive exponential-race weighting + O(N) artist de-clumping", fontSize = LokalType.Small, color = palette.textSecondary)
                                         }
                                         OutlinedButton(onClick = { controller.resetShuffleCooldown() }, shape = RoundedCornerShape(50)) {
-                                            Text("Reset", color = palette.accent, fontSize = 12.sp)
+                                            Text("Reset", color = palette.accent, fontSize = LokalType.Small)
                                         }
                                     }
                                 }
@@ -450,8 +452,8 @@ fun SettingsScreen(
                                     if (state.atmosMode != AtmosSpatialMode.OFF) {
                                         Column {
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                Text("Spatial Soundstage Width", fontSize = 13.sp, color = palette.textSecondary)
-                                                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.accent)
+                                                Text("Spatial Soundstage Width", fontSize = LokalType.Body, color = palette.textSecondary)
+                                                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
                                             }
                                             Slider(
                                                 value = state.atmosSpatialWidth.toFloat(),
@@ -463,13 +465,13 @@ fun SettingsScreen(
                                     }
 
                                     Column(
-                                        modifier = Modifier.fillMaxWidth().lokalSurface2(cornerRadius = 14.dp).padding(14.dp),
+                                        modifier = Modifier.fillMaxWidth().lokalSurface2(cornerRadius = LokalRadius.Lg).padding(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text("Honest Signal Path Policy", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.warning)
+                                        Text("Honest Signal Path Policy", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = palette.warning)
                                         Text(
                                             "Lokal Native Android plays through Media3 ExoPlayer routed via the Android OS mixer (AudioFlinger). OS-mixed, EQ, AutoEQ, LokalAtmos spatial DSP, ReplayGain, and speed-adjusted audio are always honestly labeled Non-Bit-Perfect. Exclusive USB UAC2 DAC transport is never mocked.",
-                                            fontSize = 12.sp,
+                                            fontSize = LokalType.Small,
                                             color = palette.textSecondary
                                         )
                                     }
@@ -484,11 +486,11 @@ fun SettingsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                                         Column {
                                             Text("${state.tracks.size}", style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary)
-                                            Text("Indexed Tracks", fontSize = 11.5.sp, color = palette.textSecondary)
+                                            Text("Indexed Tracks", fontSize = LokalType.Small, color = palette.textSecondary)
                                         }
                                         Column {
                                             Text("$lossless", style = MaterialTheme.typography.headlineMedium, color = palette.accent)
-                                            Text("Verified Lossless", fontSize = 11.5.sp, color = palette.textSecondary)
+                                            Text("Verified Lossless", fontSize = LokalType.Small, color = palette.textSecondary)
                                         }
                                     }
                                     Button(
@@ -501,7 +503,7 @@ fun SettingsScreen(
                                         Text(if (state.isScanning) "Scanning…" else "Rescan Full Device Library (No Limit)", fontWeight = FontWeight.SemiBold)
                                     }
                                     state.scanStatus?.let {
-                                        Text(it, fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.secondaryAccent)
+                                        Text(it, fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.secondaryAccent)
                                     }
                                 }
                             }
@@ -515,7 +517,7 @@ fun SettingsScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                     // YouTube Music & InnerTubeX Engine
                                     Column(
-                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = 16.dp).padding(14.dp),
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         SettingsToggleRow(
@@ -532,18 +534,18 @@ fun SettingsScreen(
                                         OutlinedTextField(
                                             value = ytmUserDraft,
                                             onValueChange = { ytmUserDraft = it },
-                                            placeholder = { Text("YouTube handle or email", fontSize = 12.5.sp) },
+                                            placeholder = { Text("YouTube handle or email", fontSize = LokalType.Body) },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(LokalRadius.Md)
                                         )
                                         OutlinedTextField(
                                             value = ytmCookieDraft,
                                             onValueChange = { ytmCookieDraft = it },
-                                            placeholder = { Text("SAPISID / Cookie session (stored locally, never logged)", fontSize = 12.sp) },
+                                            placeholder = { Text("SAPISID / Cookie session (stored locally, never logged)", fontSize = LokalType.Small) },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(LokalRadius.Md)
                                         )
                                         SettingsPillChoiceRow(
                                             title = "InnerTube Resolver Client",
@@ -575,7 +577,7 @@ fun SettingsScreen(
                                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                                             shape = RoundedCornerShape(50)
                                         ) {
-                                            Text("Save YTM Session", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                            Text("Save YTM Session", fontWeight = FontWeight.SemiBold, fontSize = LokalType.Small)
                                         }
                                     }
 
@@ -616,23 +618,23 @@ fun SettingsScreen(
                                             painter = painterResource(id = R.drawable.lokal_icon),
                                             contentDescription = "Lokal",
                                             contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(12.dp))
+                                            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
                                             Text("Lokal Native 2.0.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
-                                                fontSize = 12.sp,
+                                                fontSize = LokalType.Small,
                                                 color = palette.textSecondary
                                             )
                                         }
                                     }
                                     Text(
                                         "1:1 Lokal Studio Acoustic Design System: Cal Sans + DM Mono typography, 6 themes, Apple Cover Flow, Tablet Split-Stage, High-Chroma Atmospheric Blur, Rotating CD, Space Mode lyrics, unbounded Rust SQLite library, and honest signal path transparency.",
-                                        fontSize = 13.sp,
+                                        fontSize = LokalType.Body,
                                         color = palette.textSecondary
                                     )
-                                    Text("License: GPL-3.0 · Package: com.lokal.music.native", fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.textMuted)
+                                    Text("License: GPL-3.0 · Package: com.lokal.music.native", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textMuted)
                                 }
                             }
                         }
@@ -649,7 +651,7 @@ private fun SectionEyebrow(label: String) {
     Text(
         text = label,
         fontFamily = DMMonoFontFamily,
-        fontSize = 11.sp,
+        fontSize = LokalType.Caption,
         fontWeight = FontWeight.Medium,
         color = palette.textSecondary
     )
@@ -669,8 +671,8 @@ private fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            Text(subtitle, fontSize = 12.sp, color = palette.textSecondary)
+            Text(title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Text(subtitle, fontSize = LokalType.Small, color = palette.textSecondary)
         }
         Switch(
             checked = checked,
@@ -694,8 +696,8 @@ private fun <T> SettingsPillChoiceRow(
     val palette = LocalLokalPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column {
-            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            Text(subtitle, fontSize = 12.sp, color = palette.textSecondary)
+            Text(title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Text(subtitle, fontSize = LokalType.Small, color = palette.textSecondary)
         }
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -712,7 +714,7 @@ private fun <T> SettingsPillChoiceRow(
                 ) {
                     Text(
                         label,
-                        fontSize = 12.sp,
+                        fontSize = LokalType.Small,
                         fontWeight = FontWeight.Medium,
                         color = if (active) palette.onAccent else palette.textSecondary
                     )

@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -136,7 +138,7 @@ fun YouRecapScreen(
                         Text(
                             text = state.profileName.trim().take(1).uppercase().ifBlank { "L" },
                             fontFamily = CalSansFontFamily,
-                            fontSize = 20.sp,
+                            fontSize = LokalType.Heading,
                             color = palette.accent
                         )
                     }
@@ -161,7 +163,7 @@ fun YouRecapScreen(
                                 Text(
                                     text = state.profileName,
                                     style = MaterialTheme.typography.headlineMedium,
-                                    fontSize = 24.sp,
+                                    fontSize = LokalType.Display,
                                     color = palette.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -170,7 +172,7 @@ fun YouRecapScreen(
                                     Icon(Icons.Default.Edit, "Edit name", tint = palette.textMuted, modifier = Modifier.size(14.dp))
                                 }
                             }
-                            Text(personality, fontSize = 12.sp, color = palette.textSecondary)
+                            Text(personality, fontSize = LokalType.Small, color = palette.textSecondary)
                         }
                     }
                 }
@@ -189,7 +191,7 @@ fun YouRecapScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(Icons.Default.AutoAwesome, null, tint = palette.onAccent, modifier = Modifier.size(14.dp))
-                        Text("Replay", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                        Text("Replay", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Default.Settings, "Settings", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
@@ -214,7 +216,7 @@ fun YouRecapScreen(
                     ) {
                         Text(
                             text = label,
-                            fontSize = 13.5.sp,
+                            fontSize = LokalType.BodyLarge,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) palette.textPrimary else palette.textSecondary
                         )
@@ -271,7 +273,7 @@ fun YouRecapScreen(
                                     ) {
                                         Text(
                                             p.label,
-                                            fontSize = 12.sp,
+                                            fontSize = LokalType.Small,
                                             fontWeight = FontWeight.Medium,
                                             color = if (active) palette.onAccent else palette.textSecondary
                                         )
@@ -286,7 +288,7 @@ fun YouRecapScreen(
                         HorizontalDivider(color = palette.border)
                         Spacer(Modifier.height(14.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("24-Hour Rhythm", style = MaterialTheme.typography.titleLarge, fontSize = 16.sp, color = palette.textPrimary)
+                            Text("24-Hour Rhythm", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
                             Row(
                                 modifier = Modifier.fillMaxWidth().height(92.dp),
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -305,7 +307,7 @@ fun YouRecapScreen(
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 listOf("00h", "06h", "12h", "18h", "23h").forEach { lbl ->
-                                    Text(lbl, fontFamily = DMMonoFontFamily, fontSize = 10.5.sp, color = palette.textMuted)
+                                    Text(lbl, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.textMuted)
                                 }
                             }
                         }
@@ -317,7 +319,7 @@ fun YouRecapScreen(
                             HorizontalDivider(color = palette.border)
                             Spacer(Modifier.height(14.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Top Artists", style = MaterialTheme.typography.titleLarge, fontSize = 16.sp, color = palette.textPrimary)
+                                Text("Top Artists", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
                                 recap.topArtists.take(5).forEachIndexed { idx, artist ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -325,10 +327,10 @@ fun YouRecapScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Text("0${idx + 1}", fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.width(26.dp))
-                                            Text(artist.artist, fontSize = 14.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("0${idx + 1}", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textMuted, modifier = Modifier.width(26.dp))
+                                            Text(artist.artist, fontSize = LokalType.BodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                        Text("${artist.playCount}×", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.textSecondary)
+                                        Text("${artist.playCount}×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                     HorizontalDivider(color = palette.border)
                                 }
@@ -340,7 +342,7 @@ fun YouRecapScreen(
                     if (recap.topTracks.isNotEmpty()) {
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Top Tracks", style = MaterialTheme.typography.titleLarge, fontSize = 16.sp, color = palette.textPrimary)
+                                Text("Top Tracks", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
                                 recap.topTracks.take(5).forEach { top ->
                                     val foundTrack = state.tracks.firstOrNull { it.id == top.trackId }
                                     Row(
@@ -354,13 +356,13 @@ fun YouRecapScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                                            TrackArtwork(artworkUri = foundTrack?.artworkUri, size = 36.dp, cornerRadius = 6.dp, seed = top.title)
+                                            TrackArtwork(artworkUri = foundTrack?.artworkUri, size = 36.dp, cornerRadius = LokalRadius.Sm, seed = top.title)
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(top.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(top.artist, fontSize = 11.5.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(top.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(top.artist, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
-                                        Text("${top.playCount}×", fontFamily = DMMonoFontFamily, fontSize = 12.sp, color = palette.textSecondary)
+                                        Text("${top.playCount}×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                     HorizontalDivider(color = palette.border)
                                 }
@@ -381,7 +383,7 @@ fun YouRecapScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .lokalSurface(cornerRadius = 16.dp, highlightAccent = m.unlocked)
+                                    .lokalSurface(cornerRadius = LokalRadius.Lg, highlightAccent = m.unlocked)
                                     .padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.Top
@@ -394,15 +396,15 @@ fun YouRecapScreen(
                                             tint = if (m.unlocked) palette.accent else palette.textMuted,
                                             modifier = Modifier.size(16.dp)
                                         )
-                                        Text(m.title, style = MaterialTheme.typography.titleLarge, fontSize = 16.sp, color = palette.textPrimary)
+                                        Text(m.title, style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
                                     }
                                     Spacer(Modifier.height(4.dp))
-                                    Text(m.detail, fontSize = 12.5.sp, color = palette.textSecondary)
+                                    Text(m.detail, fontSize = LokalType.Body, color = palette.textSecondary)
                                 }
                                 Text(
                                     m.progressText,
                                     fontFamily = DMMonoFontFamily,
-                                    fontSize = 11.5.sp,
+                                    fontSize = LokalType.Small,
                                     color = if (m.unlocked) palette.accent else palette.textMuted
                                 )
                             }
@@ -446,9 +448,9 @@ fun YouRecapScreen(
                         .widthIn(max = 380.dp)
                         .fillMaxWidth()
                         .height(540.dp)
-                        .clip(RoundedCornerShape(28.dp))
+                        .clip(RoundedCornerShape(LokalRadius.Sheet))
                         .background(Brush.linearGradient(listOf(Color(0xFF1B1824), Color(0xFF0E0E12), Color(0xFF08080A))))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(LokalRadius.Sheet))
                         .clickable {
                             if (storySlide < slides.lastIndex) storySlide += 1 else storyOpen = false
                         }
@@ -468,7 +470,7 @@ fun YouRecapScreen(
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(cur.first, fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = Color.White.copy(alpha = 0.65f))
+                            Text(cur.first, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.65f))
                             IconButton(onClick = { storyOpen = false }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.Close, "Close", tint = Color.White, modifier = Modifier.size(16.dp))
                             }
@@ -476,13 +478,13 @@ fun YouRecapScreen(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(cur.second, fontFamily = CalSansFontFamily, fontSize = 30.sp, lineHeight = 34.sp, color = Color.White)
-                        Text(cur.third, fontSize = 14.5.sp, color = Color.White.copy(alpha = 0.74f))
+                        Text(cur.second, fontFamily = CalSansFontFamily, fontSize = LokalType.DisplayLarge, lineHeight = 34.sp, color = Color.White)
+                        Text(cur.third, fontSize = LokalType.BodyLarge, color = Color.White.copy(alpha = 0.74f))
                     }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Lokal Replay", fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f))
-                        Text(if (storySlide < slides.lastIndex) "Tap for next →" else "Done", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text("Lokal Replay", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.55f))
+                        Text(if (storySlide < slides.lastIndex) "Tap for next →" else "Done", fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = Color.White)
                     }
                 }
             }
@@ -494,7 +496,7 @@ fun YouRecapScreen(
 private fun KpiBlock(label: String, value: String) {
     val palette = LocalLokalPalette.current
     Column {
-        Text(value, fontFamily = CalSansFontFamily, fontSize = 26.sp, color = palette.textPrimary)
-        Text(label, fontSize = 11.5.sp, color = palette.textSecondary)
+        Text(value, fontFamily = CalSansFontFamily, fontSize = LokalType.DisplayLarge, color = palette.textPrimary)
+        Text(label, fontSize = LokalType.Small, color = palette.textSecondary)
     }
 }

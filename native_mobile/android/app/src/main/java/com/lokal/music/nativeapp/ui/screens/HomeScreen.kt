@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -166,12 +168,12 @@ fun HomeScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(LokalRadius.Sm))
                         )
                         Text(
                             text = greeting,
                             style = MaterialTheme.typography.headlineLarge,
-                            fontSize = 25.sp,
+                            fontSize = LokalType.Display,
                             color = palette.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -210,7 +212,7 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = mode.label,
-                                fontSize = 14.sp,
+                                fontSize = LokalType.BodyLarge,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (active) palette.textPrimary else palette.textSecondary
                             )
@@ -237,7 +239,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp)
-                            .lokalSurface(cornerRadius = 20.dp, highlightAccent = true)
+                            .lokalSurface(cornerRadius = LokalRadius.Xl, highlightAccent = true)
                             .padding(22.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -270,7 +272,7 @@ fun HomeScreen(
                             Text(if (state.isScanning) "Scanning…" else "Scan Local Music", fontWeight = FontWeight.SemiBold)
                         }
                         state.scanStatus?.let {
-                            Text(it, fontSize = 12.sp, color = palette.secondaryAccent)
+                            Text(it, fontSize = LokalType.Small, color = palette.secondaryAccent)
                         }
                     }
                 }
@@ -316,7 +318,7 @@ fun HomeScreen(
                                     ) {
                                         Text(
                                             text = tab.label,
-                                            fontSize = 13.5.sp,
+                                            fontSize = LokalType.BodyLarge,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                             color = if (active) palette.textPrimary else palette.textSecondary
                                         )
@@ -334,7 +336,7 @@ fun HomeScreen(
                             if (localShelf != LocalShelfTab.MIXES) {
                                 Text(
                                     text = "Play all",
-                                    fontSize = 12.sp,
+                                    fontSize = LokalType.Small,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.accent,
                                     modifier = Modifier.clickable {
@@ -373,7 +375,7 @@ fun HomeScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clip(RoundedCornerShape(LokalRadius.Md))
                                                     .clickable {
                                                         if (mix.tracks.isNotEmpty()) {
                                                             onPlayTracks(mix.tracks, 0, mix.title)
@@ -386,27 +388,27 @@ fun HomeScreen(
                                                 TrackArtwork(
                                                     artworkUri = lead?.artworkUri,
                                                     size = 58.dp,
-                                                    cornerRadius = 8.dp,
+                                                    cornerRadius = LokalRadius.Sm,
                                                     seed = mix.title
                                                 )
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         text = "${mix.tracks.size} tracks",
                                                         fontFamily = DMMonoFontFamily,
-                                                        fontSize = 10.5.sp,
+                                                        fontSize = LokalType.Caption,
                                                         color = palette.textSecondary
                                                     )
                                                     Text(
                                                         text = mix.title,
                                                         style = MaterialTheme.typography.titleLarge,
-                                                        fontSize = 15.sp,
+                                                        fontSize = LokalType.Title,
                                                         color = palette.textPrimary,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
                                                         text = mix.subtitle,
-                                                        fontSize = 11.5.sp,
+                                                        fontSize = LokalType.Small,
                                                         color = palette.textSecondary,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -491,7 +493,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(Icons.Default.Refresh, null, tint = palette.textSecondary, modifier = Modifier.size(13.dp))
-                            Text("Refresh", fontSize = 12.sp, color = palette.textSecondary, fontWeight = FontWeight.Medium)
+                            Text("Refresh", fontSize = LokalType.Small, color = palette.textSecondary, fontWeight = FontWeight.Medium)
                         }
                         Spacer(Modifier.width(8.dp))
                         Row(
@@ -511,7 +513,7 @@ fun HomeScreen(
                             )
                             Text(
                                 "Customize Feed",
-                                fontSize = 12.sp,
+                                fontSize = LokalType.Small,
                                 color = if (customizeOpen) palette.onAccent else palette.textPrimary,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -523,7 +525,7 @@ fun HomeScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .lokalSurface(cornerRadius = 18.dp)
+                                .lokalSurface(cornerRadius = LokalRadius.Xl)
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
@@ -536,12 +538,12 @@ fun HomeScreen(
                                     Text(
                                         "Choose What You See in Discovery",
                                         style = MaterialTheme.typography.titleLarge,
-                                        fontSize = 16.sp,
+                                        fontSize = LokalType.Title,
                                         color = palette.textPrimary
                                     )
                                     Text(
                                         "Enable or hide providers and shelves — persists in SQLite.",
-                                        fontSize = 11.5.sp,
+                                        fontSize = LokalType.Small,
                                         color = palette.textSecondary
                                     )
                                 }
@@ -553,7 +555,7 @@ fun HomeScreen(
                             Text(
                                 "DISCOVERY PROVIDERS",
                                 fontFamily = DMMonoFontFamily,
-                                fontSize = 10.5.sp,
+                                fontSize = LokalType.Caption,
                                 color = palette.textSecondary
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -562,7 +564,7 @@ fun HomeScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .lokalSurface2(cornerRadius = 12.dp)
+                                            .lokalSurface2(cornerRadius = LokalRadius.Md)
                                             .clickable {
                                                 onToggleDiscoveryProvider(p.id)
                                                 if (selectedProvider == p && enabled) {
@@ -574,8 +576,8 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                            Text(p.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                            Text(p.tagline, fontSize = 11.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(p.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text(p.tagline, fontSize = LokalType.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         CheckCircleBadge(checked = enabled)
                                     }
@@ -585,7 +587,7 @@ fun HomeScreen(
                             Text(
                                 "VISIBLE SHELVES",
                                 fontFamily = DMMonoFontFamily,
-                                fontSize = 10.5.sp,
+                                fontSize = LokalType.Caption,
                                 color = palette.textSecondary
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -594,13 +596,13 @@ fun HomeScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .lokalSurface2(cornerRadius = 12.dp)
+                                            .lokalSurface2(cornerRadius = LokalRadius.Md)
                                             .clickable { onToggleDiscoveryShelf(shelf.id) }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(shelf.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                        Text(shelf.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                         CheckCircleBadge(checked = visible)
                                     }
                                 }
@@ -734,8 +736,8 @@ fun HomeScreen(
                                         seed = artistName
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(artistName, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${artistTracks.size} local tracks", fontSize = 11.5.sp, color = palette.textSecondary)
+                                        Text(artistName, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${artistTracks.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
                                     }
                                 }
                                 Box(
@@ -747,7 +749,7 @@ fun HomeScreen(
                                 ) {
                                     Text(
                                         text = if (following) "Following" else "Follow",
-                                        fontSize = 11.5.sp,
+                                        fontSize = LokalType.Small,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (following) palette.textPrimary else palette.onAccent
                                     )
@@ -769,7 +771,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp)
-                            .lokalSurface(cornerRadius = 18.dp)
+                            .lokalSurface(cornerRadius = LokalRadius.Xl)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -778,7 +780,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Default.Radio, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                            Text("Lossless Vault Radio", style = MaterialTheme.typography.titleLarge, fontSize = 16.sp, color = palette.textPrimary)
+                            Text("Lossless Vault Radio", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
                         }
                         Text(
                             text = if (losslessTracks.isEmpty()) "No lossless tracks in your library yet." else "Continuous lossless radio seeded from your local FLAC/ALAC masters (${losslessTracks.size} eligible tracks).",
@@ -808,7 +810,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp)
-                        .lokalSurface(cornerRadius = 20.dp)
+                        .lokalSurface(cornerRadius = LokalRadius.Xl)
                 ) {
                     Box(
                         modifier = Modifier
@@ -835,12 +837,12 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(14.dp))
-                                Text("Infinite Flow Radio", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.accent)
+                                Text("Infinite Flow Radio", fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = palette.accent)
                             }
                             Text(
                                 text = cfg.mood.label,
                                 style = MaterialTheme.typography.headlineLarge,
-                                fontSize = 26.sp,
+                                fontSize = LokalType.DisplayLarge,
                                 color = palette.textPrimary
                             )
                         }
@@ -863,7 +865,7 @@ fun HomeScreen(
                                 ) {
                                     Text(
                                         text = mood.label,
-                                        fontSize = 12.sp,
+                                        fontSize = LokalType.Small,
                                         fontWeight = FontWeight.Medium,
                                         color = if (active) palette.obsidianBg else palette.textSecondary
                                     )
@@ -874,8 +876,8 @@ fun HomeScreen(
                         // Familiar <-> Deep Cuts slider
                         Column {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Familiar ↔ Deep Cuts", fontSize = 12.sp, color = palette.textSecondary)
-                                Text("${cfg.discoveryAxis}%", fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.textPrimary)
+                                Text("Familiar ↔ Deep Cuts", fontSize = LokalType.Small, color = palette.textSecondary)
+                                Text("${cfg.discoveryAxis}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textPrimary)
                             }
                             Slider(
                                 value = cfg.discoveryAxis.toFloat(),
@@ -892,8 +894,8 @@ fun HomeScreen(
                         // Calm <-> Energetic slider
                         Column {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Calm ↔ Energetic", fontSize = 12.sp, color = palette.textSecondary)
-                                Text("${cfg.energyAxis}%", fontFamily = DMMonoFontFamily, fontSize = 11.5.sp, color = palette.textPrimary)
+                                Text("Calm ↔ Energetic", fontSize = LokalType.Small, color = palette.textSecondary)
+                                Text("${cfg.energyAxis}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textPrimary)
                             }
                             Slider(
                                 value = cfg.energyAxis.toFloat(),
@@ -913,7 +915,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Lossless & Hi-Res only", fontSize = 13.sp, color = palette.textPrimary)
+                            Text("Lossless & Hi-Res only", fontSize = LokalType.Body, color = palette.textPrimary)
                             Switch(
                                 checked = cfg.losslessOnly,
                                 onCheckedChange = { onUpdateFlowConfig(cfg.copy(losslessOnly = it)) },
@@ -951,7 +953,7 @@ fun HomeScreen(
                                         )
                                         Text(
                                             genre,
-                                            fontSize = 11.5.sp,
+                                            fontSize = LokalType.Small,
                                             color = if (excluded) palette.danger else palette.textSecondary
                                         )
                                     }
@@ -1018,14 +1020,14 @@ fun HomeScreen(
                 ) {
                     Text(
                         text = "Generated Queue (${flowQueue.size})",
-                        fontSize = 12.5.sp,
+                        fontSize = LokalType.Body,
                         fontWeight = FontWeight.Medium,
                         color = palette.textSecondary
                     )
                     if (state.flowConfig.bannedTrackIds.isNotEmpty()) {
                         Text(
                             text = "Restore ${state.flowConfig.bannedTrackIds.size} banned",
-                            fontSize = 12.sp,
+                            fontSize = LokalType.Small,
                             color = palette.accent,
                             modifier = Modifier.clickable {
                                 onUpdateFlowConfig(state.flowConfig.copy(bannedTrackIds = emptySet()))
@@ -1087,7 +1089,7 @@ private fun FilterPill(
     ) {
         Text(
             text = label,
-            fontSize = 12.5.sp,
+            fontSize = LokalType.Body,
             fontWeight = FontWeight.Medium,
             color = if (active) palette.onAccent else palette.textPrimary,
             maxLines = 1
@@ -1136,7 +1138,7 @@ private fun DiscoveryProviderShelf(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                 Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                Text(subtitle, fontSize = 12.sp, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (!connected) {
                 Box(
@@ -1146,12 +1148,12 @@ private fun DiscoveryProviderShelf(
                         .clickable(onClick = onConnect)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text(connectLabel, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
+                    Text(connectLabel, fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
                 }
             } else {
                 Text(
                     "Connected",
-                    fontSize = 11.5.sp,
+                    fontSize = LokalType.Small,
                     fontFamily = DMMonoFontFamily,
                     color = palette.success,
                     modifier = Modifier.clickable(onClick = onConnect)
@@ -1163,14 +1165,14 @@ private fun DiscoveryProviderShelf(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .lokalSurface(cornerRadius = 16.dp)
+                    .lokalSurface(cornerRadius = LokalRadius.Lg)
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Sign in via Settings → Accounts to sync personal mixes and match local tracks.",
-                    fontSize = 12.5.sp,
+                    fontSize = LokalType.Body,
                     color = palette.textSecondary,
                     modifier = Modifier.weight(1f).padding(end = 10.dp)
                 )
@@ -1181,7 +1183,7 @@ private fun DiscoveryProviderShelf(
                         .clickable(onClick = onConnect)
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
-                    Text("Account Setup", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    Text("Account Setup", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                 }
             }
         } else if (mixes.isNotEmpty()) {
@@ -1201,12 +1203,12 @@ private fun DiscoveryProviderShelf(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(LokalRadius.Md))
                         ) {
                             TrackArtwork(
                                 artworkUri = lead?.artworkUri,
                                 size = 180.dp,
-                                cornerRadius = 12.dp,
+                                cornerRadius = LokalRadius.Md,
                                 seed = "${badgeText}_${mix.title}",
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -1218,11 +1220,11 @@ private fun DiscoveryProviderShelf(
                                     .background(Color.Black.copy(alpha = 0.62f))
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
-                                Text(badgeText, fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                Text(badgeText, fontSize = LokalType.Micro, color = Color.White, fontWeight = FontWeight.Medium)
                             }
                         }
                         Text(mix.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${mix.tracks.size} matched tracks", fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = palette.textSecondary)
+                        Text("${mix.tracks.size} matched tracks", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.textSecondary)
                     }
                 }
                 if (mixes.size == 1) Spacer(Modifier.weight(1f))

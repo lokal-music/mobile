@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.components
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -146,7 +148,7 @@ fun MobileGlassDock(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = label,
-                            fontSize = 10.sp,
+                            fontSize = LokalType.Micro,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) palette.accent else palette.textSecondary,
                             maxLines = 1
@@ -219,7 +221,7 @@ fun MobileFloatingMiniPlayer(
                     total += amount
                 }
             }
-            .lokalGlass(cornerRadius = 20.dp, strong = false)
+            .lokalGlass(cornerRadius = LokalRadius.Xl, strong = false)
             .clickable(onClick = onExpand)
     ) {
         Row(
@@ -231,7 +233,7 @@ fun MobileFloatingMiniPlayer(
             TrackArtwork(
                 artworkUri = track.artworkUri,
                 size = 40.dp,
-                cornerRadius = 10.dp,
+                cornerRadius = LokalRadius.Md,
                 seed = "${track.artist}:${track.album}"
             )
             Spacer(Modifier.width(11.dp))
@@ -239,7 +241,7 @@ fun MobileFloatingMiniPlayer(
                 Text(
                     text = track.title,
                     color = palette.textPrimary,
-                    fontSize = 13.5.sp,
+                    fontSize = LokalType.BodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -247,7 +249,7 @@ fun MobileFloatingMiniPlayer(
                 Text(
                     text = "${track.artist} · ${track.codec.uppercase()}",
                     color = palette.textSecondary,
-                    fontSize = 11.5.sp,
+                    fontSize = LokalType.Small,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -324,7 +326,7 @@ fun TabletNavRail(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(LokalRadius.Sm))
             )
 
             Column(
@@ -395,7 +397,7 @@ private fun RailButton(
     Column(
         modifier = Modifier
             .width(56.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(LokalRadius.Lg))
             .background(if (active) palette.accent.copy(alpha = 0.15f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
@@ -422,7 +424,7 @@ private fun RailButton(
         }
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = LokalType.Micro,
             fontWeight = FontWeight.Medium,
             color = if (active) palette.accent else palette.textSecondary,
             maxLines = 1
@@ -479,13 +481,13 @@ fun TabletFloatingPlayerBar(
                     TrackArtwork(
                         artworkUri = track.artworkUri,
                         size = 44.dp,
-                        cornerRadius = 10.dp,
+                        cornerRadius = LokalRadius.Md,
                         seed = "${track.artist}:${track.album}"
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = track.title,
-                            fontSize = 14.sp,
+                            fontSize = LokalType.BodyLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textPrimary,
                             maxLines = 1,
@@ -494,7 +496,7 @@ fun TabletFloatingPlayerBar(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "${track.artist} · ",
-                                fontSize = 12.sp,
+                                fontSize = LokalType.Small,
                                 color = palette.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -502,7 +504,7 @@ fun TabletFloatingPlayerBar(
                             Text(
                                 text = formatTrackSpec(track),
                                 fontFamily = DMMonoFontFamily,
-                                fontSize = 11.sp,
+                                fontSize = LokalType.Caption,
                                 color = palette.textSecondary,
                                 maxLines = 1
                             )

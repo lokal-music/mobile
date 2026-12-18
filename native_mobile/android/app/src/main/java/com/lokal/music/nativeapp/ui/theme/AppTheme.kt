@@ -59,6 +59,34 @@ val DMMonoFontFamily = FontFamily(
     Font(R.font.dm_mono_medium, FontWeight.SemiBold)
 )
 
+/**
+ * One type scale for the whole app. Screens reference these instead of raw sp literals so a
+ * size change happens in one place. (Line height stays with the call site / theme styles.)
+ */
+object LokalType {
+    val Micro = 10.sp
+    val Caption = 11.sp
+    val Small = 12.sp
+    val Body = 13.sp
+    val BodyLarge = 14.sp
+    val Title = 16.sp
+    val TitleLarge = 18.sp
+    val Heading = 20.sp
+    val Display = 24.sp
+    val DisplayLarge = 28.sp
+    val Hero = 32.sp
+}
+
+/** One corner-radius scale (plus 2 dp for hairline bars). */
+object LokalRadius {
+    val Xs = 4.dp
+    val Sm = 8.dp
+    val Md = 12.dp
+    val Lg = 16.dp
+    val Xl = 20.dp
+    val Sheet = 28.dp
+}
+
 /** 1:1 Motion curves from AI Studio `index.css` */
 val LokalSpringEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 val CoverFlowEasing = CubicBezierEasing(0.19f, 1.0f, 0.22f, 1.0f)
@@ -184,50 +212,50 @@ fun LokalNativeTheme(
     val typography = Typography(
         displaySmall = TextStyle(
             fontFamily = CalSansFontFamily,
-            fontSize = 30.sp,
+            fontSize = LokalType.DisplayLarge,
             lineHeight = 34.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.022).em
         ),
         headlineLarge = TextStyle(
             fontFamily = CalSansFontFamily,
-            fontSize = 27.sp,
+            fontSize = LokalType.DisplayLarge,
             lineHeight = 31.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.022).em
         ),
         headlineMedium = TextStyle(
             fontFamily = CalSansFontFamily,
-            fontSize = 22.sp,
+            fontSize = LokalType.Display,
             lineHeight = 26.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.022).em
         ),
         titleLarge = TextStyle(
             fontFamily = CalSansFontFamily,
-            fontSize = 18.sp,
+            fontSize = LokalType.TitleLarge,
             lineHeight = 22.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.02).em
         ),
         titleMedium = TextStyle(
-            fontSize = 14.5.sp,
+            fontSize = LokalType.BodyLarge,
             lineHeight = 19.sp,
             fontWeight = FontWeight.SemiBold
         ),
         bodyLarge = TextStyle(
-            fontSize = 14.5.sp,
+            fontSize = LokalType.BodyLarge,
             lineHeight = 20.sp,
             fontWeight = FontWeight.Normal
         ),
         bodyMedium = TextStyle(
-            fontSize = 12.5.sp,
+            fontSize = LokalType.Body,
             lineHeight = 17.sp,
             fontWeight = FontWeight.Normal
         ),
         labelMedium = TextStyle(
             fontFamily = DMMonoFontFamily,
-            fontSize = 11.sp,
+            fontSize = LokalType.Caption,
             fontWeight = FontWeight.Medium,
             fontFeatureSettings = "tnum"
         )
@@ -355,7 +383,7 @@ private fun Color.compositeOver(background: Color): Color {
 
 val TabularNumStyle = TextStyle(
     fontFamily = DMMonoFontFamily,
-    fontSize = 11.5.sp,
+    fontSize = LokalType.Small,
     fontWeight = FontWeight.Medium,
     fontFeatureSettings = "tnum"
 )

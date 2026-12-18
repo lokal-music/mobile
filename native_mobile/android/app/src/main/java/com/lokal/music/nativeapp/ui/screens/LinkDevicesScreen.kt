@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import com.lokal.music.nativeapp.ui.theme.LokalType
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -130,7 +132,7 @@ fun LinkDevicesScreen(
                         )
                         Text(
                             text = if (state.linkDiscoveryRunning) "Scanning LAN" else "Discover",
-                            fontSize = 12.sp,
+                            fontSize = LokalType.Small,
                             fontWeight = FontWeight.Bold,
                             color = if (state.linkDiscoveryRunning) palette.success else palette.accent
                         )
@@ -172,7 +174,7 @@ fun LinkDevicesScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ACTIVE OUTPUT",
-                        fontSize = 10.sp,
+                        fontSize = LokalType.Micro,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 1.1.sp,
                         color = palette.accent
@@ -197,7 +199,7 @@ fun LinkDevicesScreen(
 
         state.linkStatusMessage?.let { msg ->
             item {
-                Text(msg, fontSize = 12.sp, color = palette.secondaryAccent)
+                Text(msg, fontSize = LokalType.Small, color = palette.secondaryAccent)
             }
         }
 
@@ -222,11 +224,11 @@ fun LinkDevicesScreen(
                             Box(Modifier.size(9.dp).clip(CircleShape).background(palette.success))
                             Column {
                                 Text(rs.deviceName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                Text(rs.baseUrl, fontSize = 11.sp, color = palette.textSecondary)
+                                Text(rs.baseUrl, fontSize = LokalType.Caption, color = palette.textSecondary)
                             }
                         }
                         TextButton(onClick = { controller.disconnectDesktop() }) {
-                            Text("Disconnect", color = palette.danger, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Disconnect", color = palette.danger, fontSize = LokalType.Small, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -234,7 +236,7 @@ fun LinkDevicesScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(LokalRadius.Xl))
                             .background(
                                 Brush.linearGradient(
                                     listOf(
@@ -243,13 +245,13 @@ fun LinkDevicesScreen(
                                     )
                                 )
                             )
-                            .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                            .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(LokalRadius.Xl))
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = "1-TAP SEAMLESS HANDOFF",
-                            fontSize = 10.sp,
+                            fontSize = LokalType.Micro,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 1.sp,
                             color = palette.accent
@@ -271,7 +273,7 @@ fun LinkDevicesScreen(
                             ) {
                                 Icon(Icons.Default.Smartphone, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Hand Off to Phone", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Hand Off to Phone", fontWeight = FontWeight.Bold, fontSize = LokalType.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = { controller.handoffPushToDesktop() },
@@ -282,7 +284,7 @@ fun LinkDevicesScreen(
                             ) {
                                 Icon(Icons.Default.DesktopMac, contentDescription = null, tint = palette.secondaryAccent, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Send to Desktop", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Send to Desktop", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = LokalType.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -292,7 +294,7 @@ fun LinkDevicesScreen(
                         TrackArtwork(
                             artworkUri = rs.artworkUrl,
                             size = 58.dp,
-                            cornerRadius = 14.dp,
+                            cornerRadius = LokalRadius.Lg,
                             seed = "${rs.artist}:${rs.album}"
                         )
                         Spacer(Modifier.width(12.dp))
@@ -412,7 +414,7 @@ fun LinkDevicesScreen(
                             ) {
                                 Text(
                                     label,
-                                    fontSize = 11.sp,
+                                    fontSize = LokalType.Caption,
                                     fontWeight = FontWeight.Bold,
                                     color = if (selected) palette.onAccent else palette.textSecondary,
                                     maxLines = 1
@@ -433,7 +435,7 @@ fun LinkDevicesScreen(
                         ) {
                             Text("Desktop Queue", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                             TextButton(onClick = { controller.sendDesktopCommand("queue_clear") }) {
-                                Text("Clear Queue", color = palette.danger, fontSize = 12.sp)
+                                Text("Clear Queue", color = palette.danger, fontSize = LokalType.Small)
                             }
                         }
                     }
@@ -506,7 +508,7 @@ fun LinkDevicesScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Discovered on Wi-Fi", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                Text("UDP 47832", fontSize = 11.sp, color = palette.textMuted, fontWeight = FontWeight.Bold)
+                Text("UDP 47832", fontSize = LokalType.Caption, color = palette.textMuted, fontWeight = FontWeight.Bold)
             }
         }
         if (state.discoveredDevices.isEmpty()) {
@@ -514,7 +516,7 @@ fun LinkDevicesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianCard(cornerRadius = 18.dp)
+                        .obsidianCard(cornerRadius = LokalRadius.Xl)
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -536,7 +538,7 @@ fun LinkDevicesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .obsidianCard(cornerRadius = 18.dp, highlightAccent = dev.playing)
+                        .obsidianCard(cornerRadius = LokalRadius.Xl, highlightAccent = dev.playing)
                         .clickable { controller.connectDesktop(dev.baseUrl) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -544,7 +546,7 @@ fun LinkDevicesScreen(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(LokalRadius.Md))
                             .background(palette.accent.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -572,7 +574,7 @@ fun LinkDevicesScreen(
                             .background(palette.accent)
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text("Connect", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.onAccent)
+                        Text("Connect", fontSize = LokalType.Caption, fontWeight = FontWeight.Bold, color = palette.onAccent)
                     }
                 }
             }
@@ -583,7 +585,7 @@ fun LinkDevicesScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .obsidianCard(cornerRadius = 20.dp)
+                    .obsidianCard(cornerRadius = LokalRadius.Xl)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -596,7 +598,7 @@ fun LinkDevicesScreen(
                 ) {
                     Column {
                         Text("Manual IP & PIN Connection", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        Text("Connect directly if UDP broadcast is blocked", fontSize = 12.sp, color = palette.textSecondary)
+                        Text("Connect directly if UDP broadcast is blocked", fontSize = LokalType.Small, color = palette.textSecondary)
                     }
                     Icon(
                         imageVector = if (manualExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -613,7 +615,7 @@ fun LinkDevicesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = { Text("192.168.1.42 or 192.168.1.42:47831") },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(LokalRadius.Lg)
                         )
                         OutlinedTextField(
                             value = state.remotePin,
@@ -621,7 +623,7 @@ fun LinkDevicesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = { Text("Optional 6-digit PIN") },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(LokalRadius.Lg)
                         )
                         Button(
                             onClick = { controller.connectDesktop(manualHost, state.remotePin) },
