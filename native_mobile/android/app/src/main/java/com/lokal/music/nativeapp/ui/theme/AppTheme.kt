@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -31,11 +32,25 @@ import com.lokal.music.nativeapp.model.RenderingBudget
 import kotlin.math.abs
 
 /** 1:1 Typography families matching AI Studio `index.css` */
+/**
+ * Cal Sans ships as a variable font (wght 400-700, opsz 8-45). Each weight is bound to a real
+ * variation instead of the same static face, so Medium/SemiBold/Bold are drawn by the font
+ * (not synthesised), and the optical size is set for display use as the Flutter app does.
+ */
+private fun calSans(weight: FontWeight) = Font(
+    resId = R.font.cal_sans,
+    weight = weight,
+    variationSettings = FontVariation.Settings(
+        FontVariation.weight(weight.weight),
+        FontVariation.Setting("opsz", 28f)
+    )
+)
+
 val CalSansFontFamily = FontFamily(
-    Font(R.font.cal_sans, FontWeight.Normal),
-    Font(R.font.cal_sans, FontWeight.Medium),
-    Font(R.font.cal_sans, FontWeight.SemiBold),
-    Font(R.font.cal_sans, FontWeight.Bold)
+    calSans(FontWeight.Normal),
+    calSans(FontWeight.Medium),
+    calSans(FontWeight.SemiBold),
+    calSans(FontWeight.Bold)
 )
 
 val DMMonoFontFamily = FontFamily(
