@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -34,6 +35,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,9 +153,25 @@ private fun LokalNativeRoot(controller: PlayerController) {
 
     val hazeState = rememberHazeState()
 
+    // One 0..1 value drives the full player: 0 = sunk into the mini player, 1 = open.
+    // Dragging the mini player scrubs it under the finger; buttons and back animate it.
+    val sheetProgress = remember { Animatable(0f) }
+    val sheetScope = rememberCoroutineScope()
+    val densityScale = LocalDensity.current.density
+    var rootHeightPx by remember { mutableFloatStateOf(0f) }
+    var draggingOpen by remember { mutableStateOf(false) }
+    val sheetSpring = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    )
+    LaunchedEffect(nowPlayingExpanded) {
+        if (!draggingOpen) sheetProgress.animateTo(if (nowPlayingExpanded) 1f else 0f, sheetSpring)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { rootHeightPx = it.height.toFloat() }
             .background(palette.obsidianBg)
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
@@ -288,24 +309,30 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 onPrevious = { controller.previousTrack() },
                 onOpenFullPlayer = { nowPlayingExpanded = true },
                 hazeState = hazeState,
+                onOpenDrag = { travelPx ->
+                    draggingOpen = true
+                    val full = (rootHeightPx * 0.7f).coerceAtLeast(1f)
+                    sheetScope.launch { sheetProgress.snapTo((travelPx / full).coerceIn(0f, 1f)) }
+                },
+                onOpenDragEnd = { upwardVelocityPxPerSec ->
+                    draggingOpen = false
+                    val open = sheetProgress.value > 0.3f || upwardVelocityPxPerSec > 700f * densityScale
+                    nowPlayingExpanded = open
+                    sheetScope.launch { sheetProgress.animateTo(if (open) 1f else 0f, sheetSpring) }
+                },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
 
         // Full-Screen Spring Now Playing Stage Overlay (Mobile + Tablet Split-Stage)
-        AnimatedVisibility(
-            visible = nowPlayingExpanded,
-            enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
-                initialOffsetY = { it }
-            ) + fadeIn(tween(220)),
-            exit = slideOutVertically(
-                animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                targetOffsetY = { it }
-            ) + fadeOut(tween(180))
+        if (nowPlayingExpanded || sheetProgress.value > 0f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = (1f - sheetProgress.value) * rootHeightPx
+                    alpha = (sheetProgress.value * 4f).coerceAtMost(1f)
+                }
         ) {
             NowPlayingFullSheet(
                 state = state,
@@ -333,6 +360,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     currentTab = PrimaryTab.YOU
                 }
             )
+        }
         }
     }
 

@@ -11,7 +11,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -63,7 +68,9 @@ fun MobileGlassDock(
     onOpenFullPlayer: () -> Unit,
     modifier: Modifier = Modifier,
     onPrevious: () -> Unit = {},
-    hazeState: HazeState? = null
+    hazeState: HazeState? = null,
+    onOpenDrag: (Float) -> Unit = {},
+    onOpenDragEnd: (Float) -> Unit = {}
 ) {
     val palette = LocalLokalPalette.current
 
@@ -87,6 +94,8 @@ fun MobileGlassDock(
                 onNext = onNext,
                 onPrevious = onPrevious,
                 hazeState = hazeState,
+                onOpenDrag = onOpenDrag,
+                onOpenDragEnd = onOpenDragEnd,
                 modifier = Modifier.widthIn(max = 440.dp)
             )
         }
@@ -193,7 +202,11 @@ fun MobileFloatingMiniPlayer(
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
     onPrevious: () -> Unit = {},
-    hazeState: HazeState? = null
+    hazeState: HazeState? = null,
+    /** Upward finger travel in px while dragging the mini player open. */
+    onOpenDrag: (Float) -> Unit = {},
+    /** Release; argument is the upward velocity in px/s (0 if the gesture was cancelled). */
+    onOpenDragEnd: (Float) -> Unit = {}
 ) {
     val track = state.currentTrack ?: return
     val palette = LocalLokalPalette.current
@@ -214,16 +227,28 @@ fun MobileFloatingMiniPlayer(
                 onPrevious = onPrevious,
                 onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
             )
-            .pointerInput(onExpand) {
-                var total = 0f
-                val openThreshold = 40.dp.toPx()
-                detectVerticalDragGestures(
-                    onDragStart = { total = 0f },
-                    onDragEnd = { if (total < -openThreshold) onExpand() },
-                    onDragCancel = { total = 0f }
-                ) { change, amount ->
-                    change.consume()
-                    total += amount
+            .pointerInput(onOpenDrag, onOpenDragEnd) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var total = 0f
+                    val slopped = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                        if (over < 0f) {
+                            change.consume()
+                            total = over
+                        }
+                    }
+                    if (slopped != null) {
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(slopped.uptimeMillis, slopped.position)
+                        onOpenDrag(-total)
+                        val completed = verticalDrag(slopped.id) { change ->
+                            total = (total + change.positionChange().y).coerceAtMost(0f)
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            change.consume()
+                            onOpenDrag(-total)
+                        }
+                        onOpenDragEnd(if (completed) -tracker.calculateVelocity().y else 0f)
+                    }
                 }
             }
             .lokalGlass(cornerRadius = LokalRadius.Xl, strong = false, hazeState = hazeState)
