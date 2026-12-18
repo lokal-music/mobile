@@ -60,3 +60,11 @@ jobs:
             done
           fi
           exit "$status"
+
+      - name: Upload preview APK (debug-signed, side-by-side install)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lokal-native-preview-apk
+          path: native_mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14

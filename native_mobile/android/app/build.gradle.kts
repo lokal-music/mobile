@@ -52,6 +52,9 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            // Installs next to the released native app instead of fighting its signature.
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
         }
     }
 
