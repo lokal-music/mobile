@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -68,6 +69,9 @@ import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
+import com.lokal.music.nativeapp.ui.components.pullToDismiss
+import com.lokal.music.nativeapp.ui.components.rememberPullToDismissState
+import com.lokal.music.nativeapp.ui.components.trackSheetHeight
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
 import com.lokal.music.nativeapp.ui.components.RotatingCd
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
@@ -108,6 +112,7 @@ fun NowPlayingFullSheet(
     var moreMenuOpen by remember { mutableStateOf(false) }
     var appearanceSheetOpen by remember { mutableStateOf(false) }
     var lastNonZeroVol by remember { mutableFloatStateOf(0.85f) }
+    val pullState = rememberPullToDismissState()
 
     val lyricsPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -203,7 +208,16 @@ fun NowPlayingFullSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .trackSheetHeight(pullState)
+            .graphicsLayer {
+                translationY = pullState.translationY
+                val corner = 28.dp.toPx() * (pullState.progress * 6f).coerceAtMost(1f)
+                shape = RoundedCornerShape(topStart = corner, topEnd = corner)
+                clip = true
+                alpha = 1f - 0.3f * pullState.progress
+            }
             .background(Color(0xFF0A090C))
+            .pullToDismiss(pullState, onDismiss = onCollapse)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
