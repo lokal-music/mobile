@@ -46,6 +46,13 @@ private enum class LocalShelfTab(val label: String) {
     RECENT("Recently Added")
 }
 
+/**
+ * The Spotify / YouTube Music / Last.fm / ListenBrainz shelves currently render the same local
+ * smart mixes under a provider label (core.smartMixes() knows nothing about those services).
+ * Hidden until each shelf is fed by its own provider data, so the UI does not claim otherwise.
+ */
+private const val PROVIDER_SHELVES_HAVE_REAL_DATA = false
+
 @Composable
 fun HomeScreen(
     state: LokalUiState,
@@ -613,7 +620,7 @@ fun HomeScreen(
             }
 
             // Spotify · Mixed for You
-            if (showShelf("spotify_mixed", DiscoveryProviderId.SPOTIFY)) {
+            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("spotify_mixed", DiscoveryProviderId.SPOTIFY)) {
                 item {
                     DiscoveryProviderShelf(
                         title = "Spotify · Mixed for You",
@@ -633,7 +640,7 @@ fun HomeScreen(
             }
 
             // YouTube Music · Personal Mixes
-            if (showShelf("ytm_mixes", DiscoveryProviderId.YOUTUBE_MUSIC)) {
+            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("ytm_mixes", DiscoveryProviderId.YOUTUBE_MUSIC)) {
                 item {
                     DiscoveryProviderShelf(
                         title = "YouTube Music · Personal Mixes",
@@ -653,7 +660,7 @@ fun HomeScreen(
             }
 
             // Last.fm · Taste Matches
-            if (showShelf("lastfm_picks", DiscoveryProviderId.LASTFM)) {
+            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("lastfm_picks", DiscoveryProviderId.LASTFM)) {
                 item {
                     DiscoveryProviderShelf(
                         title = "Last.fm · Taste Matches",
@@ -673,7 +680,7 @@ fun HomeScreen(
             }
 
             // ListenBrainz · Weekly Jams
-            if (showShelf("listenbrainz_jams", DiscoveryProviderId.LISTENBRAINZ)) {
+            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("listenbrainz_jams", DiscoveryProviderId.LISTENBRAINZ)) {
                 item {
                     DiscoveryProviderShelf(
                         title = "ListenBrainz · Weekly Jams",
@@ -757,7 +764,6 @@ fun HomeScreen(
                 item {
                     val losslessTracks = remember(state.tracks, discoveryRefreshNonce) {
                         state.tracks.filter { it.qualityTier.contains("Lossless", ignoreCase = true) }
-                            .ifEmpty { state.tracks }
                     }
                     Column(
                         modifier = Modifier
@@ -775,7 +781,7 @@ fun HomeScreen(
                             Text("Lossless Vault Radio", style = MaterialTheme.typography.titleLarge, fontSize = 16.sp, color = palette.textPrimary)
                         }
                         Text(
-                            text = "Continuous lossless radio seeded from your local FLAC/ALAC masters (${losslessTracks.size} eligible tracks).",
+                            text = if (losslessTracks.isEmpty()) "No lossless tracks in your library yet." else "Continuous lossless radio seeded from your local FLAC/ALAC masters (${losslessTracks.size} eligible tracks).",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textSecondary
                         )
