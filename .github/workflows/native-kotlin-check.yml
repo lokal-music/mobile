@@ -1,0 +1,47 @@
+name: Native Kotlin compile check
+
+# Compiles the Kotlin/Compose native app (debug, unsigned, no secrets, nothing published).
+# Runs on feature branches so UI changes are checked without cutting a release.
+on:
+  push:
+    branches:
+      - 'claude/**'
+    paths:
+      - 'native_mobile/android/**'
+      - '.github/workflows/native-kotlin-check.yml'
+  pull_request:
+    paths:
+      - 'native_mobile/android/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-kotlin-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile native Android (debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Compile Kotlin and package debug APK
+        working-directory: native_mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain assembleDebug
