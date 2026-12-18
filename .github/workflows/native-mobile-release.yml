@@ -109,6 +109,7 @@ jobs:
           NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang" \
           AR_aarch64_linux_android="$NDK_BIN/llvm-ar" \
+          BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK_BIN/../sysroot --target=aarch64-linux-android26" \
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang" \
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
           cargo build --release --target aarch64-linux-android \

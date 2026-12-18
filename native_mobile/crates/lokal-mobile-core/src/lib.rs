@@ -4,6 +4,10 @@ pub mod ffi;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
 pub mod link_client;
+pub mod morneye;
+pub mod morneye_crypto;
+#[cfg(target_os = "android")]
+pub mod morneye_jni;
 pub mod lyrics;
 pub mod quality;
 pub mod recap;

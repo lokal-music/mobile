@@ -38,7 +38,25 @@ jobs:
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
+
+      - name: Add Rust aarch64-linux-android target
+        run: rustup target add aarch64-linux-android
+
+      - name: Cross-compile liblokal_mobile_core.so
+        run: |
+          NDK="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64"
+          CC_aarch64_linux_android="$NDK/bin/aarch64-linux-android26-clang" \
+          AR_aarch64_linux_android="$NDK/bin/llvm-ar" \
+          BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK/sysroot --target=aarch64-linux-android26" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/bin/aarch64-linux-android26-clang" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+          cargo build --release --target aarch64-linux-android \
+            --manifest-path native_mobile/crates/lokal-mobile-core/Cargo.toml
+          mkdir -p native_mobile/android/app/src/main/jniLibs/arm64-v8a
+          cp native_mobile/crates/lokal-mobile-core/target/aarch64-linux-android/release/liblokal_mobile_core.so \
+             native_mobile/android/app/src/main/jniLibs/arm64-v8a/
+          ls -lh native_mobile/android/app/src/main/jniLibs/arm64-v8a/liblokal_mobile_core.so
 
       - name: Compile Kotlin and package debug APK
         working-directory: native_mobile/android
