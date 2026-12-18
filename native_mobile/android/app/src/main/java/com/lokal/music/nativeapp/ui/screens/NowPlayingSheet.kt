@@ -15,6 +15,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +54,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -70,6 +74,8 @@ import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
 import com.lokal.music.nativeapp.ui.components.pullToDismiss
+import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
+import com.lokal.music.nativeapp.ui.components.swipeToSkip
 import com.lokal.music.nativeapp.ui.components.rememberPullToDismissState
 import com.lokal.music.nativeapp.ui.components.trackSheetHeight
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
@@ -82,6 +88,7 @@ import com.lokal.music.nativeapp.ui.theme.LokalSpringEasing
 import com.lokal.music.nativeapp.ui.theme.TabularNumStyle
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 private enum class RightStageMode {
     LYRICS, QUEUE, DSP, ATMOS, SIGNAL, OUTPUT, SLEEP, SHARE, INFO
@@ -113,6 +120,29 @@ fun NowPlayingFullSheet(
     var appearanceSheetOpen by remember { mutableStateOf(false) }
     var lastNonZeroVol by remember { mutableFloatStateOf(0.85f) }
     val pullState = rememberPullToDismissState()
+    val skipState = rememberSwipeToSkipState()
+    val haptic = LocalHapticFeedback.current
+    var likeBurst by remember { mutableStateOf(false) }
+    LaunchedEffect(likeBurst) {
+        if (likeBurst) {
+            delay(650)
+            likeBurst = false
+        }
+    }
+    val likeFromArtwork = {
+        state.currentTrack?.let { t ->
+            if (!t.liked) likeBurst = true
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            controller.toggleLike(t.id)
+        }
+        Unit
+    }
+    val swipeModifier = Modifier.swipeToSkip(
+        state = skipState,
+        onNext = { controller.nextTrack() },
+        onPrevious = { controller.previousTrack() },
+        onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    )
 
     val lyricsPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -209,6 +239,8 @@ fun NowPlayingFullSheet(
         modifier = Modifier
             .fillMaxSize()
             .trackSheetHeight(pullState)
+            // Gesture handling stays outside the moving layer so touch coordinates don't shift under the finger.
+            .pullToDismiss(pullState, onDismiss = onCollapse)
             .graphicsLayer {
                 translationY = pullState.translationY
                 val corner = 28.dp.toPx() * (pullState.progress * 6f).coerceAtMost(1f)
@@ -217,7 +249,6 @@ fun NowPlayingFullSheet(
                 alpha = 1f - 0.3f * pullState.progress
             }
             .background(Color(0xFF0A090C))
-            .pullToDismiss(pullState, onDismiss = onCollapse)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -424,11 +455,12 @@ fun NowPlayingFullSheet(
                                                     .fillMaxHeight(0.92f)
                                                     .aspectRatio(1f)
                                                     .widthIn(max = 316.dp)
+                                                    .then(swipeModifier)
                                                     .combinedClickable(
                                                         interactionSource = remember { MutableInteractionSource() },
                                                         indication = null,
                                                         onClick = {},
-                                                        onDoubleClick = { toggleFullscreenCover() }
+                                                        onDoubleClick = likeFromArtwork
                                                     ),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -463,6 +495,7 @@ fun NowPlayingFullSheet(
                                                     .fillMaxHeight(0.92f)
                                                     .aspectRatio(1f)
                                                     .widthIn(max = 344.dp)
+                                                    .then(swipeModifier)
                                                     .scale(coverScale)
                                                     .shadow(
                                                         elevation = if (state.isPlaying) 28.dp else 14.dp,
@@ -475,9 +508,25 @@ fun NowPlayingFullSheet(
                                                         interactionSource = remember { MutableInteractionSource() },
                                                         indication = null,
                                                         onClick = {},
-                                                        onDoubleClick = { toggleFullscreenCover() }
+                                                        onDoubleClick = likeFromArtwork
                                                     )
                                             ) {
+                                                AnimatedVisibility(
+                                                    modifier = Modifier.align(Alignment.Center).zIndex(1f),
+                                                    visible = likeBurst,
+                                                    enter = scaleIn(
+                                                        initialScale = 0.4f,
+                                                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                                                    ) + fadeIn(tween(80)),
+                                                    exit = fadeOut(tween(220))
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Favorite,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(92.dp)
+                                                    )
+                                                }
                                                 ResponsiveTrackArtwork(
                                                     artworkUri = track.artworkUri,
                                                     cornerRadius = 16.dp,
