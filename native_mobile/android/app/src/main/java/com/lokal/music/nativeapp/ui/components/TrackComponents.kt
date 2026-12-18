@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -219,11 +220,20 @@ fun TrackRow(
         formatTrackSpec(track)
     }
 
+    SwipeActionRow(
+        startToEnd = SwipeAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", palette.accent, onPlayNext),
+        endToStart = SwipeAction(
+            if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+            if (track.liked) "Unlike" else "Like",
+            palette.accent,
+            onToggleLike
+        )
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(LokalRadius.Lg))
-            .background(if (isActive) palette.accent.copy(alpha = 0.10f) else Color.Transparent)
+            .background(if (isActive) palette.accent.copy(alpha = 0.10f) else palette.obsidianBg)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -361,5 +371,6 @@ fun TrackRow(
                 }
             }
         }
+    }
     }
 }
