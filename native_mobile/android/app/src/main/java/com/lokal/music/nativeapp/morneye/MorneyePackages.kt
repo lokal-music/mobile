@@ -46,6 +46,7 @@ class MorneyePackages(private val context: Context) {
     private val index = File(root, "index.json")
     private val storage = MorneyeStorage(context)
     private val runtimes = HashMap<String, MorneyeRuntime>()
+    private val hosts = HashMap<String, MorneyeHost>()
     private val runtimeLock = Mutex()
     private val _addons = MutableStateFlow<List<MorneyeAddon>>(emptyList())
     val addons: StateFlow<List<MorneyeAddon>> = _addons.asStateFlow()
@@ -153,11 +154,81 @@ class MorneyePackages(private val context: Context) {
             .put("settings", settings(addon))
             .put("rawFfmpeg", addon.manifest.optJSONObject("capabilities")?.opt("rawFfmpeg") ?: JSONObject.NULL)
             .put("heapMb", 64)
-        val host = MorneyeHost(context, key, addon.permissions, storage, appVersion)
+        val host = MorneyeHost(context, key, addon.permissions, storage, appVersion, File(context.cacheDir, "morneye/work/$key"))
+        hosts[key] = host
         val started = MorneyeRuntime.start(code, bootstrap, config, host)
         runtimes[key] = started
         if (started.methods.contains("initialize")) started.invoke("initialize", JSONArray().put(settings(addon)))
         started
+    }
+
+    /**
+     * Resolves one search hit to a local audio file: getTrack → checkAvailability → download.
+     * The add-on does the provider work; the host only fetches and stores bytes in the add-on's cache folder.
+     */
+    suspend fun fetch(hit: MorneyeResult, onProgress: (Long, Long) -> Unit = { _, _ -> }): File {
+        val addon = _addons.value.firstOrNull { it.key == hit.addonKey && it.enabled }
+            ?: throw MorneyePackageError("This addon is not installed or is turned off")
+        if (!addon.manifest.optJSONObject("permissions").let { it?.optBoolean("file") == true }) {
+            throw MorneyePackageError("${addon.displayName} has no file permission, so it cannot download")
+        }
+        val rt = runtime(addon.key)
+        if (!rt.methods.contains("download")) throw MorneyePackageError("${addon.displayName} cannot download tracks")
+        var track = JSONObject()
+        if (rt.methods.contains("getTrack")) {
+            (rt.invoke("getTrack", JSONArray().put(hit.id)) as? JSONObject)?.let { track = it }
+        }
+        if (track.length() == 0) {
+            track.put("id", hit.id).put("name", hit.title).put("artists", hit.artist).put("duration_ms", hit.durationMs ?: 0)
+        }
+        var trackId = hit.id
+        if (rt.methods.contains("checkAvailability")) {
+            val options = JSONObject().put("track", track).put("duration_ms", track.opt("duration_ms") ?: 0)
+            val ok = rt.invoke(
+                "checkAvailability",
+                JSONArray().put(track.optString("isrc")).put(track.optString("name")).put(track.optString("artists")).put(options),
+                25_000
+            ) as? JSONObject
+            if (ok == null || !ok.optBoolean("available")) {
+                throw MorneyePackageError(ok?.optString("reason")?.takeIf { it.isNotBlank() } ?: "The addon cannot provide this track")
+            }
+            trackId = ok.optString("track_id").ifBlank { ok.optString("trackId") }.ifBlank { hit.id }
+        }
+        val quality = settings(addon).optString("quality").ifBlank {
+            addon.manifest.optJSONArray("qualityOptions")?.let { a ->
+                (0 until a.length()).firstNotNullOfOrNull { i ->
+                    val o = a.optJSONObject(i); o?.optString("id")?.takeIf { it.isNotBlank() } ?: a.optString(i).takeIf { it.isNotBlank() && o == null }
+                }
+            } ?: ""
+        }
+        val dir = File(context.cacheDir, "morneye/work/${addon.key}/${System.currentTimeMillis()}")
+        dir.mkdirs()
+        val out = File(dir, "audio.flac")
+        val host = hosts[addon.key]
+        host?.onProgress = onProgress
+        try {
+            val result = rt.invoke(
+                "download",
+                JSONArray().put(trackId).put(quality).put(out.path).put(JSONObject().put("resolutionTimeoutMs", 60000)),
+                30 * 60_000L
+            ) as? JSONObject
+            if (result == null || !result.optBoolean("success")) {
+                throw MorneyePackageError(result?.optString("error_message")?.takeIf { it.isNotBlank() }
+                    ?: result?.optString("error")?.takeIf { it.isNotBlank() } ?: "The addon download failed")
+            }
+            if (result.has("decryption") || result.optString("decryption_key").isNotBlank()) {
+                throw MorneyePackageError("This addon returns encrypted audio, which needs ffmpeg support that is not in this build yet")
+            }
+            val path = listOf("file_path", "filePath", "path").map { result.optString(it) }.firstOrNull { it.isNotBlank() } ?: out.path
+            val file = File(path).canonicalFile
+            val base = File(context.cacheDir, "morneye/work/${addon.key}").canonicalFile
+            if (!file.path.startsWith(base.path + File.separator) || !file.isFile || file.length() == 0L) {
+                throw MorneyePackageError("The addon produced no usable file")
+            }
+            return file
+        } finally {
+            host?.onProgress = null
+        }
     }
 
     /** Searches every enabled add-on that can browse; one add-on's failure doesn't hide the others' results. */

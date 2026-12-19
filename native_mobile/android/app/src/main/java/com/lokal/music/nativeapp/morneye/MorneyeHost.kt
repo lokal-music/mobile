@@ -145,7 +145,9 @@ class MorneyeHost(
     private val addonKey: String,
     private val permissions: MorneyePermissions,
     private val storage: MorneyeStorage,
-    private val appVersion: String
+    private val appVersion: String,
+    /** The only folder this add-on may read or write. Null leaves file.* unsupported. */
+    private val workDir: File? = null
 ) {
     private val cookies = HashMap<String, MutableMap<String, String>>()
     private val random = SecureRandom()
@@ -157,7 +159,9 @@ class MorneyeHost(
         fun arg(i: Int): Any? = if (i < args.length() && !args.isNull(i)) args.get(i) else null
 
         when (name) {
-            "file", "ffmpeg", "auth", "session" ->
+            "file" -> if (workDir != null && permissions.file) return fileCall(action, args)
+                else return JSONObject().put("success", false).put("error", "file.$action is not available to this add-on")
+            "ffmpeg", "auth", "session" ->
                 return JSONObject().put("success", false).put("error", "$name.$action is not supported in this build yet")
             "http" -> return http(action, args)
             "storage", "credentials" -> return storageCall(name, action, args)
@@ -180,6 +184,126 @@ class MorneyeHost(
             else -> throw MorneyeException("Unsupported host call: $method")
         }
     }
+
+    // ---- files ---------------------------------------------------------------------------
+
+    private val maxRead = 16 * 1024 * 1024
+    private val maxAudio = 512L * 1024 * 1024
+
+    /** Resolves [raw] inside the work folder; rejects anything that escapes it (including via symlinks). */
+    private fun sandboxed(raw: Any?): File {
+        val base = workDir!!.also { it.mkdirs() }.canonicalFile
+        val text = raw?.toString().orEmpty()
+        if (text.isEmpty()) throw MorneyeException("Missing file path")
+        val candidate = (if (File(text).isAbsolute) File(text) else File(base, text)).canonicalFile
+        if (candidate != base && !candidate.path.startsWith(base.path + File.separator)) {
+            throw MorneyeException("File path is outside the addon sandbox")
+        }
+        return candidate
+    }
+
+    private suspend fun fileCall(action: String, args: JSONArray): Any? = withContext(Dispatchers.IO) {
+        val raw = if (args.length() > 0 && !args.isNull(0)) args.get(0) else null
+        val second = if (args.length() > 1 && !args.isNull(1)) args.get(1) else null
+        val opts = args.optJSONObject(2) ?: JSONObject()
+        try {
+            when (action) {
+                "download" -> transfer("$raw", sandboxed(second), opts)
+                "exists" -> sandboxed(raw).exists()
+                "getSize" -> JSONObject().put("success", true).put("size", sandboxed(raw).length())
+                "delete" -> { sandboxed(raw).let { if (it.isFile) it.delete() }; JSONObject().put("success", true) }
+                "copy", "move" -> {
+                    val from = sandboxed(raw)
+                    val to = sandboxed(second).also { it.parentFile?.mkdirs() }
+                    if (action == "copy") from.copyTo(to, overwrite = true) else from.renameTo(to) || run { from.copyTo(to, overwrite = true); from.delete() }
+                    JSONObject().put("success", true)
+                }
+                "read", "readBytes" -> {
+                    val f = sandboxed(raw)
+                    val options = if (action == "readBytes") (second as? JSONObject ?: JSONObject()) else JSONObject()
+                    val start = options.optLong("offset", 0L)
+                    val length = options.optInt("length", maxRead)
+                    if (start < 0 || length < 0 || length > maxRead) throw MorneyeException("Invalid binary read range")
+                    java.io.RandomAccessFile(f, "r").use { h ->
+                        val size = h.length()
+                        if (action == "read" && size > maxRead) throw MorneyeException("File read exceeds 16 MB")
+                        h.seek(start)
+                        val buf = ByteArray(minOf((size - start).coerceAtLeast(0), length.toLong()).toInt())
+                        h.readFully(buf)
+                        val data = if (action == "read") String(buf, Charsets.UTF_8) else Base64.encodeToString(buf, Base64.NO_WRAP)
+                        JSONObject().put("success", true).put("data", data).put("offset", start).put("size", size)
+                            .put("eof", start + buf.size >= size).put("bytes_read", buf.size)
+                    }
+                }
+                "write", "writeBytes" -> {
+                    val f = sandboxed(raw).also { it.parentFile?.mkdirs() }
+                    val value = if (action == "write") "$second".toByteArray(Charsets.UTF_8) else bytesOf(second)
+                    if (value.size > maxRead) throw MorneyeException("File write exceeds 16 MB")
+                    val append = opts.optBoolean("append")
+                    java.io.RandomAccessFile(f, "rw").use { h ->
+                        if (opts.optBoolean("truncate") || (action == "write")) h.setLength(0)
+                        h.seek(if (append) h.length() else opts.optLong("offset", 0L).coerceAtLeast(0L))
+                        h.write(value)
+                    }
+                    JSONObject().put("success", true).put("bytes_written", value.size)
+                }
+                else -> JSONObject().put("success", false).put("error", "file.$action is not supported in this build yet")
+            }
+        } catch (e: Throwable) {
+            JSONObject().put("success", false).put("error", e.message ?: "File operation failed")
+        }
+    }
+
+    /** Streams [raw] to [target]; every redirect hop is re-checked against the manifest. Progress goes to [onProgress]. */
+    private fun transfer(raw: String, target: File, options: JSONObject): JSONObject {
+        target.parentFile?.mkdirs()
+        val part = File(target.path + ".part")
+        var url = MorneyeNetwork.validate(raw, permissions)
+        val headers = HashMap<String, String>()
+        options.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+        var redirects = 0
+        while (true) {
+            checkAddress(url.host.lowercase())
+            val c = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
+                cookieHeader(url.host)?.let { if (headers.keys.none { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
+            }
+            val status = c.responseCode
+            if (status in 300..399 && c.getHeaderField("Location") != null) {
+                if (++redirects > 5) throw MorneyeException("Too many redirects")
+                url = MorneyeNetwork.validate(URI(url.toString()).resolve(c.getHeaderField("Location")).toString(), permissions)
+                c.disconnect()
+                continue
+            }
+            if (status !in 200..299) { c.disconnect(); throw MorneyeException("Download failed with HTTP $status") }
+            var written = 0L
+            c.inputStream.use { input ->
+                part.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        written += n
+                        if (written > maxAudio) throw MorneyeException("Addon audio exceeds the file size limit")
+                        out.write(buf, 0, n)
+                        onProgress?.invoke(written, c.contentLengthLong)
+                    }
+                }
+            }
+            c.disconnect()
+            if (written == 0L) throw MorneyeException("Addon produced an empty file")
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) throw MorneyeException("Could not finish the download")
+            return JSONObject().put("success", true).put("size", written).put("path", target.path)
+        }
+    }
+
+    /** Set by the caller that wants (written, total) updates for a running download. */
+    @Volatile var onProgress: ((Long, Long) -> Unit)? = null
 
     // ---- bytes ---------------------------------------------------------------------------
 

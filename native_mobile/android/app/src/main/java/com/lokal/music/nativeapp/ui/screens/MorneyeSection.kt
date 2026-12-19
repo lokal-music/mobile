@@ -14,7 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
 import com.lokal.music.nativeapp.LokalNativeApplication
+import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.morneye.MorneyeResult
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.LokalRadius
@@ -24,7 +27,7 @@ import kotlinx.coroutines.launch
 
 /** Morneye add-ons: install, enable, remove, and a search that proves an add-on runs. */
 @Composable
-fun MorneyeSection() {
+fun MorneyeSection(controller: PlayerController) {
     val palette = LocalLokalPalette.current
     val context = LocalContext.current
     val packages = remember { (context.applicationContext as LokalNativeApplication).morneye }
@@ -32,6 +35,7 @@ fun MorneyeSection() {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<List<MorneyeResult>?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -115,12 +119,44 @@ fun MorneyeSection() {
                     }) { Icon(Icons.Default.Search, "Search") }
                 }
             )
+            status?.let { Text(it, fontSize = LokalType.Small, color = palette.textSecondary) }
             results?.let { list ->
                 if (list.isEmpty()) {
                     Text("Nothing found.", fontSize = LokalType.Body, color = palette.textSecondary)
                 }
                 list.forEach { r ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                            scope.launch {
+                                busy = true
+                                status = "Preparing ${r.title}…"
+                                try {
+                                    val file = packages.fetch(r) { done, total ->
+                                        status = if (total > 0) "Downloading ${r.title}: ${done * 100 / total}%" else "Downloading ${r.title}: ${done / 1024} KB"
+                                    }
+                                    controller.playQueue(
+                                        listOf(
+                                            Track(
+                                                id = "morneye:${r.addonKey}:${r.id}",
+                                                title = r.title,
+                                                artist = r.artist,
+                                                album = r.album ?: "",
+                                                durationMs = r.durationMs ?: 0L,
+                                                uri = android.net.Uri.fromFile(file).toString(),
+                                                artworkUri = r.artworkUrl,
+                                                isRemoteStream = false
+                                            )
+                                        ),
+                                        source = r.addonName
+                                    )
+                                    status = null
+                                } catch (e: Throwable) {
+                                    status = e.message ?: "Could not play this track"
+                                }
+                                busy = false
+                            }
+                        }.padding(vertical = 8.dp)
+                    ) {
                         Text(r.title, fontSize = LokalType.BodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${r.artist} · ${r.addonName}", fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

@@ -617,7 +617,7 @@ fun SettingsScreen(
                         }
 
                         SettingsCategory.ADDONS -> {
-                            item { MorneyeSection() }
+                            item { MorneyeSection(controller) }
                         }
 
                         SettingsCategory.ABOUT -> {
