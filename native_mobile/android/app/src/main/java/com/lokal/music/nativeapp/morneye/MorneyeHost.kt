@@ -1,0 +1,485 @@
+package com.lokal.music.nativeapp.morneye
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/** The manifest's `permissions`, as far as the host enforces them. */
+data class MorneyePermissions(
+    val network: List<String>,
+    val storage: Boolean,
+    val file: Boolean,
+    val allowHttp: Boolean
+) {
+    companion object {
+        fun fromJson(json: JSONObject?): MorneyePermissions {
+            val net = json?.optJSONArray("network")
+            return MorneyePermissions(
+                network = if (net == null) emptyList() else (0 until net.length()).mapNotNull { net.optString(it).takeIf { s -> s.isNotEmpty() } },
+                storage = json?.optBoolean("storage") == true,
+                file = json?.optBoolean("file") == true,
+                allowHttp = json?.optBoolean("allowHttp") == true
+            )
+        }
+    }
+}
+
+/** Domain rules shared by the installer and the network layer. */
+object MorneyeNetwork {
+    fun domainAllowed(host: String, domains: List<String>): Boolean = domains.any { d ->
+        if (d.startsWith("*.")) host.endsWith(d.substring(1)) && host != d.substring(2)
+        else host == d.lowercase()
+    }
+
+    fun isPrivate(address: InetAddress): Boolean =
+        address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+            address.isSiteLocalAddress || address.isMulticastAddress ||
+            address.address.let { it.size == 4 && (it[0].toInt() and 0xff) == 100 && (it[1].toInt() and 0xc0) == 64 } ||
+            address.address.let { it.size == 16 && (it[0].toInt() and 0xfe) == 0xfc }
+
+    /** Throws unless [raw] may be fetched by an add-on with [permissions]. */
+    fun validate(raw: String, permissions: MorneyePermissions): URL {
+        val uri = try { URI(raw) } catch (_: Exception) { throw MorneyeException("Invalid URL") }
+        val scheme = uri.scheme?.lowercase() ?: throw MorneyeException("Invalid URL")
+        val host = uri.host?.lowercase() ?: throw MorneyeException("Invalid URL")
+        if (uri.userInfo != null || !domainAllowed(host, permissions.network)) {
+            throw MorneyeException("Network permission denied for $host")
+        }
+        if (scheme != "https" && !(scheme == "http" && permissions.allowHttp)) {
+            throw MorneyeException("This addon requires HTTPS")
+        }
+        return uri.toURL()
+    }
+}
+
+/** Per-add-on key/value state, kept in the app's private storage. Credentials are AES-GCM sealed by an Android Keystore key. */
+class MorneyeStorage(private val context: Context) {
+    private val dir get() = File(context.filesDir, "morneye/state").also { it.mkdirs() }
+
+    private fun file(addon: String, purpose: String) = File(dir, "$addon.$purpose.json")
+
+    @Synchronized
+    fun read(addon: String, purpose: String): JSONObject {
+        val f = file(addon, purpose)
+        if (!f.exists()) return JSONObject()
+        return try {
+            val raw = f.readBytes()
+            val text = if (purpose == "credentials") String(open(raw), Charsets.UTF_8) else String(raw, Charsets.UTF_8)
+            JSONObject(text)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    @Synchronized
+    fun write(addon: String, purpose: String, value: JSONObject) {
+        val bytes = value.toString().toByteArray(Charsets.UTF_8)
+        file(addon, purpose).writeBytes(if (purpose == "credentials") seal(bytes) else bytes)
+    }
+
+    @Synchronized
+    fun delete(addon: String) {
+        dir.listFiles { f -> f.name.startsWith("$addon.") }?.forEach { it.delete() }
+    }
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun seal(data: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        return cipher.iv + cipher.doFinal(data)
+    }
+
+    private fun open(data: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOfRange(0, 12)))
+        return cipher.doFinal(data, 12, data.size - 12)
+    }
+
+    private companion object {
+        const val KEY_ALIAS = "morneye_credentials_v1"
+    }
+}
+
+/**
+ * Answers an add-on's `host(method, json)` calls. This build supports what browsing and
+ * link-reading add-ons need (http, storage, credentials, url, matching, utils, ciphers).
+ * `file.*`, `ffmpeg.*`, `auth.*` and `session.*` — the download-side APIs — are reported as
+ * unsupported until they are ported.
+ */
+class MorneyeHost(
+    private val context: Context,
+    private val addonKey: String,
+    private val permissions: MorneyePermissions,
+    private val storage: MorneyeStorage,
+    private val appVersion: String
+) {
+    private val cookies = HashMap<String, MutableMap<String, String>>()
+    private val random = SecureRandom()
+
+    suspend fun call(method: String, args: JSONArray): Any? {
+        val dot = method.indexOf('.')
+        val name = if (dot < 0) method else method.substring(0, dot)
+        val action = if (dot < 0) "" else method.substring(dot + 1)
+        fun arg(i: Int): Any? = if (i < args.length() && !args.isNull(i)) args.get(i) else null
+
+        when (name) {
+            "file", "ffmpeg", "auth", "session" ->
+                return JSONObject().put("success", false).put("error", "$name.$action is not supported in this build yet")
+            "http" -> return http(action, args)
+            "storage", "credentials" -> return storageCall(name, action, args)
+            "url" -> return when (action) {
+                "parse" -> parseUrl("${arg(0)}", arg(1)?.toString())
+                "query" -> entriesJson(queryEntries(arg(0)))
+                "encode" -> encodeQuery(arg(0))
+                else -> null
+            }
+            "matching" -> return if (action == "normalizeString") normalize("${arg(0)}") else compare("${arg(0)}", "${arg(1)}")
+            "gobackend" -> return gobackend(action, args)
+            "utils" -> return utils(action, args)
+        }
+        return when (method) {
+            "progress", "log" -> true // guest logs never reach the app's logs: they can hold tokens
+            "encode" -> JSONObject().put("__bytes", bytesJson("${arg(0)}".toByteArray(Charsets.UTF_8)))
+            "decode" -> String(bytesOf(arg(0)), Charsets.UTF_8)
+            "base64Bytes" -> Base64.encodeToString(bytesOf(arg(0)), Base64.NO_WRAP)
+            "decodeBase64Bytes" -> JSONObject().put("__bytes", bytesJson(decodeB64("${arg(0) ?: ""}")))
+            else -> throw MorneyeException("Unsupported host call: $method")
+        }
+    }
+
+    // ---- bytes ---------------------------------------------------------------------------
+
+    private fun bytesJson(bytes: ByteArray) = JSONArray().also { a -> bytes.forEach { a.put(it.toInt() and 0xff) } }
+
+    private fun bytesOf(value: Any?): ByteArray = when (value) {
+        is JSONObject -> value.optJSONArray("__bytes")?.let { arr -> ByteArray(arr.length()) { arr.getInt(it).toByte() } } ?: ByteArray(0)
+        is JSONArray -> ByteArray(value.length()) { value.getInt(it).toByte() }
+        is String -> decodeB64(value)
+        else -> ByteArray(0)
+    }
+
+    private fun decodeB64(text: String): ByteArray = try {
+        Base64.decode(text, Base64.DEFAULT or Base64.URL_SAFE)
+    } catch (_: IllegalArgumentException) {
+        Base64.decode(text, Base64.DEFAULT)
+    }
+
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+
+    // ---- http ----------------------------------------------------------------------------
+
+    private suspend fun http(action: String, args: JSONArray): Any? {
+        if (action == "clearCookies") {
+            cookies.clear()
+            return true
+        }
+        val options = args.optJSONObject(1) ?: JSONObject()
+        return try {
+            request(args.optString(0), options)
+        } catch (error: Throwable) {
+            JSONObject().put("ok", false).put("status", 0).put("error", error.message ?: "Request failed")
+        }
+    }
+
+    private suspend fun request(raw: String, options: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        val method = options.optString("method", "GET").uppercase()
+        val body = options.optString("body", "")
+        val asFetch = options.optBoolean("asFetch")
+        val headers = LinkedHashMap<String, String>()
+        options.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+        if (!asFetch && (body.isNotEmpty() || method == "POST") && headers.keys.none { it.equals("content-type", true) }) {
+            headers["Content-Type"] = "application/json"
+        }
+
+        var url = MorneyeNetwork.validate(raw, permissions)
+        var currentMethod = method
+        var currentBody = body
+        var redirects = 0
+        while (true) {
+            checkAddress(url.host.lowercase())
+            val connection = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                requestMethod = currentMethod
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                cookieHeader(url.host)?.let { if (!headers.keys.any { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
+                if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
+                if (currentBody.isNotEmpty() && currentMethod != "GET" && currentMethod != "HEAD") {
+                    doOutput = true
+                    outputStream.use { it.write(currentBody.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            val status = connection.responseCode
+            storeCookies(url.host, connection.headerFields["Set-Cookie"])
+            if (status in 300..399 && connection.getHeaderField("Location") != null) {
+                if (++redirects > 5) throw MorneyeException("Too many redirects")
+                val next = URI(url.toString()).resolve(connection.getHeaderField("Location")).toString()
+                url = MorneyeNetwork.validate(next, permissions) // every hop is checked against the manifest
+                if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
+                    currentMethod = "GET"
+                    currentBody = ""
+                }
+                connection.disconnect()
+                continue
+            }
+            val stream = if (status >= 400) connection.errorStream else connection.inputStream
+            val data = stream?.use { readLimited(it, 16 * 1024 * 1024) } ?: ByteArray(0)
+            val responseHeaders = JSONObject()
+            connection.headerFields.forEach { (k, v) -> if (k != null) responseHeaders.put(k.lowercase(), v.joinToString(", ")) }
+            val out = JSONObject()
+                .put("statusCode", status)
+                .put("status", status)
+                .put("ok", status in 200..299)
+                .put("url", url.toString())
+                .put("headers", responseHeaders)
+                .put("body", String(data, Charsets.UTF_8))
+            if (asFetch) out.put("binary", Base64.encodeToString(data, Base64.NO_WRAP))
+            connection.disconnect()
+            return@withContext out
+        }
+        @Suppress("UNREACHABLE_CODE")
+        throw MorneyeException("unreachable")
+    }
+
+    private fun readLimited(stream: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val n = stream.read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+            if (out.size() > limit) throw MorneyeException("Addon network response exceeds 16 MB")
+        }
+        return out.toByteArray()
+    }
+
+    /** Never reach a private address the manifest didn't name explicitly. */
+    private fun checkAddress(host: String) {
+        val named = permissions.network.any { !it.startsWith("*.") && it.lowercase() == host }
+        val addresses = InetAddress.getAllByName(host)
+        if (!named && addresses.any { MorneyeNetwork.isPrivate(it) }) {
+            throw MorneyeException("Network permission denied for $host")
+        }
+    }
+
+    private fun cookieHeader(host: String): String? =
+        cookies[host.lowercase()]?.takeIf { it.isNotEmpty() }?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+
+    private fun storeCookies(host: String, setCookie: List<String>?) {
+        if (setCookie == null) return
+        val jar = cookies.getOrPut(host.lowercase()) { HashMap() }
+        for (header in setCookie) {
+            val pair = header.substringBefore(';')
+            val name = pair.substringBefore('=', "").trim()
+            if (name.isEmpty()) continue
+            val value = pair.substringAfter('=', "")
+            val expired = header.contains("Max-Age=0", true) || header.contains("Expires=Thu, 01 Jan 1970", true)
+            if (expired) jar.remove(name) else jar[name] = value
+        }
+    }
+
+    // ---- storage -------------------------------------------------------------------------
+
+    private fun storageCall(purpose: String, action: String, args: JSONArray): Any? {
+        if (!permissions.storage) throw MorneyeException("Storage permission denied")
+        val saved = storage.read(addonKey, purpose)
+        val key = args.optString(0)
+        return when (action) {
+            "get" -> JSONObject().put("found", saved.has(key)).put("value", if (saved.has(key)) saved.get(key) else JSONObject.NULL)
+            "clear" -> { storage.write(addonKey, purpose, JSONObject()); JSONObject().put("success", true) }
+            "remove" -> { saved.remove(key); storage.write(addonKey, purpose, saved); JSONObject().put("success", true) }
+            "set" -> {
+                saved.put(key, if (args.isNull(1)) JSONObject.NULL else args.get(1))
+                if (saved.toString().length > 4 * 1024 * 1024) throw MorneyeException("Add-on storage is full")
+                storage.write(addonKey, purpose, saved)
+                JSONObject().put("success", true)
+            }
+            else -> throw MorneyeException("Unsupported storage call: $action")
+        }
+    }
+
+    // ---- url -----------------------------------------------------------------------------
+
+    private fun parseUrl(input: String, base: String?): JSONObject {
+        val uri = (if (base == null) URI(input) else URI(base).resolve(input))
+        val scheme = uri.scheme ?: throw MorneyeException("Invalid URL")
+        val path = if (uri.rawPath.isNullOrEmpty() && uri.host != null) "/" else uri.rawPath ?: ""
+        val defaultPort = (scheme == "https" && uri.port == 443) || (scheme == "http" && uri.port == 80)
+        val port = if (uri.port > 0 && !defaultPort) "${uri.port}" else ""
+        val host = uri.host ?: ""
+        val hostWithPort = if (port.isEmpty()) host else "$host:$port"
+        val info = (uri.rawUserInfo ?: "").split(":", limit = 2)
+        val search = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" } ?: ""
+        val hash = uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" } ?: ""
+        val href = StringBuilder().append(scheme).append(":")
+        if (uri.host != null) href.append("//").append(uri.rawAuthority ?: hostWithPort)
+        href.append(path).append(search).append(hash)
+        return JSONObject()
+            .put("href", href.toString())
+            .put("origin", if (uri.host != null) "$scheme://$hostWithPort" else "null")
+            .put("protocol", "$scheme:")
+            .put("host", hostWithPort)
+            .put("hostname", host)
+            .put("port", port)
+            .put("pathname", path)
+            .put("search", search)
+            .put("hash", hash)
+            .put("username", info.firstOrNull() ?: "")
+            .put("password", info.getOrNull(1) ?: "")
+    }
+
+    private fun decodeForm(value: String) = try { URLDecoder.decode(value, "UTF-8") } catch (_: Exception) { value.replace('+', ' ') }
+
+    private fun queryEntries(init: Any?): List<Pair<String, String>> = when (init) {
+        is JSONArray -> (0 until init.length()).mapNotNull { i ->
+            init.optJSONArray(i)?.takeIf { it.length() >= 2 }?.let { it.get(0).toString() to it.get(1).toString() }
+        }
+        is JSONObject -> init.keys().asSequence().map { it to init.get(it).toString() }.toList()
+        else -> {
+            val text = (init?.toString() ?: "").removePrefix("?")
+            text.split('&').filter { it.isNotEmpty() }.map { part ->
+                if (part.contains('=')) decodeForm(part.substringBefore('=')) to decodeForm(part.substringAfter('='))
+                else decodeForm(part) to ""
+            }
+        }
+    }
+
+    private fun entriesJson(entries: List<Pair<String, String>>) =
+        JSONArray().also { a -> entries.forEach { a.put(JSONArray().put(it.first).put(it.second)) } }
+
+    private fun encodeQuery(entries: Any?): String =
+        queryEntries(entries).joinToString("&") { "${URLEncoder.encode(it.first, "UTF-8")}=${URLEncoder.encode(it.second, "UTF-8")}" }
+
+    // ---- matching / filenames -------------------------------------------------------------
+
+    private fun normalize(value: String) = value.lowercase()
+        .replace(Regex("""\s*[(\[](?:feat\.?|ft\.?|with|remaster(?:ed)?|official).*?[)\]]"""), "")
+        .replace(Regex("[^a-z0-9 ]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    private fun compare(left: String, right: String): Double {
+        val a = left.trim().lowercase().toByteArray(Charsets.UTF_8)
+        val b = right.trim().lowercase().toByteArray(Charsets.UTF_8)
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        if (a.size > 2000 || b.size > 2000) throw MorneyeException("Matching input is too long")
+        var row = IntArray(b.size + 1) { it }
+        for (i in 1..a.size) {
+            val next = IntArray(b.size + 1).also { it[0] = i }
+            for (j in 1..b.size) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                next[j] = minOf(next[j - 1] + 1, row[j] + 1, row[j - 1] + cost)
+            }
+            row = next
+        }
+        return 1.0 - row[b.size].toDouble() / maxOf(a.size, b.size)
+    }
+
+    private fun sanitize(value: Any?): String {
+        var text = (value?.toString() ?: "").replace(Regex("""[<>:"/\\|?*\x00-\x1f]"""), "_")
+        text = text.replace(Regex("[. ]+$"), "")
+        return if (text.length > 180) text.substring(0, 180) else text
+    }
+
+    private fun gobackend(action: String, args: JSONArray): Any? = when (action) {
+        "sanitizeFilename" -> sanitize(args.opt(0))
+        "buildFilename" -> {
+            val values = args.optJSONObject(1) ?: JSONObject()
+            sanitize(args.optString(0).replace(Regex("""\{([^}]+)\}""")) { m -> values.opt(m.groupValues[1])?.toString() ?: "" })
+        }
+        "getLocalTime" -> {
+            val now = java.util.Calendar.getInstance()
+            JSONObject().put("hour", now.get(java.util.Calendar.HOUR_OF_DAY)).put("minute", now.get(java.util.Calendar.MINUTE))
+                .put("second", now.get(java.util.Calendar.SECOND)).put("timezone", now.timeZone.id)
+                .put("offset", now.timeZone.getOffset(now.timeInMillis) / 1000)
+        }
+        "checkISRCExists" -> JSONObject().put("exists", false).put("file_path", "")
+        "addToISRCIndex" -> JSONObject().put("success", true)
+        "getLyricsLRC" -> JSONObject().put("lyrics", "").put("lrc", "")
+        else -> JSONObject().put("success", false).put("error", "gobackend.$action is not supported in this build yet")
+    }
+
+    // ---- utils ---------------------------------------------------------------------------
+
+    private suspend fun utils(action: String, args: JSONArray): Any? {
+        fun arg(i: Int): Any? = if (i < args.length() && !args.isNull(i)) args.get(i) else null
+        fun text(i: Int) = arg(i)?.toString() ?: "null"
+        fun keyBytes(v: Any?): ByteArray = if (v is JSONArray || v is JSONObject) bytesOf(v) else (v?.toString() ?: "").toByteArray(Charsets.UTF_8)
+        return when (action) {
+            "isDownloadCancelled", "isRequestCancelled" -> false
+            "appVersion" -> "5.3.0"
+            "appUserAgent" -> "Lokal/$appVersion Morneye-compatible/5.3.0"
+            "randomUserAgent" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"
+            "setDownloadStatus" -> true
+            "getResolutionRemainingMs" -> 60_000
+            "sleep" -> { delay((arg(0) as? Number)?.toLong()?.coerceIn(0, 300_000) ?: 0); true }
+            "base64Encode" -> Base64.encodeToString(text(0).toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            "base64Decode" -> try { String(decodeB64(text(0)), Charsets.UTF_8) } catch (_: Exception) { "" }
+            "md5" -> hex(MessageDigest.getInstance("MD5").digest(text(0).toByteArray(Charsets.UTF_8)))
+            "sha256" -> hex(MessageDigest.getInstance("SHA-256").digest(text(0).toByteArray(Charsets.UTF_8)))
+            "hmacSHA256" -> hex(hmac("HmacSHA256", text(1).toByteArray(Charsets.UTF_8), text(0).toByteArray(Charsets.UTF_8)))
+            "hmacSHA256Base64" -> Base64.encodeToString(hmac("HmacSHA256", text(1).toByteArray(Charsets.UTF_8), text(0).toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+            "hmacSHA1" -> bytesJson(hmac("HmacSHA1", keyBytes(arg(0)), keyBytes(arg(1))))
+            "encrypt", "decrypt" -> try {
+                val derived = MessageDigest.getInstance("SHA-256").digest(text(1).toByteArray(Charsets.UTF_8))
+                val data = if (action == "decrypt") {
+                    String(MorneyeBridge.nativeOpen(decodeB64(text(0)), derived), Charsets.UTF_8)
+                } else {
+                    val nonce = ByteArray(12).also { random.nextBytes(it) }
+                    Base64.encodeToString(MorneyeBridge.nativeSeal(text(0).toByteArray(Charsets.UTF_8), derived, nonce), Base64.NO_WRAP)
+                }
+                JSONObject().put("success", true).put("data", data)
+            } catch (error: Throwable) {
+                JSONObject().put("success", false).put("error", error.message ?: "Cipher failed")
+            }
+            "generateKey" -> {
+                val length = (arg(0) as? Number)?.toInt() ?: 32
+                if (length < 1 || length > 4096) {
+                    JSONObject().put("success", false).put("error", "Invalid key length")
+                } else {
+                    val key = ByteArray(length).also { random.nextBytes(it) }
+                    JSONObject().put("success", true).put("key", Base64.encodeToString(key, Base64.NO_WRAP)).put("hex", hex(key))
+                }
+            }
+            else -> JSONObject().put("success", false).put("error", "utils.$action is not supported in this build yet")
+        }
+    }
+
+    private fun hmac(algorithm: String, key: ByteArray, data: ByteArray): ByteArray =
+        Mac.getInstance(algorithm).apply { init(SecretKeySpec(key, algorithm)) }.doFinal(data)
+}

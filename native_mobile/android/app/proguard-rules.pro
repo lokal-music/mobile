@@ -6,3 +6,11 @@
 
 # Preserve Media3 service
 -keep class com.lokal.music.nativeapp.audio.AudioEngineService { *; }
+
+# Morneye add-on engine: JNI entrypoints and the callbacks Rust makes by name
+-keep class com.lokal.music.nativeapp.morneye.MorneyeBridge {
+    native <methods>;
+    public static <methods>;
+}
+-keep interface com.lokal.music.nativeapp.morneye.MorneyeEvents { *; }
+-keep class * implements com.lokal.music.nativeapp.morneye.MorneyeEvents { *; }
