@@ -199,7 +199,8 @@ class MorneyePackages(private val context: Context) {
         for (i in 0 until list.length()) {
             val t = list.optJSONObject(i) ?: continue
             val id = t.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: continue
-            val title = (t.optString("name").ifBlank { t.optString("title") }).ifBlank { continue }
+            val title = t.optString("name").ifBlank { t.optString("title") }
+            if (title.isBlank()) continue
             if (t.has("item_type") && t.optString("item_type") != "track") continue
             val artist = when (val a = t.opt("artists") ?: t.opt("artist")) {
                 is String -> a
@@ -334,7 +335,7 @@ class MorneyePackages(private val context: Context) {
         if (network == null || network.length() > 100 ||
             (0 until network.length()).any { !Regex("^(?:\\*\\.)?[a-z0-9.-]+$", RegexOption.IGNORE_CASE).matches(network.opt(it) as? String ?: "") }
         ) throw MorneyePackageError("Invalid addon network permissions")
-        if (json.optJSONObject("signedSession") != null && permissions.optBoolean("storage") != true) {
+        if (json.optJSONObject("signedSession") != null && permissions?.optBoolean("storage") != true) {
             throw MorneyePackageError("Signed sessions require storage permission")
         }
         if ((json.optJSONArray("settings")?.length() ?: 0) > 100 || (json.optJSONArray("qualityOptions")?.length() ?: 0) > 30) {

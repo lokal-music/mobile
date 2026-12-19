@@ -74,6 +74,12 @@ enum class SettingsCategory(
         Icons.Default.Link,
         "accounts youtube music innertubex web_remix ios_music tv_embedded po token spotify lastfm listenbrainz link udp"
     ),
+    ADDONS(
+        "Morneye add-ons",
+        "Sandboxed add-ons that find music from other sources",
+        Icons.Default.Extension,
+        "morneye addon add-on extension plugin sflx provider source"
+    ),
     ABOUT(
         "About Lokal",
         "Version 2.0.0, Rust Core & GPL-3.0 license",
@@ -608,6 +614,10 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                        }
+
+                        SettingsCategory.ADDONS -> {
+                            item { MorneyeSection() }
                         }
 
                         SettingsCategory.ABOUT -> {
