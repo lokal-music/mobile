@@ -12,8 +12,8 @@ android {
         applicationId = "com.lokal.music.native"
         minSdk = 26
         targetSdk = 35
-        versionCode = 203
-        versionName = "2.0.3"
+        versionCode = 300
+        versionName = "3.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
