@@ -59,6 +59,32 @@ pub struct SmartMix {
     pub tracks: Vec<Track>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpAddonRecord {
+    pub id: String,
+    pub label: String,
+    pub endpoint: String,
+    pub manifest_url: Option<String>,
+    pub signing_key: String,
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkServerRecord {
+    pub id: String,
+    pub label: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub username: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub has_credentials: bool,
+    pub last_synced_at: Option<i64>,
+    pub track_count: i64,
+    pub created_at: i64,
+}
+
 pub struct LibraryDb {
     conn: Connection,
 }
@@ -144,6 +170,28 @@ impl LibraryDb {
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS http_addons (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                endpoint TEXT NOT NULL UNIQUE,
+                manifest_url TEXT,
+                signing_key TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS network_servers (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                token TEXT NOT NULL DEFAULT '',
+                last_synced_at INTEGER,
+                track_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
             );
             ",
         )
@@ -628,6 +676,192 @@ impl LibraryDb {
                 params![key, value],
             )
             .map_err(|e| format!("set_setting: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", params![key])
+            .map_err(|e| format!("delete_setting: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_tracks_by_prefix(&self, prefix: &str) -> Result<usize, String> {
+        let pattern = format!("{prefix}%");
+        self.conn
+            .execute("DELETE FROM tracks WHERE id LIKE ?1", params![pattern])
+            .map_err(|e| format!("delete_tracks_by_prefix: {e}"))
+    }
+
+    // --- HTTP Add-ons ---
+    pub fn list_http_addons(&self) -> Result<Vec<HttpAddonRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, label, endpoint, manifest_url, signing_key, enabled, created_at
+                 FROM http_addons ORDER BY created_at ASC",
+            )
+            .map_err(|e| format!("prepare list_http_addons: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(HttpAddonRecord {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    endpoint: r.get(2)?,
+                    manifest_url: r.get(3)?,
+                    signing_key: r.get(4)?,
+                    enabled: r.get::<_, i64>(5)? != 0,
+                    created_at: r.get(6)?,
+                })
+            })
+            .map_err(|e| format!("query list_http_addons: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("map list_http_addons: {e}"))
+    }
+
+    pub fn upsert_http_addon(&self, addon: &HttpAddonRecord) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO http_addons (id, label, endpoint, manifest_url, signing_key, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   label = excluded.label,
+                   endpoint = excluded.endpoint,
+                   manifest_url = excluded.manifest_url,
+                   signing_key = excluded.signing_key,
+                   enabled = excluded.enabled",
+                params![
+                    addon.id,
+                    addon.label,
+                    addon.endpoint,
+                    addon.manifest_url,
+                    addon.signing_key,
+                    if addon.enabled { 1 } else { 0 },
+                    addon.created_at
+                ],
+            )
+            .map_err(|e| format!("upsert_http_addon: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_http_addon_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE http_addons SET enabled = ?2 WHERE id = ?1",
+                params![id, if enabled { 1 } else { 0 }],
+            )
+            .map_err(|e| format!("set_http_addon_enabled: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_http_addon(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM http_addons WHERE id = ?1", params![id])
+            .map_err(|e| format!("delete_http_addon: {e}"))?;
+        Ok(())
+    }
+
+    // --- Network Servers ---
+    pub fn list_network_servers(&self) -> Result<Vec<NetworkServerRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, label, protocol, base_url, username, token, last_synced_at, track_count, created_at
+                 FROM network_servers ORDER BY lower(label) ASC",
+            )
+            .map_err(|e| format!("prepare list_network_servers: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let token: String = r.get(5)?;
+                Ok(NetworkServerRecord {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    protocol: r.get(2)?,
+                    base_url: r.get(3)?,
+                    username: r.get(4)?,
+                    has_credentials: !token.is_empty(),
+                    token,
+                    last_synced_at: r.get(6)?,
+                    track_count: r.get(7)?,
+                    created_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("query list_network_servers: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("map list_network_servers: {e}"))
+    }
+
+    pub fn get_network_server(&self, id: &str) -> Result<Option<NetworkServerRecord>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, label, protocol, base_url, username, token, last_synced_at, track_count, created_at
+                 FROM network_servers WHERE id = ?1",
+                params![id],
+                |r| {
+                    let token: String = r.get(5)?;
+                    Ok(NetworkServerRecord {
+                        id: r.get(0)?,
+                        label: r.get(1)?,
+                        protocol: r.get(2)?,
+                        base_url: r.get(3)?,
+                        username: r.get(4)?,
+                        has_credentials: !token.is_empty(),
+                        token,
+                        last_synced_at: r.get(6)?,
+                        track_count: r.get(7)?,
+                        created_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("get_network_server: {e}"))
+    }
+
+    pub fn upsert_network_server(&self, s: &NetworkServerRecord) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO network_servers (id, label, protocol, base_url, username, token, last_synced_at, track_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET
+                   label = excluded.label,
+                   protocol = excluded.protocol,
+                   base_url = excluded.base_url,
+                   username = excluded.username,
+                   token = excluded.token,
+                   last_synced_at = excluded.last_synced_at,
+                   track_count = excluded.track_count",
+                params![
+                    s.id,
+                    s.label,
+                    s.protocol,
+                    s.base_url,
+                    s.username,
+                    s.token,
+                    s.last_synced_at,
+                    s.track_count,
+                    s.created_at
+                ],
+            )
+            .map_err(|e| format!("upsert_network_server: {e}"))?;
+        Ok(())
+    }
+
+    pub fn mark_network_server_synced(&self, id: &str, track_count: i64) -> Result<(), String> {
+        let now = Utc::now().timestamp_millis();
+        self.conn
+            .execute(
+                "UPDATE network_servers SET last_synced_at = ?2, track_count = ?3 WHERE id = ?1",
+                params![id, now, track_count],
+            )
+            .map_err(|e| format!("mark_network_server_synced: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_network_server(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM network_servers WHERE id = ?1", params![id])
+            .map_err(|e| format!("delete_network_server: {e}"))?;
+        let _ = self.delete_tracks_by_prefix(&format!("net:{id}:"));
         Ok(())
     }
 

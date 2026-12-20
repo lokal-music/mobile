@@ -2,7 +2,14 @@ package com.lokal.music.nativeapp.ui.screens
 
 import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.LokalRadius
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
+import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.lokal.music.nativeapp.ui.components.YouTubeMusicSignInDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,11 +75,17 @@ enum class SettingsCategory(
         Icons.Default.Storage,
         "library storage scan mediastore lossless flac"
     ),
+    SOURCES(
+        "Online Sources, Servers & Radio",
+        "Kouzu, Monochrome, SoundCloud, HTTP Add-ons, Subsonic/Jellyfin/WebDAV & Radio",
+        Icons.Default.CloudQueue,
+        "sources kouzu muzo monochrome soundcloud http addon subsonic navidrome jellyfin webdav radio"
+    ),
     ACCOUNTS(
         "Accounts & YouTube Music",
-        "YouTube Music InnerTubeX, Spotify, Last.fm, ListenBrainz & Link",
+        "YouTube Music, Spotify, Last.fm, ListenBrainz & Lokal Link",
         Icons.Default.Link,
-        "accounts youtube music innertubex web_remix ios_music tv_embedded po token spotify lastfm listenbrainz link udp"
+        "accounts youtube music innertubex spotify lastfm listenbrainz scrobble link udp"
     ),
     ADDONS(
         "Morneye add-ons",
@@ -82,7 +95,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.1.0, Rust Core & GPL-3.0 license",
+        "Version 3.2.0, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl"
     )
@@ -515,44 +528,64 @@ fun SettingsScreen(
                             }
                         }
 
+                        SettingsCategory.SOURCES -> {
+                            item { SourcesSection(state = state, controller = controller) }
+                        }
+
                         SettingsCategory.ACCOUNTS -> {
                             item {
-                                var ytmUserDraft by remember(state.youtubeMusicUsername) { mutableStateOf(state.youtubeMusicUsername) }
-                                var ytmCookieDraft by remember { mutableStateOf("") }
+                                val context = LocalContext.current
+                                val acc = state.accountsStatus
+                                var showYtmDialog by remember { mutableStateOf(false) }
+
+                                var lbTokenDraft by remember { mutableStateOf("") }
+                                var lbBusy by remember { mutableStateOf(false) }
+
+                                var lfKeyDraft by remember { mutableStateOf("") }
+                                var lfSecretDraft by remember { mutableStateOf("") }
+                                var lfBusy by remember { mutableStateOf(false) }
+                                var lfPendingAuth by remember { mutableStateOf(false) }
+
+                                var spCookieDraft by remember { mutableStateOf("") }
+                                var spUserDraft by remember { mutableStateOf("") }
+                                var spBusy by remember { mutableStateOf(false) }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    // YouTube Music & InnerTubeX Engine
+                                    // YouTube Music (Real In-App WebView Sign-In)
                                     Column(
                                         modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        SettingsToggleRow(
-                                            title = "YouTube Music & InnerTubeX Engine",
-                                            subtitle = if (state.youtubeMusicConnected) "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }}) · ${state.youtubeMusicResolverClient}" else "Connect session for Supermix, Quick Picks & Video matching",
-                                            checked = state.youtubeMusicConnected,
-                                            onCheckedChange = {
-                                                controller.updateAccountSettings(
-                                                    youtubeMusicConnected = it,
-                                                    youtubeMusicUsername = ytmUserDraft.ifBlank { "listener@lokal.audio" }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("YouTube Music", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                                Text(
+                                                    if (acc.ytmConnected) "Signed in${acc.ytmUsername.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}"
+                                                    else "Not signed in · Tap below to authenticate via Google",
+                                                    fontSize = LokalType.Small,
+                                                    color = if (acc.ytmConnected) palette.accent else palette.textSecondary
                                                 )
                                             }
-                                        )
-                                        OutlinedTextField(
-                                            value = ytmUserDraft,
-                                            onValueChange = { ytmUserDraft = it },
-                                            placeholder = { Text("YouTube handle or email", fontSize = LokalType.Body) },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(LokalRadius.Md)
-                                        )
-                                        OutlinedTextField(
-                                            value = ytmCookieDraft,
-                                            onValueChange = { ytmCookieDraft = it },
-                                            placeholder = { Text("SAPISID / Cookie session (stored locally, never logged)", fontSize = LokalType.Small) },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(LokalRadius.Md)
-                                        )
+                                            if (acc.ytmConnected) {
+                                                OutlinedButton(onClick = {
+                                                    CookieManager.getInstance().removeAllCookies(null)
+                                                    controller.disconnectYtm {
+                                                        Toast.makeText(context, "Signed out of YouTube Music", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }) { Text("Sign out", fontSize = LokalType.Small) }
+                                            }
+                                        }
+                                        if (!acc.ytmConnected) {
+                                            Button(
+                                                onClick = { showYtmDialog = true },
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Icon(Icons.Default.Login, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Sign in with YouTube Music", fontWeight = FontWeight.SemiBold, fontSize = LokalType.Small)
+                                            }
+                                        }
                                         SettingsPillChoiceRow(
                                             title = "InnerTube Resolver Client",
                                             subtitle = "Client profile for stream & video resolution",
@@ -572,45 +605,267 @@ fun SettingsScreen(
                                             checked = state.youtubeMusicMatchVideos,
                                             onCheckedChange = { controller.updateAccountSettings(youtubeMusicMatchVideos = it) }
                                         )
-                                        Button(
-                                            onClick = {
-                                                controller.updateAccountSettings(
-                                                    youtubeMusicConnected = true,
-                                                    youtubeMusicUsername = ytmUserDraft.trim().ifBlank { "listener@lokal.audio" }
+                                    }
+
+                                    // ListenBrainz (Real Token Validation + Scrobbling)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("ListenBrainz", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                                Text(
+                                                    if (acc.listenbrainzConnected) "Connected as ${acc.listenbrainzUsername.ifBlank { "verified user" }} · Scrobbling active"
+                                                    else "Not linked · Paste your ListenBrainz user token",
+                                                    fontSize = LokalType.Small,
+                                                    color = if (acc.listenbrainzConnected) palette.accent else palette.textSecondary
                                                 )
-                                                ytmCookieDraft = ""
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                                            shape = RoundedCornerShape(50)
-                                        ) {
-                                            Text("Save YTM Session", fontWeight = FontWeight.SemiBold, fontSize = LokalType.Small)
+                                            }
+                                            if (acc.listenbrainzConnected) {
+                                                OutlinedButton(onClick = {
+                                                    controller.disconnectListenBrainz {
+                                                        Toast.makeText(context, "Disconnected ListenBrainz", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }) { Text("Disconnect", fontSize = LokalType.Small) }
+                                            }
+                                        }
+                                        if (!acc.listenbrainzConnected) {
+                                            OutlinedTextField(
+                                                value = lbTokenDraft,
+                                                onValueChange = { lbTokenDraft = it },
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                label = { Text("ListenBrainz user token") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    enabled = !lbBusy && lbTokenDraft.isNotBlank(),
+                                                    onClick = {
+                                                        lbBusy = true
+                                                        controller.connectListenBrainz(lbTokenDraft.trim()) { res ->
+                                                            lbBusy = false
+                                                            res.onSuccess { user ->
+                                                                lbTokenDraft = ""
+                                                                Toast.makeText(context, "Connected ListenBrainz ($user)", Toast.LENGTH_SHORT).show()
+                                                            }.onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "Validation failed", Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                                ) { Text(if (lbBusy) "Validating…" else "Validate & Connect", fontSize = LokalType.Small) }
+                                                OutlinedButton(onClick = {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://listenbrainz.org/settings/")))
+                                                }) { Text("Get Token", fontSize = LokalType.Small) }
+                                            }
                                         }
                                     }
 
-                                    SettingsToggleRow(
-                                        title = "Spotify",
-                                        subtitle = if (state.spotifyConnected) "Connected · Mixed for You active in Discovery" else "Not linked",
-                                        checked = state.spotifyConnected,
-                                        onCheckedChange = { controller.updateAccountSettings(spotifyConnected = it, spotifyUsername = "lokal.user") }
-                                    )
-                                    SettingsToggleRow(
-                                        title = "Last.fm Scrobbling",
-                                        subtitle = if (state.lastFmConnected) "Connected · Taste Matches active" else "Not linked",
-                                        checked = state.lastFmConnected,
-                                        onCheckedChange = { controller.updateAccountSettings(lastFmConnected = it, lastFmUsername = "lokal_listener") }
-                                    )
-                                    SettingsToggleRow(
-                                        title = "ListenBrainz",
-                                        subtitle = if (state.listenBrainzConnected) "Connected · Weekly Jams active" else "Not linked",
-                                        checked = state.listenBrainzConnected,
-                                        onCheckedChange = { controller.updateAccountSettings(listenBrainzConnected = it, listenBrainzUsername = "lokal_hifi") }
-                                    )
+                                    // Last.fm (Real API Keys + Browser OAuth + Session Exchange)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("Last.fm Scrobbling", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                                Text(
+                                                    when {
+                                                        acc.lastfmConnected -> "Connected as ${acc.lastfmUsername.ifBlank { "verified user" }} · Scrobbling active"
+                                                        acc.lastfmHasApiKeys -> "API keys saved · Authorize in browser to finish"
+                                                        else -> "Enter your Last.fm API key & shared secret"
+                                                    },
+                                                    fontSize = LokalType.Small,
+                                                    color = if (acc.lastfmConnected) palette.accent else palette.textSecondary
+                                                )
+                                            }
+                                            if (acc.lastfmConnected) {
+                                                OutlinedButton(onClick = {
+                                                    controller.disconnectLastFm {
+                                                        lfPendingAuth = false
+                                                        Toast.makeText(context, "Disconnected Last.fm", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }) { Text("Disconnect", fontSize = LokalType.Small) }
+                                            }
+                                        }
+                                        if (!acc.lastfmConnected) {
+                                            OutlinedTextField(
+                                                value = lfKeyDraft,
+                                                onValueChange = { lfKeyDraft = it },
+                                                singleLine = true,
+                                                label = { Text(if (acc.lastfmHasApiKeys) "Replace API key" else "Last.fm API key") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            OutlinedTextField(
+                                                value = lfSecretDraft,
+                                                onValueChange = { lfSecretDraft = it },
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                label = { Text(if (acc.lastfmHasApiKeys) "Replace shared secret" else "Last.fm shared secret") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    enabled = !lfBusy && lfKeyDraft.isNotBlank() && lfSecretDraft.isNotBlank(),
+                                                    onClick = {
+                                                        lfBusy = true
+                                                        controller.saveLastFmKeys(lfKeyDraft.trim(), lfSecretDraft.trim()) { res ->
+                                                            lfBusy = false
+                                                            res.onSuccess {
+                                                                lfKeyDraft = ""; lfSecretDraft = ""
+                                                                Toast.makeText(context, "Saved Last.fm API keys", Toast.LENGTH_SHORT).show()
+                                                            }.onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "Save failed", Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                    }
+                                                ) { Text("Save Keys", fontSize = LokalType.Small) }
+
+                                                Button(
+                                                    enabled = !lfBusy && acc.lastfmHasApiKeys,
+                                                    onClick = {
+                                                        lfBusy = true
+                                                        controller.requestLastFmAuth { res ->
+                                                            lfBusy = false
+                                                            res.onSuccess { (_, authUrl) ->
+                                                                lfPendingAuth = true
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                                                            }.onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "Auth request failed", Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                                ) { Text("Authorize in Browser", fontSize = LokalType.Small) }
+
+                                                if (lfPendingAuth || acc.lastfmHasApiKeys) {
+                                                    OutlinedButton(
+                                                        enabled = !lfBusy,
+                                                        onClick = {
+                                                            lfBusy = true
+                                                            controller.completeLastFmAuth { res ->
+                                                                lfBusy = false
+                                                                res.onSuccess { user ->
+                                                                    lfPendingAuth = false
+                                                                    Toast.makeText(context, "Connected Last.fm ($user)", Toast.LENGTH_SHORT).show()
+                                                                }.onFailure { err ->
+                                                                    Toast.makeText(context, err.message ?: "Complete authorization after approving in browser", Toast.LENGTH_LONG).show()
+                                                                }
+                                                            }
+                                                        }
+                                                    ) { Text("Complete Authorization", fontSize = LokalType.Small) }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Spotify (Real Cookie Session + Playlist/Likes Sync Flags)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("Spotify", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                                Text(
+                                                    if (acc.spotifyConnected) "Session saved${acc.spotifyUsername.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}"
+                                                    else "Not linked · Paste your sp_dc cookie",
+                                                    fontSize = LokalType.Small,
+                                                    color = if (acc.spotifyConnected) palette.accent else palette.textSecondary
+                                                )
+                                            }
+                                            if (acc.spotifyConnected) {
+                                                OutlinedButton(onClick = {
+                                                    controller.disconnectSpotify {
+                                                        Toast.makeText(context, "Disconnected Spotify", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }) { Text("Disconnect", fontSize = LokalType.Small) }
+                                            }
+                                        }
+                                        if (!acc.spotifyConnected) {
+                                            OutlinedTextField(
+                                                value = spCookieDraft,
+                                                onValueChange = { spCookieDraft = it },
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                label = { Text("Spotify sp_dc cookie") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            OutlinedTextField(
+                                                value = spUserDraft,
+                                                onValueChange = { spUserDraft = it },
+                                                singleLine = true,
+                                                label = { Text("Display name (optional)") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Button(
+                                                enabled = !spBusy && spCookieDraft.isNotBlank(),
+                                                onClick = {
+                                                    spBusy = true
+                                                    controller.saveSpotifySession(
+                                                        cookie = spCookieDraft.trim(),
+                                                        username = spUserDraft.trim().ifBlank { null },
+                                                        autoUpdatePlaylists = acc.spotifyAutoUpdatePlaylists,
+                                                        syncLikes = acc.spotifySyncLikes
+                                                    ) { res ->
+                                                        spBusy = false
+                                                        res.onSuccess {
+                                                            spCookieDraft = ""; spUserDraft = ""
+                                                            Toast.makeText(context, "Spotify session saved", Toast.LENGTH_SHORT).show()
+                                                        }.onFailure { err ->
+                                                            Toast.makeText(context, err.message ?: "Failed to save session", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                            ) { Text(if (spBusy) "Saving…" else "Save Session", fontSize = LokalType.Small) }
+                                        }
+                                        SettingsToggleRow(
+                                            title = "Auto-update imported playlists",
+                                            subtitle = "Keep synced Spotify playlists fresh when connected",
+                                            checked = acc.spotifyAutoUpdatePlaylists,
+                                            onCheckedChange = { controller.updateSpotifyFlags(autoUpdatePlaylists = it, syncLikes = null) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Sync liked tracks",
+                                            subtitle = "Mirror Spotify Liked Songs into your library",
+                                            checked = acc.spotifySyncLikes,
+                                            onCheckedChange = { controller.updateSpotifyFlags(autoUpdatePlaylists = null, syncLikes = it) }
+                                        )
+                                    }
+
                                     HorizontalDivider(color = palette.border)
                                     SettingsToggleRow(
                                         title = "Lokal Link LAN Auto-Discovery",
                                         subtitle = "Listen for Lokal Desktop UDP beacons on port 47832 at startup",
                                         checked = state.linkAutoDiscovery,
                                         onCheckedChange = { controller.setLinkAutoDiscovery(it) }
+                                    )
+                                }
+
+                                if (showYtmDialog) {
+                                    YouTubeMusicSignInDialog(
+                                        onCaptured = { captured ->
+                                            showYtmDialog = false
+                                            controller.saveYtmSession(
+                                                cookiesJson = captured.cookiesJson,
+                                                visitorData = captured.visitorData,
+                                                clientVersion = captured.clientVersion,
+                                                username = captured.username
+                                            ) { res ->
+                                                res.onSuccess {
+                                                    Toast.makeText(context, "Signed in to YouTube Music", Toast.LENGTH_SHORT).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "Failed to save YTM session", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        },
+                                        onDismiss = { showYtmDialog = false }
                                     )
                                 }
                             }
@@ -631,7 +886,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.1.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.2.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,
@@ -668,7 +923,7 @@ private fun SectionEyebrow(label: String) {
 }
 
 @Composable
-private fun SettingsToggleRow(
+internal fun SettingsToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,

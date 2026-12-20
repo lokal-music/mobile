@@ -81,6 +81,17 @@ final class AppState: ObservableObject {
     @Published var accentTheme: AccentTheme = .acidLime
     @Published var linkAutoDiscovery: Bool = false
 
+    // Real Rust-backed Accounts, Online Sources, HTTP Add-ons, Network Servers & Radio
+    @Published var accountsStatus: AccountsStatus = .empty
+    @Published var onlineSourceConfig: OnlineSourceConfig = .defaultConfig
+    @Published var httpAddons: [HttpAddon] = []
+    @Published var networkServers: [NetworkServer] = []
+    @Published var radioStations: [RadioStation] = []
+    @Published var radioLoading: Bool = false
+    @Published var onlineSearchResults: [OnlineTrack] = []
+    @Published var onlineSearchErrors: [String: String] = [:]
+    @Published var onlineSearchLoading: Bool = false
+
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Seamless Handoff)
     @Published var linkDiscoveryRunning: Bool = false
     @Published var discoveredDevices: [DiscoveredDevice] = []
@@ -150,6 +161,10 @@ final class AppState: ObservableObject {
             let mixes = core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
             let pls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
             let recapStats = core.dispatchDecode(op: "recap_stats", payload: ["top_limit": 5], as: RecapStats.self) ?? .empty
+            let accStatus = core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            let srcCfg = core.dispatchDecode(op: "sources_get_config", as: OnlineSourceConfig.self) ?? .defaultConfig
+            let addonsList = core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
+            let serversList = core.dispatchDecode(op: "network_servers_list", as: [NetworkServer].self) ?? []
 
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -167,6 +182,10 @@ final class AppState: ObservableObject {
                 self.smartMixes = mixes
                 self.playlists = pls
                 self.recap = recapStats
+                self.accountsStatus = accStatus
+                self.onlineSourceConfig = srcCfg
+                self.httpAddons = addonsList
+                self.networkServers = serversList
                 if linkAuto && !self.linkDiscoveryRunning {
                     self.toggleLinkDiscovery()
                 }
@@ -602,11 +621,25 @@ final class AppState: ObservableObject {
         recordShuffleVisit(track.id)
         bgQueue.async { [weak self] in
             guard let self else { return }
+            _ = self.core.dispatchRaw(op: "scrobble_event", payload: [
+                "title": track.title,
+                "artist": track.artist,
+                "album": track.album,
+                "duration_ms": track.durationMs,
+                "now_playing": true
+            ])
             _ = self.core.dispatchRaw(op: "record_play", payload: [
                 "track_id": track.id,
                 "title": track.title,
                 "artist": track.artist,
                 "duration_played_ms": max(30_000, track.durationMs)
+            ])
+            _ = self.core.dispatchRaw(op: "scrobble_event", payload: [
+                "title": track.title,
+                "artist": track.artist,
+                "album": track.album,
+                "duration_ms": track.durationMs,
+                "now_playing": false
             ])
             let recent = self.core.dispatchDecode(op: "recently_played", payload: ["limit": 20], as: [Track].self) ?? []
             let recapStats = self.core.dispatchDecode(op: "recap_stats", payload: ["top_limit": 5], as: RecapStats.self) ?? .empty
@@ -1054,5 +1087,436 @@ final class AppState: ObservableObject {
             addedAt: 0,
             isRemoteStream: true
         )
+    }
+
+    // --- Real Accounts, Online Sources, HTTP Add-ons, Network Servers & Radio ---
+
+    func refreshAccountsAndSources() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            let cfg = self.core.dispatchDecode(op: "sources_get_config", as: OnlineSourceConfig.self) ?? .defaultConfig
+            let addons = self.core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
+            let servers = self.core.dispatchDecode(op: "network_servers_list", as: [NetworkServer].self) ?? []
+            DispatchQueue.main.async {
+                self.accountsStatus = acc
+                self.onlineSourceConfig = cfg
+                self.httpAddons = addons
+                self.networkServers = servers
+            }
+        }
+    }
+
+    func connectListenBrainz(token: String, completion: @escaping (Result<String, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "lb_connect", payload: ["token": token])
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async {
+                self.accountsStatus = acc
+                if res.ok {
+                    let user = (res.data as? [String: Any])?["username"] as? String ?? ""
+                    completion(.success(user))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "ListenBrainz connection failed")))
+                }
+            }
+        }
+    }
+
+    func disconnectListenBrainz() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "lb_disconnect")
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async { self.accountsStatus = acc }
+        }
+    }
+
+    func saveLastFmKeys(apiKey: String, sharedSecret: String, completion: @escaping (Result<Void, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "lastfm_save_keys", payload: ["api_key": apiKey, "shared_secret": sharedSecret])
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async {
+                self.accountsStatus = acc
+                if res.ok { completion(.success(())) }
+                else { completion(.failure(Self.simpleError(res.error ?? "Could not save keys"))) }
+            }
+        }
+    }
+
+    func requestLastFmAuth(completion: @escaping (Result<String, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "lastfm_request_token")
+            DispatchQueue.main.async {
+                if res.ok, let url = (res.data as? [String: Any])?["auth_url"] as? String, !url.isEmpty {
+                    completion(.success(url))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Could not start Last.fm authorization")))
+                }
+            }
+        }
+    }
+
+    func completeLastFmAuth(completion: @escaping (Result<String, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "lastfm_exchange_session")
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async {
+                self.accountsStatus = acc
+                if res.ok {
+                    let user = (res.data as? [String: Any])?["username"] as? String ?? ""
+                    completion(.success(user))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Authorization not completed yet")))
+                }
+            }
+        }
+    }
+
+    func disconnectLastFm() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "lastfm_disconnect")
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async { self.accountsStatus = acc }
+        }
+    }
+
+    func saveSpotifySession(cookie: String, username: String?, completion: @escaping (Result<Void, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            var payload: [String: Any] = ["cookie": cookie]
+            if let u = username, !u.isEmpty { payload["username"] = u }
+            let res = self.core.dispatchRaw(op: "spotify_save_session", payload: payload)
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async {
+                self.accountsStatus = acc
+                if res.ok { completion(.success(())) }
+                else { completion(.failure(Self.simpleError(res.error ?? "Failed to save Spotify session"))) }
+            }
+        }
+    }
+
+    func updateSpotifyFlags(autoUpdatePlaylists: Bool? = nil, syncLikes: Bool? = nil) {
+        var payload: [String: Any] = [:]
+        if let v = autoUpdatePlaylists { payload["auto_update_playlists"] = v }
+        if let v = syncLikes { payload["sync_likes"] = v }
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "spotify_update_flags", payload: payload)
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async { self.accountsStatus = acc }
+        }
+    }
+
+    func disconnectSpotify() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "spotify_disconnect")
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async { self.accountsStatus = acc }
+        }
+    }
+
+    func saveYtmSession(cookiesJson: String, visitorData: String?, clientVersion: String?, username: String?, completion: @escaping (Result<Void, Error>) -> Void) {
+        var payload: [String: Any] = ["cookies_json": cookiesJson]
+        if let v = visitorData, !v.isEmpty { payload["visitor_data"] = v }
+        if let v = clientVersion, !v.isEmpty { payload["client_version"] = v }
+        if let v = username, !v.isEmpty { payload["username"] = v }
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "ytm_save_session", payload: payload)
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async {
+                self.accountsStatus = acc
+                if res.ok { completion(.success(())) }
+                else { completion(.failure(Self.simpleError(res.error ?? "Failed to save YouTube Music session"))) }
+            }
+        }
+    }
+
+    func disconnectYtm() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "ytm_disconnect")
+            let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            DispatchQueue.main.async { self.accountsStatus = acc }
+        }
+    }
+
+    func updateOnlineSources(
+        kouzuEnabled: Bool? = nil,
+        monochromeEnabled: Bool? = nil,
+        soundcloudEnabled: Bool? = nil,
+        ytmCatalogueEnabled: Bool? = nil,
+        sourcePriority: [String]? = nil
+    ) {
+        var payload: [String: Any] = [:]
+        if let v = kouzuEnabled { payload["kouzu_enabled"] = v }
+        if let v = monochromeEnabled { payload["monochrome_enabled"] = v }
+        if let v = soundcloudEnabled { payload["soundcloud_enabled"] = v }
+        if let v = ytmCatalogueEnabled { payload["ytm_catalogue_enabled"] = v }
+        if let v = sourcePriority { payload["source_priority"] = v }
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let cfg = self.core.dispatchDecode(op: "sources_update_config", payload: payload, as: OnlineSourceConfig.self) ?? .defaultConfig
+            DispatchQueue.main.async { self.onlineSourceConfig = cfg }
+        }
+    }
+
+    func setKouzuKey(_ key: String, completion: @escaping (Result<Bool, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "kouzu_set_key", payload: ["api_key": key])
+            let cfg = self.core.dispatchDecode(op: "sources_get_config", as: OnlineSourceConfig.self) ?? .defaultConfig
+            DispatchQueue.main.async {
+                self.onlineSourceConfig = cfg
+                if res.ok {
+                    let hasKey = (res.data as? [String: Any])?["has_key"] as? Bool ?? false
+                    completion(.success(hasKey))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Could not save Kouzu key")))
+                }
+            }
+        }
+    }
+
+    func checkKouzuUsage(completion: @escaping (Result<String, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "kouzu_check_usage")
+            DispatchQueue.main.async {
+                if res.ok, let dict = res.data as? [String: Any] {
+                    let used = dict["used"] ?? dict["requests_used"] ?? dict["count"]
+                    let limit = dict["limit"] ?? dict["quota"] ?? dict["max"]
+                    if let u = used, let l = limit {
+                        completion(.success("Usage: \(u) / \(l)"))
+                    } else if let u = used {
+                        completion(.success("Usage: \(u)"))
+                    } else {
+                        completion(.success("API key valid"))
+                    }
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Usage check failed")))
+                }
+            }
+        }
+    }
+
+    func addHttpAddon(url: String, signingKey: String, completion: @escaping (Result<HttpAddon, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchDecode(op: "http_addon_add", payload: ["url": url, "signing_key": signingKey], as: HttpAddon.self)
+            let list = self.core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
+            DispatchQueue.main.async {
+                self.httpAddons = list
+                if let addon = res { completion(.success(addon)) }
+                else { completion(.failure(Self.simpleError("Could not verify HTTP add-on manifest"))) }
+            }
+        }
+    }
+
+    func toggleHttpAddon(id: String, enabled: Bool) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "http_addon_toggle", payload: ["id": id, "enabled": enabled])
+            let list = self.core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
+            DispatchQueue.main.async { self.httpAddons = list }
+        }
+    }
+
+    func deleteHttpAddon(id: String) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "http_addon_delete", payload: ["id": id])
+            let list = self.core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
+            DispatchQueue.main.async { self.httpAddons = list }
+        }
+    }
+
+    func saveNetworkServer(label: String, protocolName: String, baseUrl: String, username: String, password: String, completion: @escaping (Result<NetworkServer, Error>) -> Void) {
+        let payload: [String: Any] = [
+            "label": label,
+            "protocol": protocolName,
+            "base_url": baseUrl,
+            "username": username,
+            "password": password
+        ]
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "network_server_save", payload: payload)
+            let list = self.core.dispatchDecode(op: "network_servers_list", as: [NetworkServer].self) ?? []
+            DispatchQueue.main.async {
+                self.networkServers = list
+                if res.ok, let found = list.first(where: { $0.label == label }) ?? list.last {
+                    completion(.success(found))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Failed to save server")))
+                }
+            }
+        }
+    }
+
+    func testNetworkServer(id: String, completion: @escaping (Result<Bool, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "network_server_test", payload: ["id": id])
+            DispatchQueue.main.async {
+                if res.ok {
+                    let ok = (res.data as? [String: Any])?["ok"] as? Bool ?? false
+                    completion(.success(ok))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Test failed")))
+                }
+            }
+        }
+    }
+
+    func syncNetworkServer(id: String, completion: @escaping (Result<Int, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "network_server_sync", payload: ["id": id])
+            let list = self.core.dispatchDecode(op: "network_servers_list", as: [NetworkServer].self) ?? []
+            let allTracks = self.core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
+            DispatchQueue.main.async {
+                self.networkServers = list
+                self.tracks = allTracks
+                self.filteredTracks = self.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty ? allTracks : self.filteredTracks
+                if res.ok {
+                    let count = (res.data as? [String: Any])?["synced"] as? Int ?? 0
+                    completion(.success(count))
+                } else {
+                    completion(.failure(Self.simpleError(res.error ?? "Sync failed")))
+                }
+            }
+        }
+    }
+
+    func deleteNetworkServer(id: String) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "network_server_delete", payload: ["id": id])
+            let list = self.core.dispatchDecode(op: "network_servers_list", as: [NetworkServer].self) ?? []
+            let allTracks = self.core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
+            DispatchQueue.main.async {
+                self.networkServers = list
+                self.tracks = allTracks
+                self.filteredTracks = allTracks
+            }
+        }
+    }
+
+    func searchRadio(query: String) {
+        radioLoading = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let stations = self.core.dispatchDecode(op: "radio_search", payload: ["query": query, "limit": 25], as: [RadioStation].self) ?? []
+            DispatchQueue.main.async {
+                self.radioStations = stations
+                self.radioLoading = false
+            }
+        }
+    }
+
+    func searchOnline(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            onlineSearchResults = []
+            onlineSearchErrors = [:]
+            onlineSearchLoading = false
+            return
+        }
+        onlineSearchLoading = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let result = self.core.dispatchDecode(
+                op: "online_search_all",
+                payload: ["query": trimmed, "limit": 15],
+                as: OnlineSearchResult.self
+            ) ?? OnlineSearchResult(tracks: [], errors: [:])
+            DispatchQueue.main.async {
+                self.onlineSearchResults = result.tracks
+                self.onlineSearchErrors = result.errors
+                self.onlineSearchLoading = false
+            }
+        }
+    }
+
+    func playOnlineTrack(_ online: OnlineTrack, onError: @escaping (String) -> Void = { _ in }) {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            var finalUrl = online.streamUrl
+            if online.needsStreamResolve {
+                let res = self.core.dispatchRaw(op: "soundcloud_resolve_stream", payload: ["transcoding_url": online.streamUrl])
+                if res.ok, let resolved = (res.data as? [String: Any])?["stream_url"] as? String, !resolved.isEmpty {
+                    finalUrl = resolved
+                } else {
+                    DispatchQueue.main.async {
+                        onError(res.error ?? "Could not resolve SoundCloud stream URL")
+                    }
+                    return
+                }
+            }
+            guard !finalUrl.isEmpty else {
+                DispatchQueue.main.async { onError("No playable stream URL") }
+                return
+            }
+            let track = Track(
+                id: "online:\(online.sourceId):\(online.id)",
+                title: online.title,
+                artist: online.artist,
+                album: online.album,
+                genre: "",
+                durationMs: online.durationMs,
+                uri: finalUrl,
+                artworkUri: online.artworkUrl,
+                codec: online.codec.isEmpty ? "audio" : online.codec,
+                sampleRateHz: nil,
+                bitDepth: nil,
+                bitrateKbps: nil,
+                qualityTier: online.quality.isEmpty ? "Stream" : online.quality,
+                liked: false,
+                playCount: 0,
+                lastPlayedAt: nil,
+                addedAt: 0,
+                isRemoteStream: true,
+                httpHeaders: online.headers
+            )
+            DispatchQueue.main.async {
+                self.playQueue([track], startIndex: 0, source: online.sourceName, keepShuffleOrder: true)
+            }
+        }
+    }
+
+    func playRadioStation(_ station: RadioStation) {
+        let track = Track(
+            id: "radio:\(station.id)",
+            title: station.name,
+            artist: station.tags.isEmpty ? "Live Radio" : station.tags,
+            album: station.country.isEmpty ? "Internet Radio" : station.country,
+            genre: "",
+            durationMs: 0,
+            uri: station.url,
+            artworkUri: station.favicon,
+            codec: station.codec.isEmpty ? "mp3" : station.codec,
+            sampleRateHz: nil,
+            bitDepth: nil,
+            bitrateKbps: station.bitrateKbps > 0 ? station.bitrateKbps : nil,
+            qualityTier: station.bitrateKbps > 0 ? "\(station.bitrateKbps) kbps" : "Live",
+            liked: false,
+            playCount: 0,
+            lastPlayedAt: nil,
+            addedAt: 0,
+            isRemoteStream: true
+        )
+        playQueue([track], startIndex: 0, source: "Internet Radio", keepShuffleOrder: true)
+    }
+
+    nonisolated private static func simpleError(_ message: String) -> NSError {
+        NSError(domain: "LokalNative", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }

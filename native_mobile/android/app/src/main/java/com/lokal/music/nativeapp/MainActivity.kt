@@ -277,6 +277,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 controller = controller,
                                 onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) },
                                 onOpenAddons = { openSettings(SettingsCategory.ADDONS) },
+                                onOpenSources = { openSettings(SettingsCategory.SOURCES) },
                                 onAddToPlaylist = { trackForAddToPlaylist = it },
                                 onViewAlbum = { albumName ->
                                     pendingLibraryAlbum = albumName

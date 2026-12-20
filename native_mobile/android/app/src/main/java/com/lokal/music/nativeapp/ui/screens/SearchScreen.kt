@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.lokal.music.nativeapp.LokalNativeApplication
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.model.OnlineTrack
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.morneye.MorneyeResult
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
@@ -52,6 +53,7 @@ fun SearchScreen(
     controller: PlayerController,
     onOpenSettings: () -> Unit,
     onOpenAddons: () -> Unit = onOpenSettings,
+    onOpenSources: () -> Unit = onOpenSettings,
     onAddToPlaylist: (Track) -> Unit,
     onViewAlbum: (String) -> Unit
 ) {
@@ -63,6 +65,8 @@ fun SearchScreen(
     val hasEnabledAddons = remember(addons) { addons.any { it.enabled } }
 
     var scope by remember { mutableStateOf(SearchScopeTab.ALL) }
+    var onlineTracks by remember { mutableStateOf<List<OnlineTrack>>(emptyList()) }
+    var onlineErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var onlineResults by remember { mutableStateOf<List<MorneyeResult>>(emptyList()) }
     var onlineLoading by remember { mutableStateOf(false) }
     var onlineStatus by remember { mutableStateOf<String?>(null) }
@@ -72,7 +76,9 @@ fun SearchScreen(
     val rawQuery = state.searchQuery.trim()
 
     LaunchedEffect(rawQuery, hasEnabledAddons) {
-        if (!hasEnabledAddons || rawQuery.length < 2) {
+        if (rawQuery.length < 2) {
+            onlineTracks = emptyList()
+            onlineErrors = emptyMap()
             onlineResults = emptyList()
             onlineLoading = false
             return@LaunchedEffect
@@ -80,9 +86,15 @@ fun SearchScreen(
         onlineLoading = true
         delay(350)
         try {
-            onlineResults = morneye.search(rawQuery, 20)
+            val unified = controller.onlineSearchAll(rawQuery, limit = 15)
+            onlineTracks = unified.tracks
+            onlineErrors = unified.errors
+            onlineResults = if (hasEnabledAddons) {
+                try { morneye.search(rawQuery, 20) } catch (_: Throwable) { emptyList() }
+            } else emptyList()
             onlineStatus = null
         } catch (e: Throwable) {
+            onlineTracks = emptyList()
             onlineResults = emptyList()
             onlineStatus = e.message ?: "Online search failed"
         } finally {
@@ -191,8 +203,8 @@ fun SearchScreen(
             }
         }
 
-        // Online Add-on Results (Morneye)
-        if (scope == SearchScopeTab.ONLINE || (scope == SearchScopeTab.ALL && hasEnabledAddons && rawQuery.length >= 2)) {
+        // Online Sources + Morneye Add-on Results
+        if (scope == SearchScopeTab.ONLINE || (scope == SearchScopeTab.ALL && rawQuery.length >= 2)) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -200,158 +212,168 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Online Add-ons (${onlineResults.size})",
+                        "Online (${onlineTracks.size + onlineResults.size})",
                         style = MaterialTheme.typography.titleLarge,
                         color = palette.textPrimary
                     )
-                    if (onlineLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onlineLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accent
+                            )
+                        }
+                        TextButton(onClick = onOpenSources) { Text("Sources", fontSize = LokalType.Caption) }
+                        TextButton(onClick = onOpenAddons) { Text("Add-ons", fontSize = LokalType.Caption) }
                     }
                 }
             }
-            if (!hasEnabledAddons) {
+            if (onlineErrors.isNotEmpty()) {
                 item {
-                    Column(
+                    Text(
+                        onlineErrors.entries.joinToString(" · ") { "${it.key.uppercase()}: ${it.value}" },
+                        fontSize = LokalType.Caption,
+                        color = palette.danger
+                    )
+                }
+            }
+            onlineStatus?.let { msg ->
+                item { Text(msg, fontSize = LokalType.Small, color = palette.textSecondary) }
+            }
+            if (!onlineLoading && rawQuery.length < 2) {
+                item {
+                    Text(
+                        "Type at least 2 characters to search online sources (Kouzu, Monochrome, SoundCloud, YTM, HTTP & Morneye add-ons).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                }
+            } else if (!onlineLoading && onlineTracks.isEmpty() && onlineResults.isEmpty()) {
+                item {
+                    Text(
+                        "No online matches for “$rawQuery”.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                }
+            } else {
+                items(onlineTracks, key = { "online_${it.sourceId}_${it.id}" }) { t ->
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .lokalSurface(cornerRadius = LokalRadius.Lg)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .clickable {
+                                controller.playOnlineTrack(t) { err ->
+                                    onlineStatus = err
+                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            "No Morneye add-ons enabled yet.",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
+                        TrackArtwork(
+                            artworkUri = t.artworkUrl,
+                            size = 48.dp,
+                            cornerRadius = LokalRadius.Sm,
+                            seed = "${t.artist}:${t.title}"
                         )
-                        Text(
-                            "Install and enable an add-on package to search and play online tracks directly from Search.",
-                            fontSize = LokalType.Small,
-                            color = palette.textSecondary
-                        )
-                        Button(
-                            onClick = onOpenAddons,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Icon(Icons.Default.Extension, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Manage Add-ons", fontWeight = FontWeight.SemiBold)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(t.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                t.album.takeIf { it.isNotBlank() }?.let { "${t.artist} · $it" } ?: t.artist,
+                                fontSize = LokalType.Small,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(t.sourceName.uppercase(), fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.accent, maxLines = 1)
+                                val qBadge = t.quality.ifBlank { t.codec }.uppercase()
+                                if (qBadge.isNotBlank()) {
+                                    Text(qBadge, fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.textSecondary, maxLines = 1)
+                                }
+                            }
                         }
+                        Icon(Icons.Default.PlayArrow, "Stream", tint = palette.accent)
                     }
                 }
-            } else {
-                onlineStatus?.let { msg ->
-                    item {
-                        Text(msg, fontSize = LokalType.Small, color = palette.textSecondary)
-                    }
-                }
-                if (!onlineLoading && rawQuery.length < 2) {
-                    item {
-                        Text(
-                            "Type at least 2 characters to search enabled Morneye add-ons.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                } else if (!onlineLoading && onlineResults.isEmpty()) {
-                    item {
-                        Text(
-                            "No online matches for “$rawQuery”.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                } else {
-                    items(onlineResults, key = { "morneye_${it.addonKey}_${it.id}" }) { r ->
-                        val rowKey = "${r.addonKey}:${r.id}"
-                        val isBusy = downloadingKey == rowKey
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .lokalSurface(cornerRadius = LokalRadius.Lg)
-                                .clickable(enabled = downloadingKey == null) {
-                                    coroutineScope.launch {
-                                        downloadingKey = rowKey
-                                        onlineStatus = "Preparing ${r.title}…"
-                                        try {
-                                            val file = morneye.fetch(r) { done, total ->
-                                                onlineStatus = if (total > 0) {
-                                                    "Downloading ${r.title}: ${done * 100 / total}%"
-                                                } else {
-                                                    "Downloading ${r.title}: ${done / 1024} KB"
-                                                }
+                items(onlineResults, key = { "morneye_${it.addonKey}_${it.id}" }) { r ->
+                    val rowKey = "${r.addonKey}:${r.id}"
+                    val isBusy = downloadingKey == rowKey
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lokalSurface(cornerRadius = LokalRadius.Lg)
+                            .clickable(enabled = downloadingKey == null) {
+                                coroutineScope.launch {
+                                    downloadingKey = rowKey
+                                    onlineStatus = "Preparing ${r.title}…"
+                                    try {
+                                        val file = morneye.fetch(r) { done, total ->
+                                            onlineStatus = if (total > 0) {
+                                                "Downloading ${r.title}: ${done * 100 / total}%"
+                                            } else {
+                                                "Downloading ${r.title}: ${done / 1024} KB"
                                             }
-                                            controller.playQueue(
-                                                listOf(
-                                                    Track(
-                                                        id = "morneye:${r.addonKey}:${r.id}",
-                                                        title = r.title,
-                                                        artist = r.artist,
-                                                        album = r.album ?: "",
-                                                        durationMs = r.durationMs ?: 0L,
-                                                        uri = Uri.fromFile(file).toString(),
-                                                        artworkUri = r.artworkUrl,
-                                                        isRemoteStream = false
-                                                    )
-                                                ),
-                                                source = r.addonName
-                                            )
-                                            onlineStatus = null
-                                        } catch (e: Throwable) {
-                                            val err = e.message ?: "Could not play this track"
-                                            onlineStatus = err
-                                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                        } finally {
-                                            downloadingKey = null
                                         }
+                                        controller.playQueue(
+                                            listOf(
+                                                Track(
+                                                    id = "morneye:${r.addonKey}:${r.id}",
+                                                    title = r.title,
+                                                    artist = r.artist,
+                                                    album = r.album ?: "",
+                                                    durationMs = r.durationMs ?: 0L,
+                                                    uri = Uri.fromFile(file).toString(),
+                                                    artworkUri = r.artworkUrl,
+                                                    isRemoteStream = false
+                                                )
+                                            ),
+                                            source = r.addonName
+                                        )
+                                        onlineStatus = null
+                                    } catch (e: Throwable) {
+                                        val err = e.message ?: "Could not play this track"
+                                        onlineStatus = err
+                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                    } finally {
+                                        downloadingKey = null
                                     }
                                 }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            TrackArtwork(
-                                artworkUri = r.artworkUrl,
-                                size = 48.dp,
-                                cornerRadius = LokalRadius.Sm,
-                                seed = "${r.artist}:${r.title}"
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TrackArtwork(
+                            artworkUri = r.artworkUrl,
+                            size = 48.dp,
+                            cornerRadius = LokalRadius.Sm,
+                            seed = "${r.artist}:${r.title}"
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(r.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                r.album?.takeIf { it.isNotBlank() }?.let { "${r.artist} · $it" } ?: r.artist,
+                                fontSize = LokalType.Small,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    r.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    r.album?.takeIf { it.isNotBlank() }?.let { "${r.artist} · $it" } ?: r.artist,
-                                    fontSize = LokalType.Small,
-                                    color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    r.addonName.uppercase(),
-                                    fontFamily = DMMonoFontFamily,
-                                    fontSize = LokalType.Micro,
-                                    color = palette.accent,
-                                    maxLines = 1
-                                )
-                            }
-                            if (isBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = palette.accent
-                                )
-                            } else {
-                                Icon(Icons.Default.PlayArrow, "Download & Play", tint = palette.accent)
-                            }
+                            Text(
+                                listOfNotNull(r.addonName.uppercase(), r.quality?.uppercase()).joinToString(" · "),
+                                fontFamily = DMMonoFontFamily,
+                                fontSize = LokalType.Micro,
+                                color = palette.accent,
+                                maxLines = 1
+                            )
+                        }
+                        if (isBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+                        } else {
+                            Icon(Icons.Default.PlayArrow, "Download & Play", tint = palette.accent)
                         }
                     }
                 }

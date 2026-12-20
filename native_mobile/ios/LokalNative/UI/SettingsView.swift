@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
+    @State private var showSourcesSheet: Bool = false
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
@@ -220,6 +221,28 @@ struct SettingsView: View {
 
                 // Opt-in Online Lyrics, Lokal Link Auto-Discovery & Honest Signal Path Policy
                 VStack(alignment: .leading, spacing: 12) {
+                    Button {
+                        showSourcesSheet = true
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Accounts, Sources & Servers")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(.white)
+                                Text("ListenBrainz, Last.fm, Spotify, YouTube Music, Kouzu, Subsonic/Jellyfin/WebDAV & Radio")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.gray)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().background(Color.white.opacity(0.08))
+
                     Toggle(isOn: Binding(get: { app.lyricsAutoFetch }, set: { app.setLyricsAutoFetch($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Auto-Fetch Synced Lyrics")
@@ -260,7 +283,7 @@ struct SettingsView: View {
 
                 // About
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Lokal Native 1.1.0")
+                    Text("Lokal Native 3.2.0")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")
@@ -279,6 +302,11 @@ struct SettingsView: View {
             .padding(.bottom, 165)
         }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+        .sheet(isPresented: $showSourcesSheet) {
+            SourcesAndAccountsView()
+                .environmentObject(app)
+                .preferredColorScheme(.dark)
+        }
     }
 
     private func recapMetric(_ label: String, _ value: String) -> some View {

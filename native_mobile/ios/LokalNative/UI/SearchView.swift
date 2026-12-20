@@ -7,12 +7,15 @@ struct SearchView: View {
     private enum Scope: String, CaseIterable, Identifiable {
         case all = "All"
         case tracks = "Tracks"
+        case online = "Online"
         case albums = "Albums"
         case artists = "Artists"
         var id: String { rawValue }
     }
 
     @State private var scope: Scope = .all
+    @State private var searchWorkItem: DispatchWorkItem? = nil
+    @State private var onlineStatus: String? = nil
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
@@ -57,7 +60,15 @@ struct SearchView: View {
                         .foregroundColor(.gray)
                     TextField("Search tracks, artists, albums…", text: Binding(
                         get: { app.searchQuery },
-                        set: { app.updateSearch($0) }
+                        set: { value in
+                            app.updateSearch(value)
+                            searchWorkItem?.cancel()
+                            let item = DispatchWorkItem {
+                                app.searchOnline(query: value)
+                            }
+                            searchWorkItem = item
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+                        }
                     ))
                     .foregroundColor(.white)
                     .autocorrectionDisabled()
@@ -96,14 +107,92 @@ struct SearchView: View {
                     }
                 }
 
-                // Honest status note for Morneye add-ons on iOS
-                if !q.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle")
+                // Online search results (Kouzu, Monochrome, SoundCloud, YTM, HTTP add-ons)
+                if scope == .online || (scope == .all && q.count >= 2) {
+                    HStack {
+                        Text("Online (\(app.onlineSearchResults.count))")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        if app.onlineSearchLoading {
+                            ProgressView().tint(accent)
+                        }
+                    }
+
+                    if !app.onlineSearchErrors.isEmpty {
+                        Text(app.onlineSearchErrors.map { "\($0.key.uppercased()): \($0.value)" }.joined(separator: " · "))
+                            .font(.system(size: 11))
+                            .foregroundColor(.red)
+                    }
+                    if let status = onlineStatus {
+                        Text(status)
+                            .font(.system(size: 11))
+                            .foregroundColor(.red)
+                    }
+
+                    if !app.onlineSearchLoading && q.count < 2 {
+                        Text("Type at least 2 characters to search online sources (Kouzu, Monochrome, SoundCloud, YTM & HTTP add-ons).")
                             .font(.system(size: 12))
                             .foregroundColor(.gray)
-                        Text("Searching local Rust SQLite library. Online Morneye add-ons are currently Android-only.")
+                    } else if !app.onlineSearchLoading && app.onlineSearchResults.isEmpty {
+                        Text("No online matches for “\(app.searchQuery)”.")
+                            .font(.system(size: 12))
+                            .foregroundColor(.gray)
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(app.onlineSearchResults, id: \.id) { item in
+                                HStack(spacing: 12) {
+                                    TrackArtworkView(
+                                        urlString: item.artworkUrl,
+                                        size: 48,
+                                        cornerRadius: 10,
+                                        accent: accent,
+                                        seed: "\(item.artist):\(item.title)"
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text(item.album.isEmpty ? item.artist : "\(item.artist) · \(item.album)")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.gray)
+                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text(item.sourceName.uppercased())
+                                                .font(.system(size: 9, weight: .heavy))
+                                                .foregroundColor(accent)
+                                            let badge = (item.quality.isEmpty ? item.codec : item.quality).uppercased()
+                                            if !badge.isEmpty {
+                                                Text(badge)
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .foregroundColor(.gray)
+                                            }
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(accent)
+                                }
+                                .padding(10)
+                                .obsidianCard(cornerRadius: 16, fill: cardFill)
+                                .onTapGesture {
+                                    onlineStatus = nil
+                                    app.playOnlineTrack(item) { err in
+                                        onlineStatus = err
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
                             .font(.system(size: 11))
+                            .foregroundColor(.gray)
+                        Text("Sandboxed Morneye JS add-ons (.sflx) are currently Android-only.")
+                            .font(.system(size: 10))
                             .foregroundColor(.gray)
                     }
                     .padding(.horizontal, 4)

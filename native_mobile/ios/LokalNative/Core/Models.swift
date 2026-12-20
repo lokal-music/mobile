@@ -20,6 +20,7 @@ struct Track: Identifiable, Codable, Equatable {
     var lastPlayedAt: Int64?
     var addedAt: Int64
     var isRemoteStream: Bool = false
+    var httpHeaders: [String: String] = [:]
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, uri, codec, liked
@@ -365,4 +366,164 @@ enum AccentTheme: String, CaseIterable, Identifiable {
 func formatTimeMs(_ ms: Int64) -> String {
     let totalSec = max(0, Int(ms / 1000))
     return String(format: "%d:%02d", totalSec / 60, totalSec % 60)
+}
+
+// MARK: - Accounts, Online Sources, HTTP Add-ons, Network Servers & Radio
+
+struct AccountsStatus: Codable {
+    var listenbrainzConnected: Bool
+    var listenbrainzUsername: String
+    var lastfmHasApiKeys: Bool
+    var lastfmConnected: Bool
+    var lastfmUsername: String
+    var spotifyConnected: Bool
+    var spotifyUsername: String
+    var spotifyAutoUpdatePlaylists: Bool
+    var spotifySyncLikes: Bool
+    var ytmConnected: Bool
+    var ytmUsername: String
+
+    enum CodingKeys: String, CodingKey {
+        case listenbrainzConnected = "listenbrainz_connected"
+        case listenbrainzUsername = "listenbrainz_username"
+        case lastfmHasApiKeys = "lastfm_has_api_keys"
+        case lastfmConnected = "lastfm_connected"
+        case lastfmUsername = "lastfm_username"
+        case spotifyConnected = "spotify_connected"
+        case spotifyUsername = "spotify_username"
+        case spotifyAutoUpdatePlaylists = "spotify_auto_update_playlists"
+        case spotifySyncLikes = "spotify_sync_likes"
+        case ytmConnected = "ytm_connected"
+        case ytmUsername = "ytm_username"
+    }
+
+    static let empty = AccountsStatus(
+        listenbrainzConnected: false,
+        listenbrainzUsername: "",
+        lastfmHasApiKeys: false,
+        lastfmConnected: false,
+        lastfmUsername: "",
+        spotifyConnected: false,
+        spotifyUsername: "",
+        spotifyAutoUpdatePlaylists: false,
+        spotifySyncLikes: false,
+        ytmConnected: false,
+        ytmUsername: ""
+    )
+}
+
+struct OnlineSourceConfig: Codable {
+    var kouzuEnabled: Bool
+    var kouzuHasKey: Bool
+    var monochromeEnabled: Bool
+    var soundcloudEnabled: Bool
+    var ytmCatalogueEnabled: Bool
+    var globalCatalogue: String
+    var sourcePriority: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case kouzuEnabled = "kouzu_enabled"
+        case kouzuHasKey = "kouzu_has_key"
+        case monochromeEnabled = "monochrome_enabled"
+        case soundcloudEnabled = "soundcloud_enabled"
+        case ytmCatalogueEnabled = "ytm_catalogue_enabled"
+        case globalCatalogue = "global_catalogue"
+        case sourcePriority = "source_priority"
+    }
+
+    static let defaultConfig = OnlineSourceConfig(
+        kouzuEnabled: false,
+        kouzuHasKey: false,
+        monochromeEnabled: false,
+        soundcloudEnabled: true,
+        ytmCatalogueEnabled: true,
+        globalCatalogue: "ytm",
+        sourcePriority: ["kouzu", "monochrome", "soundcloud", "ytm"]
+    )
+}
+
+struct OnlineTrack: Identifiable, Codable {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String
+    let durationMs: Int64
+    let artworkUrl: String?
+    let streamUrl: String
+    let headers: [String: String]
+    let sourceId: String
+    let sourceName: String
+    let codec: String
+    let quality: String
+    let needsStreamResolve: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album, headers, codec, quality
+        case durationMs = "duration_ms"
+        case artworkUrl = "artwork_url"
+        case streamUrl = "stream_url"
+        case sourceId = "source_id"
+        case sourceName = "source_name"
+        case needsStreamResolve = "needs_stream_resolve"
+    }
+}
+
+struct OnlineSearchResult: Codable {
+    let tracks: [OnlineTrack]
+    let errors: [String: String]
+}
+
+struct HttpAddon: Identifiable, Codable {
+    let id: String
+    let label: String
+    let endpoint: String
+    let manifestUrl: String?
+    let signingKey: String
+    let enabled: Bool
+    let createdAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, endpoint, enabled
+        case manifestUrl = "manifest_url"
+        case signingKey = "signing_key"
+        case createdAt = "created_at"
+    }
+}
+
+struct NetworkServer: Identifiable, Codable {
+    let id: String
+    let label: String
+    let protocolName: String
+    let baseUrl: String
+    let username: String
+    let hasCredentials: Bool
+    let lastSyncedAt: Int64?
+    let trackCount: Int64
+    let createdAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, username
+        case protocolName = "protocol"
+        case baseUrl = "base_url"
+        case hasCredentials = "has_credentials"
+        case lastSyncedAt = "last_synced_at"
+        case trackCount = "track_count"
+        case createdAt = "created_at"
+    }
+}
+
+struct RadioStation: Identifiable, Codable {
+    let id: String
+    let name: String
+    let url: String
+    let codec: String
+    let bitrateKbps: Int
+    let country: String
+    let tags: String
+    let favicon: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, codec, country, tags, favicon
+        case bitrateKbps = "bitrate_kbps"
+    }
 }

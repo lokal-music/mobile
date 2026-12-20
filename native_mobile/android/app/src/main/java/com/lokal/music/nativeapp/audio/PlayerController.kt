@@ -126,6 +126,14 @@ data class LokalUiState(
     val listenBrainzConnected: Boolean = false,
     val listenBrainzUsername: String = "",
 
+    // Real Rust-backed Accounts, Online Sources, HTTP Add-ons, Network Servers & Radio
+    val accountsStatus: AccountsStatus = AccountsStatus(),
+    val onlineSourceConfig: OnlineSourceConfig = OnlineSourceConfig(),
+    val httpAddons: List<HttpAddon> = emptyList(),
+    val networkServers: List<NetworkServer> = emptyList(),
+    val radioStations: List<RadioStation> = emptyList(),
+    val radioLoading: Boolean = false,
+
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Handoff)
     val linkDiscoveryRunning: Boolean = false,
     val discoveredDevices: List<DiscoveredDevice> = emptyList(),
@@ -275,17 +283,13 @@ class PlayerController(
             val savedFollowedArtists = core.getSetting("followed_artists").orEmpty()
                 .split("||").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val savedProfileName = core.getSetting("profile_name")?.takeIf { it.isNotBlank() } ?: "Listener"
-            val savedSpotifyConn = core.getSetting("spotify_connected") == "true"
-            val savedSpotifyUser = core.getSetting("spotify_username") ?: ""
-            val savedYtmConn = core.getSetting("ytm_connected") == "true"
-            val savedYtmUser = core.getSetting("ytm_username") ?: ""
+            val accountsStatus = core.accountsStatus()
+            val onlineSourceConfig = core.sourcesGetConfig()
+            val httpAddons = core.httpAddonsList()
+            val networkServers = core.networkServersList()
             val savedYtmClient = core.getSetting("ytm_resolver_client") ?: "InnerTubeX"
             val savedYtmPo = core.getSetting("ytm_po_token_solver") != "false"
             val savedYtmMatchVideos = core.getSetting("ytm_match_videos") != "false"
-            val savedLastFmConn = core.getSetting("lastfm_connected") == "true"
-            val savedLastFmUser = core.getSetting("lastfm_username") ?: ""
-            val savedLbConn = core.getSetting("listenbrainz_connected") == "true"
-            val savedLbUser = core.getSetting("listenbrainz_username") ?: ""
 
             val lyricsOptIn = core.getSetting("lyrics_auto_fetch") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
@@ -328,17 +332,21 @@ class PlayerController(
                     hiddenDiscoveryShelves = savedHiddenDiscovery,
                     followedArtists = savedFollowedArtists,
                     profileName = savedProfileName,
-                    spotifyConnected = savedSpotifyConn,
-                    spotifyUsername = savedSpotifyUser,
-                    youtubeMusicConnected = savedYtmConn,
-                    youtubeMusicUsername = savedYtmUser,
+                    accountsStatus = accountsStatus,
+                    onlineSourceConfig = onlineSourceConfig,
+                    httpAddons = httpAddons,
+                    networkServers = networkServers,
+                    spotifyConnected = accountsStatus.spotifyConnected,
+                    spotifyUsername = accountsStatus.spotifyUsername,
+                    youtubeMusicConnected = accountsStatus.ytmConnected,
+                    youtubeMusicUsername = accountsStatus.ytmUsername,
                     youtubeMusicResolverClient = savedYtmClient,
                     youtubeMusicPoTokenSolver = savedYtmPo,
                     youtubeMusicMatchVideos = savedYtmMatchVideos,
-                    lastFmConnected = savedLastFmConn,
-                    lastFmUsername = savedLastFmUser,
-                    listenBrainzConnected = savedLbConn,
-                    listenBrainzUsername = savedLbUser,
+                    lastFmConnected = accountsStatus.lastfmConnected,
+                    lastFmUsername = accountsStatus.lastfmUsername,
+                    listenBrainzConnected = accountsStatus.listenbrainzConnected,
+                    listenBrainzUsername = accountsStatus.listenbrainzUsername,
                     lyricsAutoFetch = lyricsOptIn,
                     linkAutoDiscovery = linkAuto,
                     rotatingCd = savedArtworkStyle == PlayerArtworkStyle.ROTATING_CD,
@@ -433,11 +441,13 @@ class PlayerController(
         // Always notify Rust Smart Shuffle visit immediately (even for quick <3s skips).
         scope.launch(Dispatchers.IO) {
             core.recordShuffleVisit(track.id)
+            try { core.scrobbleEvent(track, nowPlaying = true) } catch (_: Throwable) {}
         }
         if (lastRecordedTrackId != track.id) {
             lastRecordedTrackId = track.id
             scope.launch(Dispatchers.IO) {
                 core.recordPlay(track, track.durationMs.coerceAtLeast(30_000L))
+                try { core.scrobbleEvent(track, nowPlaying = false) } catch (_: Throwable) {}
                 refreshLibraryDerived()
             }
         }
@@ -1329,48 +1339,395 @@ class PlayerController(
     }
 
     fun updateAccountSettings(
-        spotifyConnected: Boolean = _state.value.spotifyConnected,
-        spotifyUsername: String = _state.value.spotifyUsername,
-        youtubeMusicConnected: Boolean = _state.value.youtubeMusicConnected,
-        youtubeMusicUsername: String = _state.value.youtubeMusicUsername,
         youtubeMusicResolverClient: String = _state.value.youtubeMusicResolverClient,
         youtubeMusicPoTokenSolver: Boolean = _state.value.youtubeMusicPoTokenSolver,
-        youtubeMusicMatchVideos: Boolean = _state.value.youtubeMusicMatchVideos,
-        lastFmConnected: Boolean = _state.value.lastFmConnected,
-        lastFmUsername: String = _state.value.lastFmUsername,
-        listenBrainzConnected: Boolean = _state.value.listenBrainzConnected,
-        listenBrainzUsername: String = _state.value.listenBrainzUsername
+        youtubeMusicMatchVideos: Boolean = _state.value.youtubeMusicMatchVideos
     ) {
         _state.update {
             it.copy(
-                spotifyConnected = spotifyConnected,
-                spotifyUsername = spotifyUsername,
-                youtubeMusicConnected = youtubeMusicConnected,
-                youtubeMusicUsername = youtubeMusicUsername,
                 youtubeMusicResolverClient = youtubeMusicResolverClient,
                 youtubeMusicPoTokenSolver = youtubeMusicPoTokenSolver,
                 youtubeMusicMatchVideos = youtubeMusicMatchVideos,
-                musicVideosEnabled = youtubeMusicMatchVideos,
-                lastFmConnected = lastFmConnected,
-                lastFmUsername = lastFmUsername,
-                listenBrainzConnected = listenBrainzConnected,
-                listenBrainzUsername = listenBrainzUsername
+                musicVideosEnabled = youtubeMusicMatchVideos
             )
         }
         scope.launch(Dispatchers.IO) {
-            core.setSetting("spotify_connected", spotifyConnected.toString())
-            core.setSetting("spotify_username", spotifyUsername)
-            core.setSetting("ytm_connected", youtubeMusicConnected.toString())
-            core.setSetting("ytm_username", youtubeMusicUsername)
             core.setSetting("ytm_resolver_client", youtubeMusicResolverClient)
             core.setSetting("ytm_po_token_solver", youtubeMusicPoTokenSolver.toString())
             core.setSetting("ytm_match_videos", youtubeMusicMatchVideos.toString())
             core.setSetting("music_videos_enabled", youtubeMusicMatchVideos.toString())
-            core.setSetting("lastfm_connected", lastFmConnected.toString())
-            core.setSetting("lastfm_username", lastFmUsername)
-            core.setSetting("listenbrainz_connected", listenBrainzConnected.toString())
-            core.setSetting("listenbrainz_username", listenBrainzUsername)
         }
+    }
+
+    fun refreshAccountsAndSources() {
+        scope.launch(Dispatchers.IO) {
+            val acc = core.accountsStatus()
+            val cfg = core.sourcesGetConfig()
+            val addons = core.httpAddonsList()
+            val servers = core.networkServersList()
+            _state.update {
+                it.copy(
+                    accountsStatus = acc,
+                    onlineSourceConfig = cfg,
+                    httpAddons = addons,
+                    networkServers = servers,
+                    spotifyConnected = acc.spotifyConnected,
+                    spotifyUsername = acc.spotifyUsername,
+                    youtubeMusicConnected = acc.ytmConnected,
+                    youtubeMusicUsername = acc.ytmUsername,
+                    lastFmConnected = acc.lastfmConnected,
+                    lastFmUsername = acc.lastfmUsername,
+                    listenBrainzConnected = acc.listenbrainzConnected,
+                    listenBrainzUsername = acc.listenbrainzUsername
+                )
+            }
+        }
+    }
+
+    private fun applyAccountsStatus(acc: AccountsStatus) {
+        _state.update {
+            it.copy(
+                accountsStatus = acc,
+                spotifyConnected = acc.spotifyConnected,
+                spotifyUsername = acc.spotifyUsername,
+                youtubeMusicConnected = acc.ytmConnected,
+                youtubeMusicUsername = acc.ytmUsername,
+                lastFmConnected = acc.lastfmConnected,
+                lastFmUsername = acc.lastfmUsername,
+                listenBrainzConnected = acc.listenbrainzConnected,
+                listenBrainzUsername = acc.listenbrainzUsername
+            )
+        }
+    }
+
+    // --- Real Accounts (ListenBrainz / Last.fm / Spotify / YouTube Music) ---
+
+    fun connectListenBrainz(token: String, onDone: (Result<String>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.lbConnect(token)
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone(res)
+            }
+        }
+    }
+
+    fun disconnectListenBrainz(onDone: () -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            core.lbDisconnect()
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone()
+            }
+        }
+    }
+
+    fun saveLastFmKeys(apiKey: String, sharedSecret: String, onDone: (Result<Unit>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.lastfmSaveKeys(apiKey, sharedSecret)
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone(res)
+            }
+        }
+    }
+
+    fun requestLastFmAuth(onDone: (Result<Pair<String, String>>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.lastfmRequestToken()
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun completeLastFmAuth(token: String? = null, onDone: (Result<String>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.lastfmExchangeSession(token)
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone(res)
+            }
+        }
+    }
+
+    fun disconnectLastFm(onDone: () -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            core.lastfmDisconnect()
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone()
+            }
+        }
+    }
+
+    fun saveSpotifySession(
+        cookie: String,
+        username: String?,
+        autoUpdatePlaylists: Boolean,
+        syncLikes: Boolean,
+        onDone: (Result<Unit>) -> Unit
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.spotifySaveSession(cookie, username, autoUpdatePlaylists, syncLikes)
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone(res)
+            }
+        }
+    }
+
+    fun updateSpotifyFlags(autoUpdatePlaylists: Boolean?, syncLikes: Boolean?) {
+        scope.launch(Dispatchers.IO) {
+            core.spotifyUpdateFlags(autoUpdatePlaylists, syncLikes)
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) { applyAccountsStatus(acc) }
+        }
+    }
+
+    fun disconnectSpotify(onDone: () -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            core.spotifyDisconnect()
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone()
+            }
+        }
+    }
+
+    fun saveYtmSession(
+        cookiesJson: String,
+        visitorData: String?,
+        clientVersion: String?,
+        username: String?,
+        onDone: (Result<Unit>) -> Unit
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.ytmSaveSession(cookiesJson, visitorData, clientVersion, username)
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone(res)
+            }
+        }
+    }
+
+    fun disconnectYtm(onDone: () -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            core.ytmDisconnect()
+            val acc = core.accountsStatus()
+            withContext(Dispatchers.Main) {
+                applyAccountsStatus(acc)
+                onDone()
+            }
+        }
+    }
+
+    // --- Online Sources, HTTP Add-ons, Network Servers & Radio ---
+
+    fun updateOnlineSourceConfig(
+        kouzuEnabled: Boolean? = null,
+        monochromeEnabled: Boolean? = null,
+        soundcloudEnabled: Boolean? = null,
+        ytmCatalogueEnabled: Boolean? = null,
+        globalCatalogue: String? = null,
+        sourcePriority: List<String>? = null
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val cfg = core.sourcesUpdateConfig(
+                kouzuEnabled = kouzuEnabled,
+                monochromeEnabled = monochromeEnabled,
+                soundcloudEnabled = soundcloudEnabled,
+                ytmCatalogueEnabled = ytmCatalogueEnabled,
+                globalCatalogue = globalCatalogue,
+                sourcePriority = sourcePriority
+            ).getOrNull() ?: core.sourcesGetConfig()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(onlineSourceConfig = cfg) }
+            }
+        }
+    }
+
+    fun setKouzuKey(apiKey: String, onDone: (Result<Boolean>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.kouzuSetKey(apiKey)
+            val cfg = core.sourcesGetConfig()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(onlineSourceConfig = cfg) }
+                onDone(res)
+            }
+        }
+    }
+
+    fun checkKouzuUsage(onDone: (Result<String>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.kouzuCheckUsage().map { json ->
+                val used = json.opt("used") ?: json.opt("requests_used") ?: json.opt("count")
+                val limit = json.opt("limit") ?: json.opt("quota") ?: json.opt("max")
+                val tier = json.optString("plan").ifBlank { json.optString("tier") }
+                buildString {
+                    if (tier.isNotBlank()) append("Plan: $tier · ")
+                    if (used != null && limit != null) append("Usage: $used / $limit")
+                    else if (used != null) append("Usage: $used")
+                    else append("Key valid (${json.toString().take(120)})")
+                }
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun addHttpAddon(url: String, signingKey: String, onDone: (Result<HttpAddon>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.httpAddonAdd(url, signingKey)
+            val list = core.httpAddonsList()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(httpAddons = list) }
+                onDone(res)
+            }
+        }
+    }
+
+    fun toggleHttpAddon(id: String, enabled: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            core.httpAddonToggle(id, enabled)
+            val list = core.httpAddonsList()
+            withContext(Dispatchers.Main) { _state.update { it.copy(httpAddons = list) } }
+        }
+    }
+
+    fun deleteHttpAddon(id: String) {
+        scope.launch(Dispatchers.IO) {
+            core.httpAddonDelete(id)
+            val list = core.httpAddonsList()
+            withContext(Dispatchers.Main) { _state.update { it.copy(httpAddons = list) } }
+        }
+    }
+
+    fun saveNetworkServer(
+        id: String? = null,
+        label: String,
+        protocol: String,
+        baseUrl: String,
+        username: String,
+        password: String,
+        onDone: (Result<NetworkServer>) -> Unit
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.networkServerSave(id, label, protocol, baseUrl, username, password)
+            val list = core.networkServersList()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(networkServers = list) }
+                onDone(res)
+            }
+        }
+    }
+
+    fun testNetworkServer(id: String, onDone: (Result<Boolean>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.networkServerTest(id)
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun syncNetworkServer(id: String, onDone: (Result<Int>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val res = core.networkServerSync(id)
+            val list = core.networkServersList()
+            val allTracks = core.listTracks()
+            val q = _state.value.searchQuery.trim()
+            val filtered = if (q.isBlank()) allTracks else core.searchTracks(q)
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(networkServers = list, tracks = allTracks, filteredTracks = filtered) }
+                refreshLibraryDerived()
+                onDone(res)
+            }
+        }
+    }
+
+    fun deleteNetworkServer(id: String) {
+        scope.launch(Dispatchers.IO) {
+            core.networkServerDelete(id)
+            val list = core.networkServersList()
+            val allTracks = core.listTracks()
+            val q = _state.value.searchQuery.trim()
+            val filtered = if (q.isBlank()) allTracks else core.searchTracks(q)
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(networkServers = list, tracks = allTracks, filteredTracks = filtered) }
+                refreshLibraryDerived()
+            }
+        }
+    }
+
+    fun searchRadio(query: String) {
+        _state.update { it.copy(radioLoading = true) }
+        scope.launch(Dispatchers.IO) {
+            val stations = try { core.radioSearch(query.trim(), 25) } catch (_: Throwable) { emptyList() }
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(radioStations = stations, radioLoading = false) }
+            }
+        }
+    }
+
+    suspend fun onlineSearchAll(query: String, limit: Int = 15, source: String? = null): OnlineSearchResult =
+        withContext(Dispatchers.IO) { core.onlineSearchAll(query, limit, source) }
+
+    fun playOnlineTrack(track: OnlineTrack, onError: (String) -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            val finalUrl = if (track.needsStreamResolve) {
+                val resolved = core.soundcloudResolveStream(track.streamUrl)
+                if (resolved.isFailure || resolved.getOrNull().isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onError(resolved.exceptionOrNull()?.message ?: "Could not resolve SoundCloud stream URL")
+                    }
+                    return@launch
+                }
+                resolved.getOrNull()!!
+            } else {
+                track.streamUrl
+            }
+            if (finalUrl.isBlank()) {
+                withContext(Dispatchers.Main) { onError("No playable stream URL for this track") }
+                return@launch
+            }
+            val playable = Track(
+                id = "online:${track.sourceId}:${track.id}",
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                uri = finalUrl,
+                artworkUri = track.artworkUrl,
+                codec = track.codec.ifBlank { "audio" },
+                qualityTier = track.quality.ifBlank { "Stream" },
+                isRemoteStream = true,
+                httpHeaders = track.headers
+            )
+            withContext(Dispatchers.Main) {
+                playQueue(listOf(playable), startIndex = 0, source = track.sourceName, keepShuffleOrder = true)
+            }
+        }
+    }
+
+    fun playRadioStation(station: RadioStation) {
+        val playable = Track(
+            id = "radio:${station.id}",
+            title = station.name,
+            artist = station.tags.ifBlank { "Live Radio" },
+            album = station.country.ifBlank { "Internet Radio" },
+            durationMs = 0L,
+            uri = station.url,
+            artworkUri = station.favicon,
+            codec = station.codec.ifBlank { "mp3" },
+            bitrateKbps = station.bitrateKbps.takeIf { it > 0 },
+            qualityTier = if (station.bitrateKbps > 0) "${station.bitrateKbps} kbps" else "Live",
+            isRemoteStream = true
+        )
+        playQueue(listOf(playable), startIndex = 0, source = "Internet Radio", keepShuffleOrder = true)
     }
 
     /** Home shelves can be hidden individually; keeps the Home screen from ever being fully empty of shelves via the UI guard. */
@@ -1659,6 +2016,9 @@ class PlayerController(
     }
 
     private fun trackToMediaItem(track: Track): MediaItem {
+        if (track.httpHeaders.isNotEmpty()) {
+            StreamHeaderStore.register(track.uri, track.httpHeaders)
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)

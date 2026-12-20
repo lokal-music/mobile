@@ -488,6 +488,303 @@ class LokalCoreClient {
         return dispatchRaw("link_handoff_push", payload).map { it as? JSONObject ?: JSONObject() }
     }
 
+    // --- Real Accounts & Scrobbling ---
+
+    fun accountsStatus(): AccountsStatus {
+        val obj = dispatchRaw("accounts_status").getOrNull() as? JSONObject ?: return AccountsStatus()
+        return AccountsStatus(
+            listenbrainzConnected = obj.optBoolean("listenbrainz_connected", false),
+            listenbrainzUsername = obj.optString("listenbrainz_username"),
+            lastfmHasApiKeys = obj.optBoolean("lastfm_has_api_keys", false),
+            lastfmConnected = obj.optBoolean("lastfm_connected", false),
+            lastfmUsername = obj.optString("lastfm_username"),
+            spotifyConnected = obj.optBoolean("spotify_connected", false),
+            spotifyUsername = obj.optString("spotify_username"),
+            spotifyAutoUpdatePlaylists = obj.optBoolean("spotify_auto_update_playlists", false),
+            spotifySyncLikes = obj.optBoolean("spotify_sync_likes", false),
+            ytmConnected = obj.optBoolean("ytm_connected", false),
+            ytmUsername = obj.optString("ytm_username")
+        )
+    }
+
+    fun lbConnect(token: String): Result<String> =
+        dispatchRaw("lb_connect", JSONObject().put("token", token)).map {
+            (it as? JSONObject)?.optString("username").orEmpty()
+        }
+
+    fun lbDisconnect(): Result<Unit> = dispatchRaw("lb_disconnect").map { }
+
+    fun lastfmSaveKeys(apiKey: String, sharedSecret: String): Result<Unit> =
+        dispatchRaw(
+            "lastfm_save_keys",
+            JSONObject().put("api_key", apiKey).put("shared_secret", sharedSecret)
+        ).map { }
+
+    fun lastfmRequestToken(): Result<Pair<String, String>> =
+        dispatchRaw("lastfm_request_token").map { raw ->
+            val obj = raw as? JSONObject ?: throw RuntimeException("Invalid Last.fm response")
+            obj.optString("token") to obj.optString("auth_url")
+        }
+
+    fun lastfmExchangeSession(token: String? = null): Result<String> {
+        val p = JSONObject()
+        if (!token.isNullOrBlank()) p.put("token", token)
+        return dispatchRaw("lastfm_exchange_session", p).map {
+            (it as? JSONObject)?.optString("username").orEmpty()
+        }
+    }
+
+    fun lastfmDisconnect(): Result<Unit> = dispatchRaw("lastfm_disconnect").map { }
+
+    fun spotifySaveSession(
+        cookie: String,
+        username: String? = null,
+        autoUpdatePlaylists: Boolean? = null,
+        syncLikes: Boolean? = null
+    ): Result<Unit> {
+        val p = JSONObject().put("cookie", cookie)
+        if (!username.isNullOrBlank()) p.put("username", username)
+        if (autoUpdatePlaylists != null) p.put("auto_update_playlists", autoUpdatePlaylists)
+        if (syncLikes != null) p.put("sync_likes", syncLikes)
+        return dispatchRaw("spotify_save_session", p).map { }
+    }
+
+    fun spotifyUpdateFlags(autoUpdatePlaylists: Boolean?, syncLikes: Boolean?): Result<Unit> {
+        val p = JSONObject()
+        if (autoUpdatePlaylists != null) p.put("auto_update_playlists", autoUpdatePlaylists)
+        if (syncLikes != null) p.put("sync_likes", syncLikes)
+        return dispatchRaw("spotify_update_flags", p).map { }
+    }
+
+    fun spotifyDisconnect(): Result<Unit> = dispatchRaw("spotify_disconnect").map { }
+
+    fun ytmSaveSession(
+        cookiesJson: String,
+        visitorData: String? = null,
+        clientVersion: String? = null,
+        username: String? = null
+    ): Result<Unit> {
+        val p = JSONObject().put("cookies_json", cookiesJson)
+        if (!visitorData.isNullOrBlank()) p.put("visitor_data", visitorData)
+        if (!clientVersion.isNullOrBlank()) p.put("client_version", clientVersion)
+        if (!username.isNullOrBlank()) p.put("username", username)
+        return dispatchRaw("ytm_save_session", p).map { }
+    }
+
+    fun ytmDisconnect(): Result<Unit> = dispatchRaw("ytm_disconnect").map { }
+
+    fun scrobbleEvent(track: Track, nowPlaying: Boolean) {
+        if (track.title.isBlank() || track.artist.isBlank()) return
+        dispatchRaw(
+            "scrobble_event",
+            JSONObject()
+                .put("title", track.title)
+                .put("artist", track.artist)
+                .put("album", track.album)
+                .put("duration_ms", track.durationMs)
+                .put("now_playing", nowPlaying)
+        )
+    }
+
+    // --- Online Sources, HTTP Add-ons, Network Servers & Radio ---
+
+    fun sourcesGetConfig(): OnlineSourceConfig {
+        val obj = dispatchRaw("sources_get_config").getOrNull() as? JSONObject ?: return OnlineSourceConfig()
+        val prioArr = obj.optJSONArray("source_priority")
+        val prio = if (prioArr != null) {
+            (0 until prioArr.length()).mapNotNull { prioArr.optString(it).takeIf { s -> s.isNotBlank() } }
+        } else listOf("kouzu", "monochrome", "soundcloud", "ytm")
+        return OnlineSourceConfig(
+            kouzuEnabled = obj.optBoolean("kouzu_enabled", false),
+            kouzuHasKey = obj.optBoolean("kouzu_has_key", false),
+            monochromeEnabled = obj.optBoolean("monochrome_enabled", false),
+            soundcloudEnabled = obj.optBoolean("soundcloud_enabled", true),
+            ytmCatalogueEnabled = obj.optBoolean("ytm_catalogue_enabled", true),
+            globalCatalogue = obj.optString("global_catalogue", "ytm"),
+            sourcePriority = prio
+        )
+    }
+
+    fun sourcesUpdateConfig(
+        kouzuEnabled: Boolean? = null,
+        monochromeEnabled: Boolean? = null,
+        soundcloudEnabled: Boolean? = null,
+        ytmCatalogueEnabled: Boolean? = null,
+        globalCatalogue: String? = null,
+        sourcePriority: List<String>? = null
+    ): Result<OnlineSourceConfig> {
+        val p = JSONObject()
+        if (kouzuEnabled != null) p.put("kouzu_enabled", kouzuEnabled)
+        if (monochromeEnabled != null) p.put("monochrome_enabled", monochromeEnabled)
+        if (soundcloudEnabled != null) p.put("soundcloud_enabled", soundcloudEnabled)
+        if (ytmCatalogueEnabled != null) p.put("ytm_catalogue_enabled", ytmCatalogueEnabled)
+        if (globalCatalogue != null) p.put("global_catalogue", globalCatalogue)
+        if (sourcePriority != null) p.put("source_priority", JSONArray(sourcePriority))
+        return dispatchRaw("sources_update_config", p).map {
+            sourcesGetConfig()
+        }
+    }
+
+    fun kouzuSetKey(apiKey: String): Result<Boolean> =
+        dispatchRaw("kouzu_set_key", JSONObject().put("api_key", apiKey)).map {
+            (it as? JSONObject)?.optBoolean("has_key", false) ?: false
+        }
+
+    fun kouzuCheckUsage(): Result<JSONObject> =
+        dispatchRaw("kouzu_check_usage").map { it as? JSONObject ?: JSONObject() }
+
+    fun httpAddonsList(): List<HttpAddon> {
+        val arr = dispatchRaw("http_addons_list").getOrNull() as? JSONArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(parseHttpAddon(o))
+            }
+        }
+    }
+
+    fun httpAddonAdd(url: String, signingKey: String): Result<HttpAddon> =
+        dispatchRaw("http_addon_add", JSONObject().put("url", url).put("signing_key", signingKey)).map {
+            parseHttpAddon(it as? JSONObject ?: throw RuntimeException("Invalid add-on response"))
+        }
+
+    fun httpAddonToggle(id: String, enabled: Boolean): Result<Unit> =
+        dispatchRaw("http_addon_toggle", JSONObject().put("id", id).put("enabled", enabled)).map { }
+
+    fun httpAddonDelete(id: String): Result<Unit> =
+        dispatchRaw("http_addon_delete", JSONObject().put("id", id)).map { }
+
+    fun onlineSearchAll(query: String, limit: Int = 15, source: String? = null): OnlineSearchResult {
+        val p = JSONObject().put("query", query).put("limit", limit)
+        if (!source.isNullOrBlank()) p.put("source", source)
+        val obj = dispatchRaw("online_search_all", p).getOrNull() as? JSONObject
+            ?: return OnlineSearchResult(emptyList(), emptyMap())
+        val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
+        val tracks = buildList {
+            for (i in 0 until tracksArr.length()) {
+                val t = tracksArr.optJSONObject(i) ?: continue
+                val headersObj = t.optJSONObject("headers")
+                val headers = buildMap<String, String> {
+                    headersObj?.keys()?.forEach { k -> put(k, headersObj.optString(k)) }
+                }
+                add(
+                    OnlineTrack(
+                        id = t.optString("id"),
+                        title = t.optString("title"),
+                        artist = t.optString("artist"),
+                        album = t.optString("album"),
+                        durationMs = t.optLong("duration_ms", 0L),
+                        artworkUrl = if (t.isNull("artwork_url")) null else t.optString("artwork_url").takeIf { it.isNotBlank() },
+                        streamUrl = t.optString("stream_url"),
+                        headers = headers,
+                        sourceId = t.optString("source_id"),
+                        sourceName = t.optString("source_name"),
+                        codec = t.optString("codec"),
+                        quality = t.optString("quality"),
+                        needsStreamResolve = t.optBoolean("needs_stream_resolve", false)
+                    )
+                )
+            }
+        }
+        val errorsObj = obj.optJSONObject("errors")
+        val errors = buildMap<String, String> {
+            errorsObj?.keys()?.forEach { k -> put(k, errorsObj.optString(k)) }
+        }
+        return OnlineSearchResult(tracks, errors)
+    }
+
+    fun soundcloudResolveStream(transcodingUrl: String): Result<String> =
+        dispatchRaw("soundcloud_resolve_stream", JSONObject().put("transcoding_url", transcodingUrl)).map {
+            (it as? JSONObject)?.optString("stream_url").orEmpty()
+        }
+
+    fun networkServersList(): List<NetworkServer> {
+        val arr = dispatchRaw("network_servers_list").getOrNull() as? JSONArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(parseNetworkServer(o))
+            }
+        }
+    }
+
+    fun networkServerSave(
+        id: String? = null,
+        label: String,
+        protocol: String,
+        baseUrl: String,
+        username: String,
+        password: String
+    ): Result<NetworkServer> {
+        val p = JSONObject()
+            .put("label", label)
+            .put("protocol", protocol)
+            .put("base_url", baseUrl)
+            .put("username", username)
+            .put("password", password)
+        if (!id.isNullOrBlank()) p.put("id", id)
+        return dispatchRaw("network_server_save", p).map {
+            parseNetworkServer(it as? JSONObject ?: throw RuntimeException("Invalid server response"))
+        }
+    }
+
+    fun networkServerTest(id: String): Result<Boolean> =
+        dispatchRaw("network_server_test", JSONObject().put("id", id)).map {
+            (it as? JSONObject)?.optBoolean("ok", false) ?: false
+        }
+
+    fun networkServerSync(id: String): Result<Int> =
+        dispatchRaw("network_server_sync", JSONObject().put("id", id)).map {
+            (it as? JSONObject)?.optInt("synced", 0) ?: 0
+        }
+
+    fun networkServerDelete(id: String): Result<Unit> =
+        dispatchRaw("network_server_delete", JSONObject().put("id", id)).map { }
+
+    fun radioSearch(query: String, limit: Int = 25): List<RadioStation> {
+        val arr = dispatchRaw("radio_search", JSONObject().put("query", query).put("limit", limit)).getOrNull() as? JSONArray
+            ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    RadioStation(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        url = o.optString("url"),
+                        codec = o.optString("codec"),
+                        bitrateKbps = o.optInt("bitrate_kbps", 0),
+                        country = o.optString("country"),
+                        tags = o.optString("tags"),
+                        favicon = if (o.isNull("favicon")) null else o.optString("favicon").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseHttpAddon(o: JSONObject) = HttpAddon(
+        id = o.optString("id"),
+        label = o.optString("label"),
+        endpoint = o.optString("endpoint"),
+        manifestUrl = if (o.isNull("manifest_url")) null else o.optString("manifest_url").takeIf { it.isNotBlank() },
+        signingKey = o.optString("signing_key"),
+        enabled = o.optBoolean("enabled", true),
+        createdAt = o.optLong("created_at", 0L)
+    )
+
+    private fun parseNetworkServer(o: JSONObject) = NetworkServer(
+        id = o.optString("id"),
+        label = o.optString("label"),
+        protocol = o.optString("protocol"),
+        baseUrl = o.optString("base_url"),
+        username = o.optString("username"),
+        hasCredentials = o.optBoolean("has_credentials", false),
+        lastSyncedAt = if (o.isNull("last_synced_at")) null else o.optLong("last_synced_at"),
+        trackCount = o.optLong("track_count", 0L),
+        createdAt = o.optLong("created_at", 0L)
+    )
+
     private fun linkPayload(baseUrl: String, pin: String?): JSONObject {
         val p = JSONObject().put("base_url", baseUrl)
         if (!pin.isNullOrBlank()) p.put("pin", pin.trim())

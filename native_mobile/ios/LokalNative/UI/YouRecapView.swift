@@ -4,6 +4,7 @@ struct YouRecapView: View {
     @EnvironmentObject var app: AppState
     var onOpenDevices: () -> Void = {}
     var onOpenSettings: () -> Void = {}
+    @State private var showSourcesSheet: Bool = false
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
@@ -134,6 +135,18 @@ struct YouRecapView: View {
                 .obsidianCard(cornerRadius: 24, highlight: accent, fill: cardFill)
 
                 // Quick shortcuts
+                Button {
+                    showSourcesSheet = true
+                } label: {
+                    shortcutRow(
+                        icon: "cloud.fill",
+                        title: "Accounts, Sources & Servers",
+                        subtitle: "YouTube Music, Spotify, Last.fm, ListenBrainz, Kouzu, Subsonic/Jellyfin/WebDAV & Radio",
+                        accent: accent
+                    )
+                }
+                .buttonStyle(.plain)
+
                 Button(action: onOpenDevices) {
                     shortcutRow(
                         icon: "hifispeaker.2.fill",
@@ -159,6 +172,11 @@ struct YouRecapView: View {
             .padding(.bottom, 165)
         }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+        .sheet(isPresented: $showSourcesSheet) {
+            SourcesAndAccountsView()
+                .environmentObject(app)
+                .preferredColorScheme(.dark)
+        }
     }
 
     private func metric(_ label: String, _ value: String) -> some View {

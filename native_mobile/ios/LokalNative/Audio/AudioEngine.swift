@@ -118,7 +118,13 @@ final class AudioEngine {
     func loadAndPlay(track: Track, startPositionMs: Int64 = 0, autoPlay: Bool = true) {
         guard let url = resolvePlayableURL(track.uri) else { return }
         configureAudioSession()
-        let item = AVPlayerItem(url: url)
+        let item: AVPlayerItem
+        if !track.httpHeaders.isEmpty {
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": track.httpHeaders])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
         player.replaceCurrentItem(with: item)
         if startPositionMs > 0 {
             let cm = CMTime(seconds: Double(startPositionMs) / 1000.0, preferredTimescale: 600)

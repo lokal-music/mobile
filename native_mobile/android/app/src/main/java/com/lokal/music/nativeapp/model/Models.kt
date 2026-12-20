@@ -24,7 +24,86 @@ data class Track(
     val addedAt: Long = 0L,
     val isRemoteStream: Boolean = false,
     val hasMusicVideo: Boolean = false,
-    val hasAtmos: Boolean = false
+    val hasAtmos: Boolean = false,
+    val httpHeaders: Map<String, String> = emptyMap()
+)
+
+data class AccountsStatus(
+    val listenbrainzConnected: Boolean = false,
+    val listenbrainzUsername: String = "",
+    val lastfmHasApiKeys: Boolean = false,
+    val lastfmConnected: Boolean = false,
+    val lastfmUsername: String = "",
+    val spotifyConnected: Boolean = false,
+    val spotifyUsername: String = "",
+    val spotifyAutoUpdatePlaylists: Boolean = false,
+    val spotifySyncLikes: Boolean = false,
+    val ytmConnected: Boolean = false,
+    val ytmUsername: String = ""
+)
+
+data class OnlineSourceConfig(
+    val kouzuEnabled: Boolean = false,
+    val kouzuHasKey: Boolean = false,
+    val monochromeEnabled: Boolean = false,
+    val soundcloudEnabled: Boolean = true,
+    val ytmCatalogueEnabled: Boolean = true,
+    val globalCatalogue: String = "ytm",
+    val sourcePriority: List<String> = listOf("kouzu", "monochrome", "soundcloud", "ytm")
+)
+
+data class OnlineTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val artworkUrl: String?,
+    val streamUrl: String,
+    val headers: Map<String, String>,
+    val sourceId: String,
+    val sourceName: String,
+    val codec: String,
+    val quality: String,
+    val needsStreamResolve: Boolean = false
+)
+
+data class OnlineSearchResult(
+    val tracks: List<OnlineTrack>,
+    val errors: Map<String, String>
+)
+
+data class HttpAddon(
+    val id: String,
+    val label: String,
+    val endpoint: String,
+    val manifestUrl: String?,
+    val signingKey: String,
+    val enabled: Boolean,
+    val createdAt: Long
+)
+
+data class NetworkServer(
+    val id: String,
+    val label: String,
+    val protocol: String,
+    val baseUrl: String,
+    val username: String,
+    val hasCredentials: Boolean,
+    val lastSyncedAt: Long?,
+    val trackCount: Long,
+    val createdAt: Long
+)
+
+data class RadioStation(
+    val id: String,
+    val name: String,
+    val url: String,
+    val codec: String,
+    val bitrateKbps: Int,
+    val country: String,
+    val tags: String,
+    val favicon: String?
 )
 
 data class CoverFlowAlbum(

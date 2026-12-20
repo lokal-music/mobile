@@ -1,6 +1,7 @@
 package com.lokal.music.nativeapp.morneye
 
 import android.content.Context
+import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -19,6 +20,7 @@ import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -135,10 +137,9 @@ class MorneyeStorage(private val context: Context) {
 }
 
 /**
- * Answers an add-on's `host(method, json)` calls. This build supports what browsing and
- * link-reading add-ons need (http, storage, credentials, url, matching, utils, ciphers).
- * `file.*`, `ffmpeg.*`, `auth.*` and `session.*` — the download-side APIs — are reported as
- * unsupported until they are ported.
+ * Answers an add-on's `host(method, json)` calls with full parity for `http`, `storage`,
+ * `credentials`, `session` (HMAC signed gateway), `auth` (OAuth/PKCE), `file` (including
+ * `downloadSegments` and `transformPatternedBlocks`), `url`, `matching`, `utils`, and ciphers.
  */
 class MorneyeHost(
     private val context: Context,
@@ -147,7 +148,8 @@ class MorneyeHost(
     private val storage: MorneyeStorage,
     private val appVersion: String,
     /** The only folder this add-on may read or write. Null leaves file.* unsupported. */
-    private val workDir: File? = null
+    private val workDir: File? = null,
+    val session: MorneyeSignedSession? = null
 ) {
     private val cookies = HashMap<String, MutableMap<String, String>>()
     private val random = SecureRandom()
@@ -161,8 +163,9 @@ class MorneyeHost(
         when (name) {
             "file" -> if (workDir != null && permissions.file) return fileCall(action, args)
                 else return JSONObject().put("success", false).put("error", "file.$action is not available to this add-on")
-            "ffmpeg", "auth", "session" ->
-                return JSONObject().put("success", false).put("error", "$name.$action is not supported in this build yet")
+            "session" -> return sessionCall(action, args)
+            "auth" -> return authCall(action, args)
+            "ffmpeg" -> return JSONObject().put("success", false).put("error", "ffmpeg.$action is not supported in this build yet")
             "http" -> return http(action, args)
             "storage", "credentials" -> return storageCall(name, action, args)
             "url" -> return when (action) {
@@ -209,6 +212,8 @@ class MorneyeHost(
         try {
             when (action) {
                 "download" -> transfer("$raw", sandboxed(second), opts)
+                "downloadSegments" -> downloadSegments(raw as? JSONArray ?: JSONArray(), sandboxed(second), opts)
+                "transformPatternedBlocks" -> transformPatternedBlocks(raw, second, opts)
                 "exists" -> sandboxed(raw).exists()
                 "getSize" -> JSONObject().put("success", true).put("size", sandboxed(raw).length())
                 "delete" -> { sandboxed(raw).let { if (it.isFile) it.delete() }; JSONObject().put("success", true) }
@@ -299,6 +304,199 @@ class MorneyeHost(
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) throw MorneyeException("Could not finish the download")
             return JSONObject().put("success", true).put("size", written).put("path", target.path)
+        }
+    }
+
+    /** Downloads sequential byte segments into [target] inside the sandbox. */
+    private fun downloadSegments(segments: JSONArray, target: File, options: JSONObject): JSONObject {
+        target.parentFile?.mkdirs()
+        val part = File(target.path + ".part")
+        var totalWritten = 0L
+        val globalHeaders = HashMap<String, String>()
+        options.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> globalHeaders[k] = h.optString(k) } }
+        part.outputStream().use { out ->
+            for (i in 0 until segments.length()) {
+                val seg = segments.opt(i)
+                val segUrl = when (seg) {
+                    is String -> seg
+                    is JSONObject -> seg.optString("url")
+                    else -> continue
+                }
+                if (segUrl.isBlank()) continue
+                val headers = HashMap(globalHeaders)
+                (seg as? JSONObject)?.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+                val valid = MorneyeNetwork.validate(segUrl, permissions)
+                checkAddress(valid.host.lowercase())
+                val conn = (valid.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    if (headers.keys.none { it.equals("user-agent", true) }) {
+                        setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
+                    }
+                }
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    conn.disconnect()
+                    throw MorneyeException("Segment $i returned HTTP $status")
+                }
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        totalWritten += n
+                        if (totalWritten > maxAudio) throw MorneyeException("Addon audio exceeds the file size limit")
+                        out.write(buf, 0, n)
+                        onProgress?.invoke(totalWritten, -1L)
+                    }
+                }
+                conn.disconnect()
+            }
+        }
+        if (totalWritten == 0L) throw MorneyeException("No segment bytes downloaded")
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) throw MorneyeException("Could not finish segmented download")
+        return JSONObject().put("success", true).put("size", totalWritten).put("path", target.path)
+    }
+
+    /** Decrypts patterned blocks (e.g. Blowfish-CBC every Nth chunk) inside the sandbox using the Rust cipher bridge. */
+    private fun transformPatternedBlocks(srcRaw: Any?, dstRaw: Any?, options: JSONObject): JSONObject {
+        val src = sandboxed(srcRaw)
+        val dst = sandboxed(dstRaw).also { it.parentFile?.mkdirs() }
+        val blockSize = options.optInt("blockSize", 2048).coerceAtLeast(16)
+        val interval = options.optInt("interval", 3).coerceAtLeast(1)
+        val algo = options.optString("algorithm", "blowfish")
+        val mode = options.optString("mode", "cbc")
+        val key = bytesOf(options.opt("key"))
+        val iv = bytesOf(options.opt("iv"))
+        val decrypt = options.optBoolean("decrypt", true)
+        var blockIdx = 0
+        var processed = 0L
+        src.inputStream().use { input ->
+            dst.outputStream().use { out ->
+                val buf = ByteArray(blockSize)
+                while (true) {
+                    var filled = 0
+                    while (filled < blockSize) {
+                        val n = input.read(buf, filled, blockSize - filled)
+                        if (n < 0) break
+                        filled += n
+                    }
+                    if (filled == 0) break
+                    val chunk = if (filled == blockSize) buf else buf.copyOf(filled)
+                    val outChunk = if (filled == blockSize && blockIdx % interval == 0 && key.isNotEmpty()) {
+                        MorneyeBridge.nativeCipher(chunk, algo, mode, key, iv, false, decrypt)
+                    } else chunk
+                    out.write(outChunk)
+                    processed += outChunk.size
+                    blockIdx++
+                }
+            }
+        }
+        return JSONObject().put("success", true).put("path", dst.path).put("bytes_processed", processed)
+    }
+
+    // ---- signed session ------------------------------------------------------------------
+
+    private suspend fun sessionCall(action: String, args: JSONArray): Any? {
+        val s = session ?: return JSONObject().put("ok", false).put("error", "Signed sessions are not configured")
+        return try {
+            when (action) {
+                "status" -> s.status()
+                "clear" -> s.clear()
+                "completeGrant" -> s.completeGrant(if (args.length() > 0 && !args.isNull(0)) args.optString(0) else null)
+                "signedFetch" -> {
+                    val method = args.optString(0, "GET")
+                    val path = args.optString(1, "/")
+                    val body = if (args.length() > 2 && !args.isNull(2)) args.optString(2) else ""
+                    val headers = HashMap<String, String>()
+                    args.optJSONObject(3)?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+                    s.signedFetch(method, path, body, headers)
+                }
+                else -> JSONObject().put("ok", false).put("error", "Unsupported session.$action")
+            }
+        } catch (e: Throwable) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Session call failed")
+        }
+    }
+
+    // ---- OAuth / PKCE auth ---------------------------------------------------------------
+
+    private fun authCall(action: String, args: JSONArray): Any? {
+        val auth = storage.read(addonKey, "auth")
+        val value = if (args.length() > 0 && !args.isNull(0)) args.get(0) else null
+        return when (action) {
+            "getAuthCode" -> auth.opt("code") ?: JSONObject.NULL
+            "getTokens" -> JSONObject()
+                .put("access_token", auth.optString("access_token"))
+                .put("refresh_token", auth.optString("refresh_token"))
+                .put("expires_at", auth.opt("expires_at") ?: JSONObject.NULL)
+            "isAuthenticated" -> {
+                val exp = auth.optLong("expires_at", 0L)
+                auth.optString("access_token").isNotBlank() && (exp == 0L || exp > System.currentTimeMillis())
+            }
+            "clearAuth" -> {
+                storage.write(addonKey, "auth", JSONObject())
+                true
+            }
+            "setAuthCode" -> {
+                when (value) {
+                    is String -> auth.put("code", value)
+                    is JSONObject -> value.keys().forEach { k -> auth.put(k, value.get(k)) }
+                }
+                storage.write(addonKey, "auth", auth)
+                true
+            }
+            "generatePKCE" -> {
+                val len = ((value as? Number)?.toInt() ?: 64).coerceIn(43, 128)
+                val raw = ByteArray(96).also { random.nextBytes(it) }
+                val verifier = Base64.encodeToString(raw, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING).take(len)
+                val challenge = Base64.encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.UTF_8)),
+                    Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+                )
+                val pkce = JSONObject().put("verifier", verifier).put("challenge", challenge).put("method", "S256")
+                auth.put("pkce", pkce)
+                storage.write(addonKey, "auth", auth)
+                pkce
+            }
+            "getPKCE" -> auth.optJSONObject("pkce") ?: JSONObject()
+            "openAuthUrl", "startOAuthWithPKCE" -> {
+                val cfg = value as? JSONObject ?: JSONObject()
+                    .put("authUrl", value?.toString().orEmpty())
+                    .put("redirectUri", if (args.length() > 1) args.optString(1) else "")
+                val rawUrl = cfg.optString("authUrl")
+                MorneyeNetwork.validate(rawUrl, permissions)
+                val state = Base64.encodeToString(
+                    ByteArray(24).also { random.nextBytes(it) },
+                    Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+                )
+                val builder = Uri.parse(rawUrl).buildUpon().appendQueryParameter("state", state)
+                if (action == "startOAuthWithPKCE") {
+                    val pkce = authCall("generatePKCE", JSONArray().put(64)) as JSONObject
+                    cfg.optString("clientId").takeIf { it.isNotBlank() }?.let { builder.appendQueryParameter("client_id", it) }
+                    cfg.optString("redirectUri").takeIf { it.isNotBlank() }?.let { builder.appendQueryParameter("redirect_uri", it) }
+                    builder.appendQueryParameter("response_type", "code")
+                    val scope = cfg.optString("scope").ifBlank {
+                        cfg.optJSONArray("scopes")?.let { a -> (0 until a.length()).joinToString(" ") { a.optString(it) } }.orEmpty()
+                    }
+                    if (scope.isNotBlank()) builder.appendQueryParameter("scope", scope)
+                    builder.appendQueryParameter("code_challenge", pkce.getString("challenge"))
+                    builder.appendQueryParameter("code_challenge_method", "S256")
+                }
+                val finalUrl = builder.build().toString()
+                auth.put("pending", JSONObject()
+                    .put("url", finalUrl)
+                    .put("state", state)
+                    .put("createdAt", System.currentTimeMillis())
+                    .put("callback", cfg.optString("redirectUri"))
+                )
+                storage.write(addonKey, "auth", auth)
+                JSONObject().put("success", true).put("open_auth_url", finalUrl).put("state", state)
+            }
+            else -> JSONObject().put("success", false).put("error", "Unsupported auth.$action")
         }
     }
 

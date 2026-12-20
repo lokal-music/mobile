@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod db;
 pub mod eq;
 pub mod ffi;
@@ -12,6 +13,7 @@ pub mod lyrics;
 pub mod quality;
 pub mod recap;
 pub mod shuffle;
+pub mod sources;
 
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -418,6 +420,166 @@ impl LokalCore {
                     play: payload.get("play").and_then(|v| v.as_bool()).unwrap_or(true),
                 };
                 self.http.handoff_push(base_url, pin, &req)
+            }
+
+            // --- Real Accounts & Scrobbling ---
+            "accounts_status" => {
+                let st = accounts::accounts_status(&self.db.lock())?;
+                serde_json::to_value(st).map_err(|e| e.to_string())
+            }
+            "lb_connect" => {
+                let token = require_str(payload, "token")?;
+                accounts::connect_listenbrainz(&self.db.lock(), token)
+            }
+            "lb_disconnect" => accounts::disconnect_listenbrainz(&self.db.lock()),
+            "lastfm_save_keys" => {
+                let api_key = require_str(payload, "api_key")?;
+                let shared_secret = require_str(payload, "shared_secret")?;
+                accounts::save_lastfm_api_keys(&self.db.lock(), api_key, shared_secret)
+            }
+            "lastfm_request_token" => accounts::lastfm_request_auth_token(&self.db.lock()),
+            "lastfm_exchange_session" => {
+                let token = payload.get("token").and_then(|v| v.as_str());
+                accounts::lastfm_exchange_session(&self.db.lock(), token)
+            }
+            "lastfm_disconnect" => accounts::disconnect_lastfm(&self.db.lock()),
+            "spotify_save_session" => {
+                let cookie = require_str(payload, "cookie")?;
+                let username = payload.get("username").and_then(|v| v.as_str());
+                let auto_update = payload.get("auto_update_playlists").and_then(|v| v.as_bool());
+                let sync_likes = payload.get("sync_likes").and_then(|v| v.as_bool());
+                accounts::spotify_save_session(
+                    &self.db.lock(),
+                    cookie,
+                    username,
+                    auto_update,
+                    sync_likes,
+                )
+            }
+            "spotify_update_flags" => {
+                let auto_update = payload.get("auto_update_playlists").and_then(|v| v.as_bool());
+                let sync_likes = payload.get("sync_likes").and_then(|v| v.as_bool());
+                accounts::spotify_update_flags(&self.db.lock(), auto_update, sync_likes)
+            }
+            "spotify_disconnect" => accounts::spotify_disconnect(&self.db.lock()),
+            "ytm_save_session" => {
+                let cookies_json = require_str(payload, "cookies_json")?;
+                let visitor_data = payload.get("visitor_data").and_then(|v| v.as_str());
+                let client_version = payload.get("client_version").and_then(|v| v.as_str());
+                let username = payload.get("username").and_then(|v| v.as_str());
+                accounts::ytm_save_session(
+                    &self.db.lock(),
+                    cookies_json,
+                    visitor_data,
+                    client_version,
+                    username,
+                )
+            }
+            "ytm_disconnect" => accounts::ytm_disconnect(&self.db.lock()),
+            "scrobble_event" => {
+                let title = require_str(payload, "title")?;
+                let artist = require_str(payload, "artist")?;
+                let album = payload.get("album").and_then(|v| v.as_str()).unwrap_or("");
+                let duration_ms = payload.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let now_playing = payload.get("now_playing").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ts = payload.get("timestamp_sec").and_then(|v| v.as_i64());
+                accounts::scrobble_event(
+                    &self.db.lock(),
+                    title,
+                    artist,
+                    album,
+                    duration_ms,
+                    now_playing,
+                    ts,
+                )
+            }
+
+            // --- Online Sources, HTTP Add-ons, Network Servers & Radio ---
+            "sources_get_config" => {
+                let cfg = sources::sources_get_config(&self.db.lock())?;
+                serde_json::to_value(cfg).map_err(|e| e.to_string())
+            }
+            "sources_update_config" => {
+                let cfg = sources::sources_update_config(&self.db.lock(), payload)?;
+                serde_json::to_value(cfg).map_err(|e| e.to_string())
+            }
+            "kouzu_set_key" => {
+                let key = payload.get("api_key").and_then(|v| v.as_str()).unwrap_or("");
+                sources::kouzu_set_key(&self.db.lock(), key)
+            }
+            "kouzu_check_usage" => sources::kouzu_check_usage(&self.db.lock()),
+            "http_addons_list" => {
+                let list = self.db.lock().list_http_addons()?;
+                serde_json::to_value(list).map_err(|e| e.to_string())
+            }
+            "http_addon_add" => {
+                let url = require_str(payload, "url")?;
+                let signing_key = payload.get("signing_key").and_then(|v| v.as_str()).unwrap_or("");
+                let rec = sources::http_addon_add(&self.db.lock(), url, signing_key)?;
+                serde_json::to_value(rec).map_err(|e| e.to_string())
+            }
+            "http_addon_toggle" => {
+                let id = require_str(payload, "id")?;
+                let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.db.lock().set_http_addon_enabled(id, enabled)?;
+                Ok(json!({ "ok": true }))
+            }
+            "http_addon_delete" => {
+                let id = require_str(payload, "id")?;
+                self.db.lock().delete_http_addon(id)?;
+                Ok(json!({ "ok": true }))
+            }
+            "online_search_all" => {
+                let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
+                let source_filter = payload.get("source").and_then(|v| v.as_str());
+                sources::online_search_all(&self.db.lock(), query, limit, source_filter)
+            }
+            "soundcloud_resolve_stream" => {
+                let url = require_str(payload, "transcoding_url")?;
+                let stream = sources::soundcloud_resolve_stream(url)?;
+                Ok(json!({ "stream_url": stream }))
+            }
+            "network_servers_list" => {
+                let list = self.db.lock().list_network_servers()?;
+                serde_json::to_value(list).map_err(|e| e.to_string())
+            }
+            "network_server_save" => {
+                let id = payload.get("id").and_then(|v| v.as_str());
+                let label = require_str(payload, "label")?;
+                let protocol = require_str(payload, "protocol")?;
+                let base_url = require_str(payload, "base_url")?;
+                let username = payload.get("username").and_then(|v| v.as_str()).unwrap_or("");
+                let password = payload.get("password").and_then(|v| v.as_str()).unwrap_or("");
+                let rec = sources::network_server_save(
+                    &self.db.lock(),
+                    id,
+                    label,
+                    protocol,
+                    base_url,
+                    username,
+                    password,
+                )?;
+                serde_json::to_value(rec).map_err(|e| e.to_string())
+            }
+            "network_server_test" => {
+                let id = require_str(payload, "id")?;
+                sources::network_server_test(&self.db.lock(), id)
+            }
+            "network_server_sync" => {
+                let id = require_str(payload, "id")?;
+                sources::network_server_sync(&mut self.db.lock(), id)
+            }
+            "network_server_delete" => {
+                let id = require_str(payload, "id")?;
+                self.db.lock().delete_network_server(id)?;
+                Ok(json!({ "ok": true }))
+            }
+            "radio_search" => {
+                let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
+                let stations = sources::radio_search(query, limit)?;
+                serde_json::to_value(stations).map_err(|e| e.to_string())
             }
 
             other => Err(format!("unknown operation: {other}")),
