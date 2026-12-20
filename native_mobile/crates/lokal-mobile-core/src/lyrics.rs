@@ -16,6 +16,21 @@ pub struct LyricsLine {
     pub end_ms: Option<i64>,
     pub text: String,
     pub words: Vec<LyricsWord>,
+    #[serde(default)]
+    pub is_backing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricsSearchCandidate {
+    pub id: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_sec: i64,
+    pub synced: bool,
+    pub provider: String,
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,7 +128,20 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
         }
 
         let body = cursor.trim();
-        let (clean_text, words) = parse_enhanced_lrc_words(body);
+        let (is_backing, clean_body) = if let Some(rest) = body
+            .strip_prefix("[bg:")
+            .or_else(|| body.strip_prefix("[BG:"))
+        {
+            (true, rest.trim_end_matches(']').trim())
+        } else if let Some(rest) = body
+            .strip_prefix("(bg)")
+            .or_else(|| body.strip_prefix("(BG)"))
+        {
+            (true, rest.trim())
+        } else {
+            (false, body)
+        };
+        let (clean_text, words) = parse_enhanced_lrc_words(clean_body);
         if !words.is_empty() {
             has_word_sync = true;
         }
@@ -124,6 +152,7 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
                 end_ms: None,
                 text: clean_text.clone(),
                 words: words.clone(),
+                is_backing,
             });
         }
     }
@@ -243,6 +272,10 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
 
         let p_begin = extract_xml_attr(open_tag, "begin").and_then(|v| parse_timestamp_ms(&v));
         let p_end = extract_xml_attr(open_tag, "end").and_then(|v| parse_timestamp_ms(&v));
+        let p_is_backing = extract_xml_attr(open_tag, "ttm:role")
+            .or_else(|| extract_xml_attr(open_tag, "role"))
+            .map(|r| r.eq_ignore_ascii_case("x-bg"))
+            .unwrap_or(false);
 
         let mut words = Vec::new();
         let mut span_scan = p_body;
@@ -300,6 +333,7 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
                     end_ms: p_end,
                     text: line_text,
                     words,
+                    is_backing: p_is_backing,
                 });
             }
         }
@@ -417,6 +451,185 @@ pub fn fetch_or_get_lyrics(
     }
 
     Ok(None)
+}
+
+/// Fetch lyrics from a specific provider (`"auto"`, `"betterlyrics"`, `"lyricsplus"`, `"lrclib"`).
+/// When `force_refresh` is true and the network misses, existing cached lyrics are preserved.
+pub fn fetch_lyrics_from_provider(
+    db: &LibraryDb,
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    duration_sec: Option<u64>,
+    provider: &str,
+    force_refresh: bool,
+) -> Result<Option<LyricsDocument>, String> {
+    let key = lyrics_cache_key(artist, title, album);
+    let existing = db.get_cached_lyrics(&key)?;
+    let wanted = provider.trim().to_ascii_lowercase();
+
+    if !force_refresh && wanted == "auto" {
+        if let Some((prov, format, raw)) = existing {
+            let doc = if format == "ttml" {
+                parse_ttml(&raw, &prov)
+            } else {
+                parse_lrc(&raw, &prov)
+            };
+            return Ok(Some(doc));
+        }
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(6))
+        .user_agent("LokalNative/3.5.0")
+        .build();
+
+    let fetched = match wanted.as_str() {
+        "betterlyrics" => try_fetch_better_lyrics(&agent, artist, title, album, duration_sec)
+            .map(|(r, f)| ("betterlyrics", r, f)),
+        "lyricsplus" => try_fetch_lyrics_plus(&agent, artist, title, album, duration_sec)
+            .map(|(r, f)| ("lyricsplus", r, f)),
+        "lrclib" => try_fetch_lrclib(&agent, artist, title, album, duration_sec)
+            .map(|(r, f)| ("lrclib", r, f)),
+        _ => try_fetch_better_lyrics(&agent, artist, title, album, duration_sec)
+            .map(|(r, f)| ("betterlyrics", r, f))
+            .or_else(|| {
+                try_fetch_lyrics_plus(&agent, artist, title, album, duration_sec)
+                    .map(|(r, f)| ("lyricsplus", r, f))
+            })
+            .or_else(|| {
+                try_fetch_lrclib(&agent, artist, title, album, duration_sec)
+                    .map(|(r, f)| ("lrclib", r, f))
+            }),
+    };
+
+    if let Some((prov, raw, fmt)) = fetched {
+        let doc = if fmt == "ttml" {
+            parse_ttml(&raw, prov)
+        } else {
+            parse_lrc(&raw, prov)
+        };
+        if !doc.lines.is_empty() || !doc.plain_text.is_empty() {
+            let _ = db.put_cached_lyrics(&key, prov, &fmt, &raw);
+            return Ok(Some(doc));
+        }
+    }
+
+    if let Some((prov, format, raw)) = existing {
+        let doc = if format == "ttml" {
+            parse_ttml(&raw, &prov)
+        } else {
+            parse_lrc(&raw, &prov)
+        };
+        return Ok(Some(doc));
+    }
+
+    Ok(None)
+}
+
+/// Manual online lyrics search via LRCLIB search endpoint.
+pub fn search_lyrics_online(
+    query: &str,
+    artist: Option<&str>,
+    title: Option<&str>,
+) -> Result<Vec<LyricsSearchCandidate>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(8))
+        .user_agent("LokalNative/3.5.0")
+        .build();
+
+    let mut req = agent.get("https://lrclib.net/api/search");
+    let t = title.unwrap_or("").trim();
+    let a = artist.unwrap_or("").trim();
+    let q = query.trim();
+    if !t.is_empty() && !a.is_empty() {
+        req = req.query("track_name", t).query("artist_name", a);
+    } else if !q.is_empty() {
+        req = req.query("q", q);
+    } else if !t.is_empty() {
+        req = req.query("q", t);
+    } else {
+        return Ok(Vec::new());
+    }
+
+    let resp = req
+        .call()
+        .map_err(|e| format!("lrclib search failed: {e}"))?;
+    let arr: Vec<serde_json::Value> = resp
+        .into_json()
+        .map_err(|e| format!("lrclib search json failed: {e}"))?;
+
+    let mut out = Vec::new();
+    for item in arr.into_iter().take(25) {
+        let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let track_name = item
+            .get("trackName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let artist_name = item
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let album_name = item
+            .get("albumName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let duration_sec = item
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .map(|d| d.round() as i64)
+            .unwrap_or(0);
+        let synced_lyrics = item
+            .get("syncedLyrics")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+        let plain_lyrics = item
+            .get("plainLyrics")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+        if synced_lyrics.is_none() && plain_lyrics.is_none() {
+            continue;
+        }
+        out.push(LyricsSearchCandidate {
+            id,
+            title: track_name,
+            artist: artist_name,
+            album: album_name,
+            duration_sec,
+            synced: synced_lyrics.is_some(),
+            provider: "lrclib".to_string(),
+            synced_lyrics,
+            plain_lyrics,
+        });
+    }
+    Ok(out)
+}
+
+/// Persist a chosen lyrics candidate or imported lyrics text into SQLite and return the parsed doc.
+pub fn save_lyrics_cache(
+    db: &LibraryDb,
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    provider: &str,
+    format: &str,
+    raw: &str,
+) -> Result<LyricsDocument, String> {
+    let key = lyrics_cache_key(artist, title, album);
+    let doc = if format == "ttml" {
+        parse_ttml(raw, provider)
+    } else {
+        parse_lrc(raw, provider)
+    };
+    db.put_cached_lyrics(&key, provider, format, raw)?;
+    Ok(doc)
 }
 
 fn try_fetch_better_lyrics(

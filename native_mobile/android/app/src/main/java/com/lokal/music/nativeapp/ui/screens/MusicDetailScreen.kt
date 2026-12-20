@@ -48,6 +48,7 @@ import com.lokal.music.nativeapp.model.OnlineArtistPage
 import com.lokal.music.nativeapp.model.OnlineCatalogueAlbum
 import com.lokal.music.nativeapp.model.OnlineCatalogueTrack
 import com.lokal.music.nativeapp.model.Track
+import com.lokal.music.nativeapp.model.splitArtistCredits
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
@@ -328,7 +329,8 @@ fun MusicDetailScreen(
     }
     val allLiked = localTracks.isNotEmpty() && localTracks.all { it.liked }
 
-    val heroHeight = (config.screenHeightDp * 0.48f).coerceIn(330f, 470f).dp
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val heroHeight = (config.screenHeightDp * 0.48f).coerceIn(330f, 470f).dp + topInset
     val showFloatingTitle by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 380
@@ -481,15 +483,26 @@ fun MusicDetailScreen(
 
                         if (!isArtist && artistName.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = artistName,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.accent,
-                                modifier = Modifier.clickable {
-                                    onNavigate(DetailDestination.Artist(name = artistName, initialOnline = onlineEnabled))
+                            val albumArtists = remember(artistName) { splitArtistCredits(artistName) }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                albumArtists.forEachIndexed { idx, singleArtist ->
+                                    if (idx > 0) {
+                                        Text(", ", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.accent.copy(alpha = 0.72f))
+                                    }
+                                    Text(
+                                        text = singleArtist,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent,
+                                        modifier = Modifier.clickable {
+                                            onNavigate(DetailDestination.Artist(name = singleArtist, initialOnline = onlineEnabled))
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
 
                         if (!metadataLine.isNullOrBlank()) {

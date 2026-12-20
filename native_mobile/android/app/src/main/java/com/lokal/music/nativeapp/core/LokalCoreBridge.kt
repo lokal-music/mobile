@@ -345,6 +345,94 @@ class LokalCoreClient {
         return parseLyricsDoc(obj)
     }
 
+    fun fetchLyricsFromProvider(
+        artist: String,
+        title: String,
+        album: String?,
+        durationSec: Long?,
+        provider: String,
+        forceRefresh: Boolean = true
+    ): LyricsDocument? {
+        val payload = JSONObject()
+            .put("artist", artist)
+            .put("title", title)
+            .put("album", album ?: JSONObject.NULL)
+            .put("duration_sec", durationSec ?: JSONObject.NULL)
+            .put("provider", provider)
+            .put("force_refresh", forceRefresh)
+        val data = dispatchRaw("fetch_lyrics_provider", payload).getOrNull() as? JSONObject ?: return null
+        val docObj = data.optJSONObject("document") ?: return null
+        return parseLyricsDoc(docObj)
+    }
+
+    fun searchLyricsOnline(query: String, artist: String? = null, title: String? = null): List<LyricsSearchCandidate> {
+        val payload = JSONObject()
+            .put("query", query)
+            .put("artist", artist ?: JSONObject.NULL)
+            .put("title", title ?: JSONObject.NULL)
+        val arr = dispatchRaw("search_lyrics_online", payload).getOrNull() as? JSONArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    LyricsSearchCandidate(
+                        id = o.optLong("id", 0L),
+                        title = o.optString("title"),
+                        artist = o.optString("artist"),
+                        album = o.optString("album"),
+                        durationSec = o.optInt("duration_sec", 0),
+                        synced = o.optBoolean("synced", false),
+                        provider = o.optString("provider", "lrclib"),
+                        syncedLyrics = o.optString("synced_lyrics").takeIf { it.isNotBlank() && it != "null" },
+                        plainLyrics = o.optString("plain_lyrics").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun applyLyricsCandidate(
+        artist: String,
+        title: String,
+        album: String?,
+        provider: String,
+        format: String,
+        raw: String
+    ): LyricsDocument? {
+        val payload = JSONObject()
+            .put("artist", artist)
+            .put("title", title)
+            .put("album", album ?: JSONObject.NULL)
+            .put("provider", provider)
+            .put("format", format)
+            .put("raw", raw)
+        val data = dispatchRaw("apply_lyrics_candidate", payload).getOrNull() as? JSONObject ?: return null
+        val docObj = data.optJSONObject("document") ?: return null
+        return parseLyricsDoc(docObj)
+    }
+
+    fun findMusicVideo(
+        trackId: String,
+        artist: String,
+        title: String,
+        durationMs: Long,
+        force: Boolean = false
+    ): MusicVideoMatch {
+        val payload = JSONObject()
+            .put("track_id", trackId)
+            .put("artist", artist)
+            .put("title", title)
+            .put("duration_ms", durationMs)
+            .put("force", force)
+        val obj = dispatchRaw("find_music_video", payload).getOrNull() as? JSONObject
+            ?: return MusicVideoMatch(null, null, false)
+        return MusicVideoMatch(
+            videoId = obj.optString("video_id").takeIf { it.isNotBlank() && it != "null" },
+            thumbnailUrl = obj.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
+            cached = obj.optBoolean("cached", false)
+        )
+    }
+
     fun fetchLyrics(
         artist: String,
         title: String,
@@ -1155,7 +1243,8 @@ class LokalCoreClient {
                         startMs = l.optLong("start_ms"),
                         endMs = if (l.isNull("end_ms")) null else l.optLong("end_ms"),
                         text = l.optString("text"),
-                        words = words
+                        words = words,
+                        isBacking = l.optBoolean("is_backing", false)
                     )
                 )
             }

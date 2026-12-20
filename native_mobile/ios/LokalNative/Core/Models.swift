@@ -136,11 +136,30 @@ struct LyricsLine: Codable, Equatable, Identifiable {
     let endMs: Int64?
     let text: String
     let words: [LyricsWord]
+    var isBacking: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case startMs = "start_ms"
         case endMs = "end_ms"
         case text, words
+        case isBacking = "is_backing"
+    }
+
+    init(startMs: Int64, endMs: Int64?, text: String, words: [LyricsWord], isBacking: Bool = false) {
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+        self.words = words
+        self.isBacking = isBacking
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        startMs = try c.decode(Int64.self, forKey: .startMs)
+        endMs = try c.decodeIfPresent(Int64.self, forKey: .endMs)
+        text = try c.decode(String.self, forKey: .text)
+        words = (try? c.decode([LyricsWord].self, forKey: .words)) ?? []
+        isBacking = (try? c.decode(Bool.self, forKey: .isBacking)) ?? false
     }
 }
 
@@ -751,6 +770,37 @@ struct OnlineAlbumPage: Codable {
 struct AccountTransferResult: Codable {
     let imported: [String]
     let count: Int
+}
+
+struct MusicVideoMatch: Codable {
+    let videoId: String?
+    let thumbnailUrl: String?
+    let cached: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case cached
+        case videoId = "video_id"
+        case thumbnailUrl = "thumbnail_url"
+    }
+}
+
+struct LyricsSearchCandidate: Codable, Identifiable {
+    let id: Int64
+    let title: String
+    let artist: String
+    let album: String
+    let durationSec: Int64
+    let synced: Bool
+    let provider: String
+    let syncedLyrics: String?
+    let plainLyrics: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album, synced, provider
+        case durationSec = "duration_sec"
+        case syncedLyrics = "synced_lyrics"
+        case plainLyrics = "plain_lyrics"
+    }
 }
 
 enum DetailDestination: Identifiable, Equatable {

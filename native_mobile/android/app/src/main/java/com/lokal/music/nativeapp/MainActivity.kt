@@ -136,6 +136,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
     var pendingLibraryArtist by remember { mutableStateOf<String?>(null) }
     var detailStack by remember { mutableStateOf<List<DetailDestination>>(emptyList()) }
     var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
+    var initialPlayerPanel by remember { mutableStateOf<String?>(null) }
 
     fun pushDetail(dest: DetailDestination) {
         detailStack = detailStack + dest
@@ -229,24 +230,25 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 )
             }
 
-            // Main Content Canvas
+            // Main Content Canvas (statusBarsPadding applied per screen so MusicDetailScreen renders edge-to-edge)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .statusBarsPadding()
                     // Everything the glass dock / mini player floats over.
                     .hazeSource(hazeState)
             ) {
                 if (settingsOpen) {
-                    SettingsScreen(
-                        state = state,
-                        controller = controller,
-                        isTablet = isTablet,
-                        initialCategory = initialSettingsCategory,
-                        onScanLibrary = { requestScanWithPermission() },
-                        onClose = { settingsOpen = false }
-                    )
+                    Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                        SettingsScreen(
+                            state = state,
+                            controller = controller,
+                            isTablet = isTablet,
+                            initialCategory = initialSettingsCategory,
+                            onScanLibrary = { requestScanWithPermission() },
+                            onClose = { settingsOpen = false }
+                        )
+                    }
                 } else if (detailStack.isNotEmpty()) {
                     MusicDetailScreen(
                         destination = detailStack.last(),
@@ -260,7 +262,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     Crossfade(
                         targetState = currentTab,
                         animationSpec = tween(durationMillis = 220, easing = LokalSpringEasing),
-                        label = "tabCrossfade"
+                        label = "tabCrossfade",
+                        modifier = Modifier.fillMaxSize().statusBarsPadding()
                     ) { tab ->
                         when (tab) {
                             PrimaryTab.HOME -> HomeScreen(
@@ -291,7 +294,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 onToggleDiscoveryShelf = { controller.toggleDiscoveryShelf(it) },
                                 onToggleFollowArtist = { controller.toggleFollowArtist(it) },
                                 onUpdateFlowConfig = { controller.updateFlowConfig(it) },
-                                onSaveFlowPlaylist = { name, tracks -> controller.saveTracksAsPlaylist(name, tracks) }
+                                onSaveFlowPlaylist = { name, tracks -> controller.saveTracksAsPlaylist(name, tracks) },
+                                onRefreshHome = { controller.refreshHomeMixes() }
                             )
 
                             PrimaryTab.LIBRARY -> LibraryScreen(
@@ -371,7 +375,14 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 onTogglePlayPause = { controller.togglePlayPause() },
                 onNext = { controller.nextTrack() },
                 onPrevious = { controller.previousTrack() },
-                onOpenFullPlayer = { nowPlayingExpanded = true },
+                onOpenFullPlayer = {
+                    initialPlayerPanel = null
+                    nowPlayingExpanded = true
+                },
+                onOpenQueue = {
+                    initialPlayerPanel = "queue"
+                    nowPlayingExpanded = true
+                },
                 hazeState = hazeState,
                 sheetProgress = sheetProgress.value,
                 onMiniPlayerTopChanged = { miniPlayerTopPx = it },
@@ -423,6 +434,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     state = state,
                     controller = controller,
                     isTablet = isTablet,
+                    initialPanel = initialPlayerPanel,
+                    onConsumeInitialPanel = { initialPlayerPanel = null },
                     onCollapse = { nowPlayingExpanded = false },
                     onDragDismissStart = {
                         draggingSheet = true
@@ -471,12 +484,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                         settingsOpen = false
                         pushDetail(DetailDestination.Artist(name = artistName, initialOnline = true))
                     },
-                    onAddToPlaylist = { trackForAddToPlaylist = it },
-                    onOpenLinkTab = {
-                        nowPlayingExpanded = false
-                        settingsOpen = false
-                        currentTab = PrimaryTab.YOU
-                    }
+                    onAddToPlaylist = { trackForAddToPlaylist = it }
                 )
             }
         }

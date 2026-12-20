@@ -11,6 +11,7 @@ import SwiftUI
 struct MusicDetailView: View {
     @EnvironmentObject var app: AppState
     let destination: DetailDestination
+    var topSafeAreaInset: CGFloat = 0
     let onBack: () -> Void
     let onNavigate: (DetailDestination) -> Void
 
@@ -203,7 +204,8 @@ struct MusicDetailView: View {
         let kinds = ["album", "ep", "single", "compilation", "live", "feature"]
 
         GeometryReader { geo in
-            let heroH = min(460, max(320, geo.size.height * 0.48))
+            let effectiveTop = max(topSafeAreaInset, geo.safeAreaInsets.top)
+            let heroH = min(460, max(320, geo.size.height * 0.48)) + effectiveTop
 
             ZStack(alignment: .top) {
                 bg.ignoresSafeArea()
@@ -267,14 +269,26 @@ struct MusicDetailView: View {
                             }
 
                             if !isArtist && !artistName.isEmpty {
-                                Button {
-                                    onNavigate(.artist(name: artistName, appleArtistId: nil, initialOnline: onlineEnabled))
-                                } label: {
-                                    Text(artistName)
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundColor(accent)
+                                let parts = splitArtistCredits(artistName)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 0) {
+                                        ForEach(Array(parts.enumerated()), id: \.offset) { idx, name in
+                                            if idx > 0 {
+                                                Text(", ")
+                                                    .font(.system(size: 17, weight: .semibold))
+                                                    .foregroundColor(accent.opacity(0.75))
+                                            }
+                                            Button {
+                                                onNavigate(.artist(name: name, appleArtistId: nil, initialOnline: onlineEnabled))
+                                            } label: {
+                                                Text(name)
+                                                    .font(.system(size: 17, weight: .semibold))
+                                                    .foregroundColor(accent)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -498,9 +512,10 @@ struct MusicDetailView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
+                .padding(.top, effectiveTop + 8)
             }
         }
+        .ignoresSafeArea(edges: .top)
         .onAppear {
             switch destination {
             case .artist(_, _, let initOn): onlineEnabled = initOn

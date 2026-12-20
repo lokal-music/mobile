@@ -104,37 +104,7 @@ struct YouRecapView: View {
                     }
                 }
 
-                // 2. Devices card
-                Button(action: onOpenDevices) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(app.remoteState.connected ? accent.opacity(0.18) : Color.white.opacity(0.08))
-                                .frame(width: 38, height: 38)
-                            Image(systemName: "hifispeaker.2.fill")
-                                .font(.system(size: 16))
-                                .foregroundColor(app.remoteState.connected ? accent : .white)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(app.remoteState.connected ? app.remoteState.deviceName : "Devices & Lokal Link")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.white)
-                            Text(app.remoteState.connected ? "Connected over LAN · Tap to hand off" : "Find Lokal Desktop on your Wi-Fi")
-                                .font(.system(size: 12))
-                                .foregroundColor(.gray)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.gray)
-                    }
-                    .padding(14)
-                    .obsidianCard(cornerRadius: 18, fill: cardFill)
-                }
-                .buttonStyle(.plain)
-
-                // 3. RECAP carousel
+                // 2. RECAP carousel
                 VStack(alignment: .leading, spacing: 8) {
                     sectionLabel("RECAP")
                     Text("Your week, month and year in music. Tap one for the story.")

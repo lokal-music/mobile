@@ -63,24 +63,32 @@ fun AmbientMeshBackdrop(
     val shouldDrift = animate && renderingBudget == RenderingBudget.FULL
 
     val transition = rememberInfiniteTransition(label = "ambientMeshDrift")
-    val driftA by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 22_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "driftA"
-    )
-    val driftB by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 28_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "driftB"
-    )
+    val driftA by if (shouldDrift) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 22_000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "driftA"
+        )
+    } else {
+        remember { androidx.compose.runtime.mutableFloatStateOf(0.35f) }
+    }
+    val driftB by if (shouldDrift) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 28_000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "driftB"
+        )
+    } else {
+        remember { androidx.compose.runtime.mutableFloatStateOf(0.35f) }
+    }
 
     val satPrimary = remember(isPerf) {
         ColorMatrix().apply { setToSaturation(if (isPerf) 1.75f else 2.15f) }
@@ -89,14 +97,15 @@ fun AmbientMeshBackdrop(
         ColorMatrix().apply { setToSaturation(2.4f) }
     }
 
-    val scaleA = if (shouldDrift) 1.26f + driftA * 0.10f else 1.25f
-    val txA = if (shouldDrift) (-24f + driftA * 48f) else 0f
-    val tyA = if (shouldDrift) (-14f + driftA * 28f) else 0f
-    val rotA = if (shouldDrift) driftA * 6f else 0f
-    val scaleB = if (shouldDrift) 1.32f + driftB * 0.10f else 1.35f
-    val txB = if (shouldDrift) (26f - driftB * 52f) else 0f
-    val tyB = if (shouldDrift) (20f - driftB * 40f) else 0f
-    val rotB = if (shouldDrift) 180f - driftB * 8f else 180f
+    // Keep drift coordinates continuous — NEVER jump back to 0f on play/pause.
+    val scaleA = 1.26f + driftA * 0.10f
+    val txA = -24f + driftA * 48f
+    val tyA = -14f + driftA * 28f
+    val rotA = driftA * 6f
+    val scaleB = 1.32f + driftB * 0.10f
+    val txB = 26f - driftB * 52f
+    val tyB = 20f - driftB * 40f
+    val rotB = 180f - driftB * 8f
 
     Box(
         modifier = modifier

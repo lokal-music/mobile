@@ -80,6 +80,17 @@ final class AppState: ObservableObject {
     @Published var lyricsLoading: Bool = false
     @Published var lyricsDocument: LyricsDocument? = nil
     @Published var activeLyricLineIndex: Int? = nil
+    @Published var lyricsProviderOverride: String = "auto"
+    @Published var showLyricsTranslation: Bool = true
+    @Published var showLyricsRomanization: Bool = false
+
+    // Music Video matching
+    @Published var matchedMusicVideoId: String? = nil
+    @Published var musicVideoLoading: Bool = false
+
+    // Discovery feed customization
+    @Published var hiddenDiscoveryShelves: Set<String> = []
+    @Published var enabledDiscoveryProviders: Set<String> = ["listenbrainz", "youtube", "spotify", "lastfm"]
 
     // Theme & Settings
     @Published var accentTheme: AccentTheme = .acidLime
@@ -679,6 +690,7 @@ final class AppState: ObservableObject {
     private func onActiveTrackChanged(_ track: Track) {
         updateSignalPath(for: track)
         loadLyrics(for: track, forceNetwork: false)
+        discoverMusicVideo(for: track, force: false)
         recordShuffleVisit(track.id)
         bgQueue.async { [weak self] in
             guard let self else { return }
@@ -786,6 +798,130 @@ final class AppState: ObservableObject {
                 self.lyricsLoading = false
                 self.lyricsDocument = doc
             }
+        }
+    }
+
+    func loadLyricsFromProvider(for track: Track, provider: String, forceRefresh: Bool = true) {
+        lyricsLoading = true
+        lyricsProviderOverride = provider
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            var payload: [String: Any] = [
+                "artist": track.artist,
+                "title": track.title,
+                "album": track.album,
+                "provider": provider,
+                "force_refresh": forceRefresh
+            ]
+            if track.durationMs > 0 { payload["duration_sec"] = Int(track.durationMs / 1000) }
+            let doc = self.core.dispatchDecode(op: "fetch_lyrics_provider", payload: payload, as: LyricsDocument.self)
+            DispatchQueue.main.async {
+                self.lyricsLoading = false
+                if let doc { self.lyricsDocument = doc }
+            }
+        }
+    }
+
+    func searchLyricsOnline(query: String, artist: String?, title: String?, completion: @escaping ([LyricsSearchCandidate]) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            var payload: [String: Any] = ["query": query]
+            if let artist, !artist.isEmpty { payload["artist"] = artist }
+            if let title, !title.isEmpty { payload["title"] = title }
+            let res = self.core.dispatchDecode(op: "search_lyrics_online", payload: payload, as: [LyricsSearchCandidate].self) ?? []
+            DispatchQueue.main.async { completion(res) }
+        }
+    }
+
+    func applyLyricsCandidate(for track: Track, candidate: LyricsSearchCandidate) {
+        let format = (candidate.syncedLyrics?.isEmpty == false) ? "lrc" : "plain"
+        guard let raw = candidate.syncedLyrics ?? candidate.plainLyrics, !raw.isEmpty else { return }
+        lyricsLoading = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let payload: [String: Any] = [
+                "artist": track.artist,
+                "title": track.title,
+                "album": track.album,
+                "provider": candidate.provider,
+                "format": format,
+                "raw": raw
+            ]
+            let doc = self.core.dispatchDecode(op: "apply_lyrics_candidate", payload: payload, as: LyricsDocument.self)
+            DispatchQueue.main.async {
+                self.lyricsLoading = false
+                if let doc { self.lyricsDocument = doc }
+            }
+        }
+    }
+
+    func discoverMusicVideo(for track: Track, force: Bool = false) {
+        let expectedId = track.id
+        matchedMusicVideoId = nil
+        musicVideoLoading = true
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let payload: [String: Any] = [
+                "track_id": track.id,
+                "artist": track.artist,
+                "title": track.title,
+                "duration_ms": track.durationMs,
+                "force": force
+            ]
+            let res = self.core.dispatchDecode(op: "find_music_video", payload: payload, as: MusicVideoMatch.self)
+            DispatchQueue.main.async {
+                if self.currentTrack?.id == expectedId {
+                    self.matchedMusicVideoId = res?.videoId
+                    self.musicVideoLoading = false
+                }
+            }
+        }
+    }
+
+    func pauseForVideo() -> Bool {
+        let wasPlaying = isPlaying
+        if wasPlaying {
+            engine.pause()
+            isPlaying = false
+        }
+        return wasPlaying
+    }
+
+    func resumeAfterVideo(_ shouldResume: Bool) {
+        if shouldResume && !isPlaying {
+            engine.play()
+            isPlaying = true
+        }
+    }
+
+    func refreshHome() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let mixes = self.core.dispatchDecode(op: "smart_mixes", payload: [:], as: [SmartMix].self) ?? []
+            let rec = self.core.dispatchDecode(op: "recently_played", payload: ["limit": 24], as: [Track].self) ?? []
+            DispatchQueue.main.async {
+                if !mixes.isEmpty { self.smartMixes = mixes }
+                if !rec.isEmpty { self.recentlyPlayed = rec }
+            }
+        }
+    }
+
+    func toggleDiscoveryProvider(_ id: String) {
+        if enabledDiscoveryProviders.contains(id) {
+            enabledDiscoveryProviders.remove(id)
+        } else {
+            enabledDiscoveryProviders.insert(id)
+        }
+    }
+
+    func toggleDiscoveryShelf(_ id: String) {
+        if hiddenDiscoveryShelves.contains(id) {
+            hiddenDiscoveryShelves.remove(id)
+        } else {
+            hiddenDiscoveryShelves.insert(id)
         }
     }
 

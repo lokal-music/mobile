@@ -12,6 +12,7 @@ pub mod morneye_crypto;
 #[cfg(target_os = "android")]
 pub mod morneye_jni;
 pub mod lyrics;
+pub mod music_video;
 pub mod quality;
 pub mod recap;
 pub mod shuffle;
@@ -513,6 +514,79 @@ impl LokalCore {
                     force_refresh,
                 )?;
                 serde_json::to_value(page).map_err(|e| e.to_string())
+            }
+            "find_music_video" => {
+                let track_id = payload.get("track_id").and_then(|v| v.as_str()).unwrap_or("");
+                let artist = payload.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+                let title = require_str(payload, "title")?;
+                let duration_ms = payload.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                let res = music_video::find_music_video(
+                    &self.db.lock(),
+                    track_id,
+                    artist,
+                    title,
+                    duration_ms,
+                    force,
+                )?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            "get_cached_music_video" => {
+                let track_id = require_str(payload, "track_id")?;
+                let cached = self.db.lock().get_music_video_match(track_id)?;
+                let video_id = cached.filter(|s| !s.is_empty());
+                let thumbnail_url = video_id.as_deref().map(music_video::thumbnail_url_for);
+                Ok(json!({
+                    "video_id": video_id,
+                    "thumbnail_url": thumbnail_url,
+                    "cached": true
+                }))
+            }
+            "fetch_lyrics_provider" => {
+                let artist = require_str(payload, "artist")?;
+                let title = require_str(payload, "title")?;
+                let album = payload.get("album").and_then(|v| v.as_str());
+                let duration_sec = payload.get("duration_sec").and_then(|v| v.as_u64());
+                let provider = payload.get("provider").and_then(|v| v.as_str()).unwrap_or("auto");
+                let force_refresh = payload
+                    .get("force_refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let doc = lyrics::fetch_lyrics_from_provider(
+                    &self.db.lock(),
+                    artist,
+                    title,
+                    album,
+                    duration_sec,
+                    provider,
+                    force_refresh,
+                )?;
+                Ok(json!({ "document": doc }))
+            }
+            "search_lyrics_online" => {
+                let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let artist = payload.get("artist").and_then(|v| v.as_str());
+                let title = payload.get("title").and_then(|v| v.as_str());
+                let results = lyrics::search_lyrics_online(query, artist, title)?;
+                serde_json::to_value(results).map_err(|e| e.to_string())
+            }
+            "apply_lyrics_candidate" => {
+                let artist = require_str(payload, "artist")?;
+                let title = require_str(payload, "title")?;
+                let album = payload.get("album").and_then(|v| v.as_str());
+                let provider = payload.get("provider").and_then(|v| v.as_str()).unwrap_or("lrclib");
+                let format = payload.get("format").and_then(|v| v.as_str()).unwrap_or("lrc");
+                let raw = require_str(payload, "raw")?;
+                let doc = lyrics::save_lyrics_cache(
+                    &self.db.lock(),
+                    artist,
+                    title,
+                    album,
+                    provider,
+                    format,
+                    raw,
+                )?;
+                Ok(json!({ "document": doc }))
             }
             "lb_connect" => {
                 let token = require_str(payload, "token")?;

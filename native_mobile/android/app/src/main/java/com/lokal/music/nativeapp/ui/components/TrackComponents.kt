@@ -33,7 +33,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.model.formatTrackSpec
@@ -95,8 +101,32 @@ fun ResponsiveTrackArtwork(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLokalPalette.current
+    val context = LocalContext.current
     val tint = remember(seed, palette.accent) { ambientColorForSeed(seed, palette.accent) }
     val shape = RoundedCornerShape(cornerRadius)
+    val request = remember(artworkUri, context) {
+        if (artworkUri.isNullOrBlank()) null
+        else ImageRequest.Builder(context)
+            .data(artworkUri)
+            .memoryCacheKey(artworkUri)
+            .diskCacheKey(artworkUri)
+            .crossfade(false)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(model = request)
+    var lastGoodPainter by remember { mutableStateOf<Painter?>(null) }
+    LaunchedEffect(painter.state) {
+        val st = painter.state
+        if (st is AsyncImagePainter.State.Success) {
+            lastGoodPainter = st.painter
+        }
+    }
+    val activePainter = when {
+        painter.state is AsyncImagePainter.State.Success -> painter
+        request != null && painter.state is AsyncImagePainter.State.Loading && lastGoodPainter != null -> lastGoodPainter
+        else -> null
+    }
+
     Box(
         modifier = modifier
             .clip(shape)
@@ -112,15 +142,16 @@ fun ResponsiveTrackArtwork(
             .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.14f), shape) else m },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Default.Album,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.55f),
-            modifier = Modifier.fillMaxSize(0.34f)
-        )
-        if (!artworkUri.isNullOrBlank()) {
-            AsyncImage(
-                model = artworkUri,
+        if (activePainter == null) {
+            Icon(
+                imageVector = Icons.Default.Album,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxSize(0.34f)
+            )
+        } else {
+            Image(
+                painter = activePainter,
                 contentDescription = null,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()

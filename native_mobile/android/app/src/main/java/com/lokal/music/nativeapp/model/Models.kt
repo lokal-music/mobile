@@ -161,6 +161,7 @@ data class LyricsLine(
     val endMs: Long?,
     val text: String,
     val words: List<LyricsWord>,
+    val isBacking: Boolean = false,
     val translation: String? = null,
     val romanization: String? = null
 )
@@ -320,6 +321,24 @@ data class OnlineAlbumPage(
 data class AccountTransferResult(
     val imported: List<String>,
     val count: Int
+)
+
+data class MusicVideoMatch(
+    val videoId: String?,
+    val thumbnailUrl: String?,
+    val cached: Boolean
+)
+
+data class LyricsSearchCandidate(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationSec: Int,
+    val synced: Boolean,
+    val provider: String,
+    val syncedLyrics: String?,
+    val plainLyrics: String?
 )
 
 sealed interface DetailDestination {

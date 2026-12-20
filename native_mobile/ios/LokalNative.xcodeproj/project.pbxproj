@@ -25,6 +25,7 @@
 		AA0100160001000100010001 /* YouRecapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200180001000100010001 /* YouRecapView.swift */; };
 		AA0100170001000100010001 /* SourcesAndAccountsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200190001000100010001 /* SourcesAndAccountsView.swift */; };
 		AA0100180001000100010001 /* MusicDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200200001000100010001 /* MusicDetailView.swift */; };
+		AA0100190001000100010001 /* ArtistCredits.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200210001000100010001 /* ArtistCredits.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -49,6 +50,7 @@
 		AA0200180001000100010001 /* YouRecapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouRecapView.swift; sourceTree = "<group>"; };
 		AA0200190001000100010001 /* SourcesAndAccountsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesAndAccountsView.swift; sourceTree = "<group>"; };
 		AA0200200001000100010001 /* MusicDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicDetailView.swift; sourceTree = "<group>"; };
+		AA0200210001000100010001 /* ArtistCredits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistCredits.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -89,6 +91,7 @@
 			children = (
 				AA0200010001000100010001 /* Models.swift */,
 				AA0200020001000100010001 /* LokalCoreBridge.swift */,
+				AA0200210001000100010001 /* ArtistCredits.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -223,6 +226,7 @@
 				AA0100160001000100010001 /* YouRecapView.swift in Sources */,
 				AA0100170001000100010001 /* SourcesAndAccountsView.swift in Sources */,
 				AA0100180001000100010001 /* MusicDetailView.swift in Sources */,
+				AA0100190001000100010001 /* ArtistCredits.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -272,7 +276,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 340;
+				CURRENT_PROJECT_VERSION = 350;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -288,7 +292,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/LokalNative/Libraries",
 				);
-				MARKETING_VERSION = 3.4.0;
+				MARKETING_VERSION = 3.5.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-llokal_mobile_core",
@@ -324,7 +328,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 340;
+				CURRENT_PROJECT_VERSION = 350;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -340,7 +344,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/LokalNative/Libraries",
 				);
-				MARKETING_VERSION = 3.4.0;
+				MARKETING_VERSION = 3.5.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-llokal_mobile_core",

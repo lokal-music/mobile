@@ -1,6 +1,6 @@
 [package]
 name = "lokal-mobile-core"
-version = "3.4.0"
+version = "3.5.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Shared headless Rust core for Lokal Native 2.0.2 (Android JNI & iOS C-FFI)"

@@ -1,11 +1,15 @@
 import AVKit
 import SwiftUI
 import UIKit
+import WebKit
 
-/// Floating liquid-glass mini player bar with sideways swipe to skip and upward drag to open.
+/// 1:1 Flutter `KonnektedMiniPlayer` inside `KonnektedDock`:
+/// `58pt` full capsule, circular `40pt` art, `13pt` bold title, `11pt` artist-only subtitle,
+/// Play/Pause · Next · Queue, `2pt` progress bar inset `24pt`, swipe-to-skip & drag-up-to-open.
 struct MiniPlayerBar: View {
     @EnvironmentObject var app: AppState
     var onOpenTap: () -> Void = {}
+    var onOpenQueue: () -> Void = {}
     var onOpenDrag: (CGFloat) -> Void = { _ in }
     var onOpenDragEnd: (CGFloat) -> Void = { _ in }
 
@@ -17,33 +21,63 @@ struct MiniPlayerBar: View {
             let ambient = ambientColorForSeed("\(track.artist):\(track.album)", fallback: accent)
             let progress = app.durationMs > 0 ? min(1.0, max(0.0, Double(app.positionMs) / Double(app.durationMs))) : 0.0
 
-            VStack(spacing: 0) {
-                HStack(spacing: 11) {
+            ZStack(alignment: .bottom) {
+                // Horizontal legibility scrim
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.00),
+                        .init(color: Color.black.opacity(0.31), location: 0.17),
+                        .init(color: Color.black.opacity(0.38), location: 0.55),
+                        .init(color: Color.black.opacity(0.23), location: 1.00)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+
+                HStack(spacing: 10) {
                     TrackArtworkView(
                         urlString: track.artworkUri,
-                        size: 42,
-                        cornerRadius: 10,
+                        size: 40,
+                        cornerRadius: 20,
                         accent: accent,
                         seed: "\(track.artist):\(track.album)"
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white)
                             .lineLimit(1)
-                        Text("\(track.artist) · \(track.qualityTier)")
-                            .font(.system(size: 11))
-                            .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
-                            .lineLimit(1)
+                            .shadow(color: .black.opacity(0.80), radius: 5)
+                        HStack(spacing: 6) {
+                            Text(track.artist)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(Color.white.opacity(0.78))
+                                .lineLimit(1)
+                                .shadow(color: .black.opacity(0.80), radius: 4)
+                            if app.remoteState.connected {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "desktopcomputer")
+                                        .font(.system(size: 9))
+                                    Text(app.remoteState.deviceName)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(accent.opacity(0.15))
+                                .clipShape(Capsule())
+                            }
+                        }
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         app.togglePlayPause()
                     } label: {
                         Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 19, weight: .bold))
-                            .foregroundColor(accent)
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundColor(.white)
                             .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.plain)
@@ -52,28 +86,42 @@ struct MiniPlayerBar: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         app.nextTrack()
                     } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 32, height: 34)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onOpenQueue()
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(width: 32, height: 34)
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .padding(.vertical, 4)
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Color.white.opacity(0.08)
+                        Color.white.opacity(0.06)
                         accent.frame(width: geo.size.width * progress)
                     }
                 }
-                .frame(height: 2.5)
+                .frame(height: 2)
+                .padding(.horizontal, 24)
             }
+            .frame(height: 58)
             .offset(x: horizontalDrag * 0.45)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .liquidGlass(cornerRadius: 20, highlight: app.isPlaying ? ambient : nil)
-            .contentShape(Rectangle())
+            .clipShape(Capsule())
+            .liquidGlass(cornerRadius: 29, highlight: app.isPlaying ? ambient : nil)
+            .contentShape(Capsule())
             .onTapGesture(perform: onOpenTap)
             .gesture(
                 DragGesture(minimumDistance: 12)
@@ -121,8 +169,38 @@ private enum NowPlayingSubSheet: Identifiable {
     }
 }
 
-private enum PlayerOverlayPanel {
-    case none, lyrics, queue
+private enum PlayerOverlayPanel: Equatable {
+    case none, lyrics, queue, share
+}
+
+private struct MusicVideoWebView: UIViewRepresentable {
+    let videoId: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.isOpaque = false
+        web.backgroundColor = .black
+        web.scrollView.isScrollEnabled = false
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if uiView.accessibilityIdentifier == videoId { return }
+        uiView.accessibilityIdentifier = videoId
+        let html = """
+        <!DOCTYPE html><html><head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}iframe{width:100%;height:100%;border:0;}</style>
+        </head><body>
+        <iframe src="https://www.youtube.com/embed/\(videoId)?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
+        </body></html>
+        """
+        uiView.loadHTMLString(html, baseURL: URL(string: "https://app.lokal.mobile.native/"))
+    }
 }
 
 private struct AirPlayRoutePickerView: UIViewRepresentable {
@@ -140,14 +218,27 @@ struct NowPlayingSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    var initialPanel: String? = nil
+    var onConsumeInitialPanel: () -> Void = {}
     var onCollapse: () -> Void = {}
     var onDragDismissStart: () -> Void = {}
     var onDragDismissDelta: (CGFloat) -> Void = { _ in }
     var onDragDismissEnd: (CGFloat) -> Void = { _ in }
     var onOpenDevices: () -> Void = {}
+    var onNavigateToAlbum: (String, String, Int, String?) -> Void = { _, _, _, _ in }
+    var onNavigateToArtist: (String) -> Void = { _ in }
 
     @State private var overlayPanel: PlayerOverlayPanel = .none
     @State private var spaceModeOpen = false
+    @State private var videoStageOpen = false
+    @State private var wasPlayingBeforeVideo = false
+    @State private var showLyricsSourceSheet = false
+    @State private var showLyricsSearchSheet = false
+    @State private var manualLinkExpanded = false
+    @State private var manualHostDraft = ""
+    @State private var manualPinDraft = ""
+    @State private var autoFollowLyrics = true
+    @State private var lyricsResumeToken: UUID = UUID()
     @State private var isDraggingSlider = false
     @State private var dragFraction: Double = 0
     @State private var activeSubSheet: NowPlayingSubSheet? = nil
@@ -271,80 +362,132 @@ struct NowPlayingSheet: View {
                     .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
 
                     if let track = track {
-                        if overlayPanel == .lyrics {
-                            overlayHeader(track: track, accent: accent)
-                            karaokeLyricsStage(track: track, accent: accent)
-                                .frame(maxHeight: .infinity)
-                        } else if overlayPanel == .queue {
-                            overlayHeader(track: track, accent: accent)
-                            upNextStage(accent: accent)
-                                .frame(maxHeight: .infinity)
-                        } else {
-                            if !isFullscreenCover {
-                                coverStage(track: track, accent: accent, ambient: ambient)
-                                    .frame(maxHeight: .infinity)
+                        Group {
+                            if overlayPanel == .lyrics {
+                                VStack(spacing: 8) {
+                                    overlayHeader(track: track, accent: accent)
+                                    karaokeLyricsStage(track: track, accent: accent)
+                                        .frame(maxHeight: .infinity)
+                                }
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            } else if overlayPanel == .queue {
+                                VStack(spacing: 8) {
+                                    overlayHeader(track: track, accent: accent)
+                                    upNextStage(accent: accent)
+                                        .frame(maxHeight: .infinity)
+                                }
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            } else if overlayPanel == .share {
+                                VStack(spacing: 8) {
+                                    overlayHeader(track: track, accent: accent)
+                                    shareCardStage(track: track, accent: accent)
+                                        .frame(maxHeight: .infinity)
+                                }
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
                             } else {
-                                Spacer()
-                            }
+                                VStack(spacing: 10) {
+                                    if !isFullscreenCover {
+                                        coverStage(track: track, accent: accent, ambient: ambient)
+                                            .frame(maxHeight: .infinity)
+                                    } else {
+                                        Spacer()
+                                    }
 
-                            // Track Identity + Heart
-                            HStack(alignment: .center) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(track.title)
-                                        .font(.system(size: 23, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    HStack(spacing: 6) {
-                                        Text(track.artist)
-                                            .font(.system(size: 14))
-                                            .foregroundColor(Color.white.opacity(0.72))
-                                            .lineLimit(1)
-                                        Text("·")
-                                            .foregroundColor(Color.white.opacity(0.45))
+                                    // Track Identity + Heart (Clickable title -> Album, split artists -> Individual Artist pages)
+                                    HStack(alignment: .center) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Button {
+                                                if !track.album.isEmpty {
+                                                    onNavigateToAlbum(track.album, track.artist, track.year, track.artworkUri)
+                                                }
+                                            } label: {
+                                                Text(track.title)
+                                                    .font(.system(size: 23, weight: .bold))
+                                                    .foregroundColor(.white)
+                                                    .lineLimit(1)
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            HStack(spacing: 6) {
+                                                let credits = splitArtistCredits(track.artist)
+                                                let displayCredits = credits.isEmpty ? [track.artist] : credits
+                                                ScrollView(.horizontal, showsIndicators: false) {
+                                                    HStack(spacing: 0) {
+                                                        ForEach(Array(displayCredits.enumerated()), id: \.offset) { idx, artistName in
+                                                            if idx > 0 {
+                                                                Text(", ")
+                                                                    .font(.system(size: 14))
+                                                                    .foregroundColor(Color.white.opacity(0.55))
+                                                            }
+                                                            Button {
+                                                                onNavigateToArtist(artistName)
+                                                            } label: {
+                                                                Text(artistName)
+                                                                    .font(.system(size: 14))
+                                                                    .foregroundColor(Color.white.opacity(0.76))
+                                                                    .lineLimit(1)
+                                                            }
+                                                            .buttonStyle(.plain)
+                                                        }
+                                                    }
+                                                }
+                                                Text("·")
+                                                    .foregroundColor(Color.white.opacity(0.45))
+                                                if videoStageOpen {
+                                                    Text("VIDEO")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                        .tracking(0.6)
+                                                        .foregroundColor(Color.white.opacity(0.88))
+                                                } else {
+                                                    Button {
+                                                        activeSubSheet = .signalPath
+                                                    } label: {
+                                                        Text(track.hasAtmos ? "DOLBY ATMOS" : track.qualityTier.uppercased())
+                                                            .font(.system(size: 9, weight: .bold))
+                                                            .foregroundColor(track.hasAtmos ? accent : Color.white.opacity(0.90))
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .overlay(
+                                                                RoundedRectangle(cornerRadius: 4)
+                                                                    .stroke(track.hasAtmos ? accent.opacity(0.7) : Color.white.opacity(0.35), lineWidth: 0.75)
+                                                            )
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                        Spacer()
                                         Button {
-                                            activeSubSheet = .signalPath
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) {
+                                                app.toggleLike(track.id)
+                                            }
                                         } label: {
-                                            Text(track.hasAtmos ? "DOLBY ATMOS" : track.qualityTier.uppercased())
-                                                .font(.system(size: 9, weight: .bold))
-                                                .foregroundColor(track.hasAtmos ? accent : Color.white.opacity(0.90))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 4)
-                                                        .stroke(track.hasAtmos ? accent.opacity(0.7) : Color.white.opacity(0.35), lineWidth: 0.75)
-                                                )
+                                            Image(systemName: track.liked ? "heart.fill" : "heart")
+                                                .font(.system(size: 21))
+                                                .foregroundColor(track.liked ? accent : Color.white.opacity(0.85))
+                                                .frame(width: 40, height: 40)
+                                                .background(Color.white.opacity(0.09))
+                                                .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                                                .clipShape(Circle())
                                         }
                                         .buttonStyle(.plain)
                                     }
-                                }
-                                Spacer()
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) {
-                                        app.toggleLike(track.id)
-                                    }
-                                } label: {
-                                    Image(systemName: track.liked ? "heart.fill" : "heart")
-                                        .font(.system(size: 21))
-                                        .foregroundColor(track.liked ? accent : Color.white.opacity(0.85))
-                                        .frame(width: 40, height: 40)
-                                        .background(Color.white.opacity(0.09))
-                                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
-                                        .clipShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 22)
-                            .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
+                                    .padding(.horizontal, 22)
+                                    .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
 
-                            // Transport Deck + Unboxed Volume Slider
-                            VStack(spacing: 10) {
-                                transportDeck(accent: accent)
-                                unboxedVolumeBar()
+                                    // Transport Deck + Unboxed Volume Slider
+                                    VStack(spacing: 10) {
+                                        transportDeck(accent: accent)
+                                        unboxedVolumeBar()
+                                    }
+                                    .padding(.horizontal, 22)
+                                    .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
+                                }
+                                .transition(.opacity)
                             }
-                            .padding(.horizontal, 22)
-                            .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
                         }
+                        .animation(.easeInOut(duration: 0.26), value: overlayPanel)
 
                         // Unboxed horizontal scrollable pill-strip footer (NO outer background box)
                         footerPillStrip(accent: accent)
@@ -397,7 +540,33 @@ struct NowPlayingSheet: View {
                 outputAndCastSheet(accent: accent)
             }
         }
-        .onAppear { app.refreshOutputRoute() }
+        .onAppear {
+            app.refreshOutputRoute()
+            prefetchAdjacentCovers()
+            if initialPanel == "queue" {
+                overlayPanel = .queue
+                onConsumeInitialPanel()
+            } else if initialPanel == "lyrics" {
+                overlayPanel = .lyrics
+                onConsumeInitialPanel()
+            }
+        }
+        .onChange(of: app.currentIndex) { _ in
+            prefetchAdjacentCovers()
+            if videoStageOpen {
+                videoStageOpen = false
+                wasPlayingBeforeVideo = false
+            }
+        }
+        .onChange(of: initialPanel) { panel in
+            if panel == "queue" {
+                overlayPanel = .queue
+                onConsumeInitialPanel()
+            } else if panel == "lyrics" {
+                overlayPanel = .lyrics
+                onConsumeInitialPanel()
+            }
+        }
         .onChange(of: app.isPlaying) { playing in
             guard playing, app.artworkStyle == .rotatingCD, !reduceMotion else { return }
             withAnimation(.linear(duration: 11).repeatForever(autoreverses: false)) {
@@ -453,12 +622,82 @@ struct NowPlayingSheet: View {
         .padding(.horizontal, 20)
     }
 
+    private func prefetchAdjacentCovers() {
+        let q = app.queue
+        let idx = app.currentIndex
+        let urls = [idx - 1, idx, idx + 1, idx + 2].compactMap { i -> String? in
+            guard i >= 0 && i < q.count else { return nil }
+            return q[i].artworkUri
+        }
+        LokalImageCache.shared.prefetch(urls: urls)
+    }
+
+    private func closeVideoStage() {
+        if videoStageOpen {
+            videoStageOpen = false
+            app.resumeAfterVideo(wasPlayingBeforeVideo)
+            wasPlayingBeforeVideo = false
+        }
+    }
+
     @ViewBuilder
     private func coverStage(track: Track, accent: Color, ambient: Color) -> some View {
         GeometryReader { geo in
             let side = min(geo.size.width - 44, geo.size.height - 16, 350)
+            let adjacentTrack: Track? = {
+                if artworkDragX < -10 && app.currentIndex + 1 < app.queue.count {
+                    return app.queue[app.currentIndex + 1]
+                } else if artworkDragX > 10 && app.currentIndex - 1 >= 0 {
+                    return app.queue[app.currentIndex - 1]
+                }
+                return nil
+            }()
+
             ZStack {
-                if app.artworkStyle == .rotatingCD {
+                if videoStageOpen, let vid = app.matchedMusicVideoId {
+                    ZStack(alignment: .topTrailing) {
+                        MusicVideoWebView(videoId: vid)
+                            .frame(width: geo.size.width - 16, height: (geo.size.width - 16) * 9 / 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        HStack(spacing: 8) {
+                            if let url = URL(string: "https://www.youtube.com/watch?v=\(vid)") {
+                                Link(destination: url) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.black.opacity(0.65))
+                                        .clipShape(Circle())
+                                }
+                            }
+                            Button { closeVideoStage() } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 28, height: 28)
+                                    .background(Color.black.opacity(0.65))
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(10)
+                    }
+                } else {
+                    if let adj = adjacentTrack {
+                        let sideSign: CGFloat = artworkDragX < 0 ? 1 : -1
+                        ResponsiveTrackArtworkView(
+                            urlString: adj.artworkUri,
+                            cornerRadius: 18,
+                            accent: accent,
+                            seed: "\(adj.artist):\(adj.album)",
+                            showBorder: true
+                        )
+                        .frame(width: side, height: side)
+                        .offset(x: artworkDragX * 0.45 + sideSign * side * 0.96)
+                        .opacity(0.85)
+                    }
+
+                    if app.artworkStyle == .rotatingCD {
                     ZStack {
                         ResponsiveTrackArtworkView(
                             urlString: track.artworkUri,
@@ -495,6 +734,7 @@ struct NowPlayingSheet: View {
                     .scaleEffect(app.isPlaying || reduceMotion ? 1.0 : 0.93)
                     .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
                     .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78), value: app.isPlaying)
+                }
                 }
 
                 if showLikeBurst {
@@ -595,35 +835,49 @@ struct NowPlayingSheet: View {
 
     private func footerPillStrip(accent: Color) -> some View {
         let sleepLabel = app.sleepTimerRemainingSec.map { "\(($0 + 59) / 60)m" } ?? "Sleep"
+        let hasVideo = app.matchedMusicVideoId != nil
         return GeometryReader { geo in
             let chipWidth = max(68, (geo.size.width - 36 - 24) / 4)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    footerPill(icon: "list.bullet", label: "Queue", active: overlayPanel == .queue, accent: accent, width: chipWidth) {
+                    // Exact first 4 footer pills: Queue · Lyrics · Space · Share (Output removed — lives in centered top pill)
+                    footerPill(icon: "list.bullet", label: "Queue", active: !videoStageOpen && overlayPanel == .queue, accent: accent, width: chipWidth) {
                         overlayPanel = overlayPanel == .queue ? .none : .queue
                     }
-                    footerPill(icon: "quote.bubble", label: "Lyrics", active: overlayPanel == .lyrics, accent: accent, width: chipWidth) {
+                    footerPill(icon: "quote.bubble", label: "Lyrics", active: !videoStageOpen && overlayPanel == .lyrics, accent: accent, width: chipWidth) {
                         overlayPanel = overlayPanel == .lyrics ? .none : .lyrics
                         if overlayPanel == .lyrics, app.lyricsDocument == nil, let t = app.currentTrack {
                             app.loadLyrics(for: t)
                         }
                     }
-                    footerPill(icon: "slider.vertical.3", label: app.eqEnabled ? "EQ*" : "EQ", active: app.eqEnabled, accent: accent, width: chipWidth) {
-                        activeSubSheet = .eq
+                    footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent, width: chipWidth) {
+                        if app.hasSyncedLyrics {
+                            closeVideoStage()
+                            spaceModeOpen = true
+                        } else if let t = app.currentTrack {
+                            overlayPanel = .lyrics
+                            app.loadLyrics(for: t, forceNetwork: true)
+                        }
+                    }
+                    footerPill(icon: "square.and.arrow.up", label: "Share", active: !videoStageOpen && overlayPanel == .share, accent: accent, width: chipWidth) {
+                        overlayPanel = overlayPanel == .share ? .none : .share
+                    }
+                    if hasVideo || videoStageOpen {
+                        footerPill(icon: videoStageOpen ? "opticaldisc" : "video", label: videoStageOpen ? "Audio" : "Video", active: videoStageOpen, accent: accent, width: chipWidth) {
+                            if videoStageOpen {
+                                closeVideoStage()
+                            } else {
+                                overlayPanel = .none
+                                wasPlayingBeforeVideo = app.pauseForVideo()
+                                videoStageOpen = true
+                            }
+                        }
                     }
                     footerPill(icon: "moon.zzz.fill", label: sleepLabel, active: app.sleepTimerRemainingSec != nil, accent: accent, width: chipWidth) {
                         activeSubSheet = .sleepTimer
                     }
-                    if app.hasSyncedLyrics {
-                        footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent, width: chipWidth) {
-                            spaceModeOpen = true
-                        }
-                    }
-                    footerPill(icon: "speedometer", label: String(format: "%.2g×", app.playbackSpeed), active: abs(app.playbackSpeed - 1.0) > 0.01, accent: accent, width: chipWidth) {
-                        activeSubSheet = .speed
-                    }
-                    footerPill(icon: "airplayaudio", label: "Output", active: app.activeCastDevice != nil || app.remoteState.connected, accent: accent, width: chipWidth) {
-                        activeSubSheet = .output
+                    footerPill(icon: "slider.vertical.3", label: app.eqEnabled ? "EQ*" : "EQ", active: app.eqEnabled, accent: accent, width: chipWidth) {
+                        activeSubSheet = .eq
                     }
                 }
                 .padding(.horizontal, 18)
@@ -684,78 +938,280 @@ struct NowPlayingSheet: View {
     }
 
     @ViewBuilder
-    private func karaokeLyricsStage(track: Track, accent: Color) -> some View {
-        if app.lyricsLoading {
-            VStack { Spacer(); ProgressView().tint(accent); Spacer() }
-        } else if let doc = app.lyricsDocument, (!doc.lines.isEmpty || !doc.plainText.isEmpty) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("\(doc.provider.uppercased()) · \(doc.wordSynced ? "WORD-SYNCED" : doc.synced ? "SYNCED" : "PLAIN")")
-                        .font(.system(size: 10, weight: .heavy))
-                        .tracking(1)
-                        .foregroundColor(.cyan)
-                    Spacer()
-                    Text("Tap line to seek")
-                        .font(.system(size: 11))
-                        .foregroundColor(Color.white.opacity(0.48))
-                }
-                .padding(.horizontal, 22)
-
-                if !doc.lines.isEmpty {
-                    ScrollViewReader { proxy in
-                        ScrollView(showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 18) {
-                                ForEach(Array(doc.lines.enumerated()), id: \.offset) { idx, line in
-                                    let isCur = idx == app.activeLyricLineIndex
-                                    Text(line.text)
-                                        .font(.system(size: isCur ? 24 : 18, weight: isCur ? .heavy : .semibold))
-                                        .foregroundColor(isCur ? .white : Color.white.opacity(0.38))
-                                        .id(idx)
-                                        .onTapGesture { app.seek(to: line.startMs) }
-                                }
-                            }
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 28)
-                        }
-                        .onChange(of: app.activeLyricLineIndex) { newIdx in
-                            if let idx = newIdx {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85)) {
-                                    proxy.scrollTo(idx, anchor: .center)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    ScrollView {
-                        Text(doc.plainText)
-                            .font(.system(size: 17))
-                            .foregroundColor(.white.opacity(0.9))
-                            .padding(22)
+    private func shareCardStage(track: Track, accent: Color) -> some View {
+        let quote = app.lyricsDocument?.lines.first(where: { $0.startMs <= app.positionMs })?.text ?? "\(track.title) — \(track.album)"
+        VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    TrackArtworkView(urlString: track.artworkUri, size: 50, cornerRadius: 10, accent: accent, seed: track.album)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.system(size: 13))
+                            .foregroundColor(Color.white.opacity(0.70))
+                            .lineLimit(1)
                     }
                 }
-            }
-        } else {
-            VStack(spacing: 12) {
-                Spacer()
-                Image(systemName: "quote.bubble")
-                    .font(.system(size: 40))
-                    .foregroundColor(.gray)
-                Text("No lyrics cached yet")
-                    .font(.system(size: 18, weight: .bold))
+                Text("“\(quote)”")
+                    .font(.system(size: 20, weight: .bold))
                     .foregroundColor(.white)
-                Button {
-                    app.loadLyrics(for: track, forceNetwork: true)
-                } label: {
-                    Text("Fetch Online Lyrics")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 11)
-                        .background(accent)
-                        .clipShape(Capsule())
+                Divider().background(Color.white.opacity(0.14))
+                HStack {
+                    Text("LOKAL STUDIO")
+                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                        .foregroundColor(Color.white.opacity(0.55))
+                    Spacer()
+                    Text(track.qualityTier.uppercased())
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(Color.white.opacity(0.55))
                 }
-                Spacer()
             }
+            .padding(18)
+            .background(Color.white.opacity(0.08))
+            .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.16), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+            .padding(.horizontal, 22)
+
+            Button {
+                UIPasteboard.general.string = "“\(quote)” — \(track.title) by \(track.artist) (via Lokal)"
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Text("Copy Share Card Quote")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+                    .background(accent)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .padding(.top, 18)
+    }
+
+    @ViewBuilder
+    private func karaokeLyricsStage(track: Track, accent: Color) -> some View {
+        let doc = app.lyricsDocument
+        let timingLabel: String = {
+            guard let doc else { return "Not found" }
+            if doc.wordSynced { return "Syllable" }
+            if doc.synced { return "Line" }
+            return "Plain"
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            // 1:1 Flutter Lyrics Header
+            HStack {
+                Text("Lyrics")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.60))
+                Spacer()
+                HStack(spacing: 4) {
+                    if app.hasSyncedLyrics {
+                        Button { spaceModeOpen = true } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 15))
+                                .foregroundColor(Color.white.opacity(0.78))
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button { showLyricsSourceSheet = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 14))
+                            Text(timingLabel)
+                                .font(.system(size: 12))
+                        }
+                        .foregroundColor(Color.white.opacity(0.80))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        app.showLyricsTranslation.toggle()
+                        if app.showLyricsTranslation { app.showLyricsRomanization = false }
+                    } label: {
+                        Image(systemName: "globe")
+                            .font(.system(size: 16))
+                            .foregroundColor(app.showLyricsTranslation ? accent : Color.white.opacity(0.65))
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        app.showLyricsRomanization.toggle()
+                        if app.showLyricsRomanization { app.showLyricsTranslation = false }
+                    } label: {
+                        Image(systemName: "textformat.abc")
+                            .font(.system(size: 16))
+                            .foregroundColor(app.showLyricsRomanization ? accent : Color.white.opacity(0.65))
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    Button { showLyricsSearchSheet = true } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15))
+                            .foregroundColor(Color.white.opacity(0.78))
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 22)
+
+            if app.lyricsLoading && doc == nil {
+                VStack { Spacer(); ProgressView().tint(.white); Spacer() }
+                    .frame(maxWidth: .infinity)
+            } else if let doc, !doc.lines.isEmpty && doc.synced {
+                let activeIdx = app.activeLyricLineIndex ?? -1
+                let firstStart = doc.lines[0].startMs
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 26) {
+                            if firstStart > 1500 && app.positionMs < firstStart {
+                                let p = max(0.0, min(1.0, Double(app.positionMs) / Double(firstStart)))
+                                HStack(spacing: 10) {
+                                    ForEach(0..<3, id: \.self) { k in
+                                        let a = 0.28 + 0.72 * max(0.0, min(1.0, p * 3.0 - Double(k)))
+                                        Circle()
+                                            .fill(Color.white.opacity(a))
+                                            .frame(width: 14, height: 14)
+                                    }
+                                }
+                                .padding(.bottom, 4)
+                            }
+
+                            ForEach(Array(doc.lines.enumerated()), id: \.offset) { idx, line in
+                                let d = activeIdx >= 0 ? abs(idx - activeIdx) : idx
+                                let op: Double = d == 0 ? 1.0 : (d == 1 ? 0.34 : max(0.16, 0.34 - 0.18 * min(1.0, Double(d - 1) / 3.0)))
+                                let sc: CGFloat = 1.0 - 0.10 * CGFloat(min(1, d))
+                                let blurR: CGFloat = d > 1 ? min(2.8, CGFloat(d - 1) * 0.9) : 0
+
+                                Group {
+                                    if line.isBacking {
+                                        Text(line.text)
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundColor(Color.white.opacity(0.85))
+                                    } else {
+                                        Text(line.text)
+                                            .font(.system(size: 31, weight: .heavy))
+                                            .foregroundColor(.white)
+                                    }
+                                }
+                                .multilineTextAlignment(.leading)
+                                .scaleEffect(sc, anchor: .leading)
+                                .opacity(op)
+                                .blur(radius: blurR)
+                                .id(idx)
+                                .onTapGesture {
+                                    autoFollowLyrics = true
+                                    app.seek(to: line.startMs)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.top, 56)
+                        .padding(.bottom, 140)
+                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 6).onChanged { _ in
+                            autoFollowLyrics = false
+                            let tok = UUID()
+                            lyricsResumeToken = tok
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                                if lyricsResumeToken == tok { autoFollowLyrics = true }
+                            }
+                        }
+                    )
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.00),
+                                .init(color: .black, location: 0.07),
+                                .init(color: .black, location: 0.90),
+                                .init(color: .clear, location: 1.00)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .onChange(of: app.activeLyricLineIndex) { newIdx in
+                        if autoFollowLyrics, let idx = newIdx {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.30)) {
+                                proxy.scrollTo(idx, anchor: UnitPoint(x: 0, y: 0.28))
+                            }
+                        }
+                    }
+                }
+            } else if let doc, !doc.plainText.isEmpty {
+                ScrollView {
+                    Text(doc.plainText)
+                        .font(.system(size: 26, weight: .heavy))
+                        .foregroundColor(.white)
+                        .lineSpacing(8)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 24)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    Spacer()
+                    Text("No lyrics found")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(Color.white.opacity(0.85))
+                    Button { showLyricsSearchSheet = true } label: {
+                        Label("Search online", systemImage: "magnifyingglass")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 11)
+                            .background(Color.white.opacity(0.16))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .sheet(isPresented: $showLyricsSourceSheet) {
+            NavigationView {
+                List {
+                    Section {
+                        Button("Refresh search") {
+                            app.loadLyricsFromProvider(for: track, provider: app.lyricsProviderOverride, forceRefresh: true)
+                            showLyricsSourceSheet = false
+                        }
+                    }
+                    Section("Source") {
+                        ForEach([("auto", "Automatic"), ("betterlyrics", "BetterLyrics"), ("lyricsplus", "LyricsPlus"), ("lrclib", "LRCLIB")], id: \.0) { pid, label in
+                            Button {
+                                app.loadLyricsFromProvider(for: track, provider: pid, forceRefresh: true)
+                                showLyricsSourceSheet = false
+                            } label: {
+                                HStack {
+                                    Text(label)
+                                    Spacer()
+                                    if app.lyricsProviderOverride == pid {
+                                        Image(systemName: "checkmark.circle.fill").foregroundColor(accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Lyrics source")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .preferredColorScheme(.dark)
+            .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showLyricsSearchSheet) {
+            OnlineLyricsSearchSheetView(track: track, accent: accent)
+                .environmentObject(app)
         }
     }
 
@@ -935,67 +1391,91 @@ struct NowPlayingSheet: View {
         }
     }
 
+    /// 1:1 Flutter Full Player 3-Dots Menu (`SongActionsBottomSheet(nowPlaying: true, hideMediaActions: true)`)
     @ViewBuilder
     private func moreOptionsSheet(accent: Color) -> some View {
-        NavigationView {
-            List {
-                Section {
-                    Button {
-                        activeSubSheet = .output
-                    } label: {
-                        Label("Cast & Audio Output · \(activeDeviceLabel)", systemImage: "airplayaudio")
+        if let track = app.currentTrack {
+            let isLocal = !track.isRemoteStream && !track.uri.lowercased().hasPrefix("http")
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 14) {
+                    TrackArtworkView(urlString: track.artworkUri, size: 52, cornerRadius: 8, accent: accent, seed: track.album)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text("\(track.artist) · \(track.album)")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color.white.opacity(0.62))
+                            .lineLimit(1)
                     }
-                    Button {
-                        activeSubSheet = .signalPath
-                    } label: {
-                        Label("Signal Path Telemetry", systemImage: "waveform.path.ecg")
-                    }
-                    Button {
-                        activeSubSheet = .eq
-                    } label: {
-                        Label("10-Band Graphic EQ", systemImage: "slider.vertical.3")
-                    }
+                    Spacer()
                 }
+                .padding(.horizontal, 24)
+                .padding(.top, 20)
+                .padding(.bottom, 12)
 
-                Section("Appearance") {
-                    ForEach(PlayerArtworkStyle.allCases) { style in
-                        Button {
-                            app.setArtworkStyle(style)
-                            activeSubSheet = nil
-                        } label: {
-                            HStack {
-                                Text(style.label)
-                                Spacer()
-                                if app.artworkStyle == style {
-                                    Image(systemName: "checkmark").foregroundColor(accent)
-                                }
-                            }
-                        }
-                    }
-                }
+                Divider().background(Color.white.opacity(0.10))
 
-                if let track = app.currentTrack {
-                    Section("Playback") {
-                        Button {
-                            app.playSmartShuffled(app.tracks, source: "Radio: \(track.title)")
+                VStack(spacing: 0) {
+                    if isLocal && app.remoteState.connected {
+                        moreRow(icon: "paperplane.fill", label: "Send to desktop") {
+                            app.handoffPushToDesktop()
                             activeSubSheet = nil
-                        } label: {
-                            Label("Start Local Radio", systemImage: "dot.radiowaves.left.and.right")
-                        }
-                        Button {
-                            app.addToQueue(track)
-                            activeSubSheet = nil
-                        } label: {
-                            Label("Add to Queue", systemImage: "text.append")
                         }
                     }
+                    moreRow(icon: "dot.radiowaves.left.and.right", label: "Start radio") {
+                        app.playSmartShuffled(app.tracks, source: "Radio: \(track.title)")
+                        activeSubSheet = nil
+                    }
+                    moreRow(
+                        icon: track.liked ? "heart.fill" : "heart",
+                        label: track.liked ? "Unlike" : "Like",
+                        tint: track.liked ? accent : nil
+                    ) {
+                        app.toggleLike(track.id)
+                        activeSubSheet = nil
+                    }
+                    moreRow(icon: "text.badge.plus", label: "Add to a playlist") {
+                        activeSubSheet = nil
+                    }
+                    if isLocal {
+                        moreRow(icon: "square.and.arrow.up", label: "Share") {
+                            UIPasteboard.general.string = "\(track.title) — \(track.artist)"
+                            activeSubSheet = nil
+                        }
+                    }
+                    moreRow(icon: "rectangle.stack", label: "Share as card") {
+                        activeSubSheet = nil
+                        overlayPanel = .share
+                    }
                 }
+                .padding(.vertical, 6)
+                Spacer(minLength: 16)
             }
-            .navigationTitle("More Options")
-            .navigationBarTitleDisplayMode(.inline)
+            .background(app.accentTheme.cardColor.ignoresSafeArea())
+            .preferredColorScheme(.dark)
+            .presentationDetents([.medium])
         }
-        .preferredColorScheme(.dark)
-        .presentationDetents([.medium, .large])
+    }
+
+    private func moreRow(icon: String, label: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(systemName: icon)
+                    .font(.system(size: 19))
+                    .foregroundColor(tint ?? Color.white.opacity(0.70))
+                    .frame(width: 24)
+                Text(label)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(.white)
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -1089,24 +1569,121 @@ struct NowPlayingSheet: View {
                     }
                 }
 
-                Text("Note: Google Home / Chromecast SDK discovery is Android-only on native builds; iOS uses AirPlay, Sonos, and DLNA.")
-                    .font(.system(size: 11))
-                    .foregroundColor(.gray)
+                // Inline Lokal Link · Desktop (sole home of Lokal Link now — removed from You page)
+                Divider().background(Color.white.opacity(0.12))
+                Text("LOKAL LINK · DESKTOP")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundColor(accent)
 
-                Button {
-                    activeSubSheet = nil
-                    onCollapse()
-                    onOpenDevices()
-                } label: {
-                    Label("Open Devices & Lokal Link", systemImage: "hifispeaker.2.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(accent)
-                        .clipShape(Capsule())
+                if app.remoteState.connected {
+                    VStack(spacing: 10) {
+                        HStack {
+                            Image(systemName: "desktopcomputer")
+                                .foregroundColor(accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.remoteState.deviceName)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(.white)
+                                Text("Connected over LAN")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.gray)
+                            }
+                            Spacer()
+                            Button("Disconnect") { app.disconnectDesktop() }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.red)
+                        }
+                        HStack(spacing: 8) {
+                            Button { app.handoffPushToDesktop() } label: {
+                                Text("Send to Desktop")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(accent)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button { app.handoffPullToPhone() } label: {
+                                Text("Pull to Phone")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Color.white.opacity(0.10))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(12)
+                    .obsidianCard(cornerRadius: 14, fill: app.accentTheme.cardColor)
+                } else {
+                    if app.discoveredDevices.isEmpty {
+                        Text("Scanning Wi-Fi for Lokal Desktop peers…")
+                            .font(.system(size: 12))
+                            .foregroundColor(.gray)
+                    } else {
+                        ForEach(app.discoveredDevices) { peer in
+                            HStack {
+                                Image(systemName: "desktopcomputer")
+                                    .foregroundColor(.white)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(peer.name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.white)
+                                    Text(peer.host)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.gray)
+                                }
+                                Spacer()
+                                Button("Connect") {
+                                    app.connectDesktop(hostOrUrl: peer.baseUrl, pin: manualPinDraft.isEmpty ? nil : manualPinDraft)
+                                }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(accent)
+                            }
+                            .padding(12)
+                            .obsidianCard(cornerRadius: 14, fill: app.accentTheme.cardColor)
+                        }
+                    }
+
+                    Button {
+                        manualLinkExpanded.toggle()
+                    } label: {
+                        Label(manualLinkExpanded ? "Hide manual IP / PIN" : "Pair with IP / PIN", systemImage: "pencil")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(accent)
+                    }
+                    .buttonStyle(.plain)
+
+                    if manualLinkExpanded {
+                        VStack(spacing: 8) {
+                            TextField("192.168.1.42:47831", text: $manualHostDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .autocorrectionDisabled()
+                            TextField("PIN (optional)", text: $manualPinDraft)
+                                .textFieldStyle(.roundedBorder)
+                            Button {
+                                let clean = manualHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !clean.isEmpty {
+                                    app.connectDesktop(hostOrUrl: clean, pin: manualPinDraft.isEmpty ? nil : manualPinDraft)
+                                }
+                            } label: {
+                                Text("Connect Desktop")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(accent)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(12)
+                        .obsidianCard(cornerRadius: 14, fill: app.accentTheme.cardColor)
+                    }
                 }
-                .buttonStyle(.plain)
             }
             .padding(20)
         }
@@ -1320,5 +1897,89 @@ struct NowPlayingSheet: View {
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .presentationDetents([.height(210)])
+    }
+}
+
+private struct OnlineLyricsSearchSheetView: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) private var dismiss
+    let track: Track
+    let accent: Color
+
+    @State private var titleQuery: String = ""
+    @State private var artistQuery: String = ""
+    @State private var results: [LyricsSearchCandidate] = []
+    @State private var searching: Bool = false
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 10) {
+                TextField("Title", text: $titleQuery)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Artist", text: $artistQuery)
+                    .textFieldStyle(.roundedBorder)
+                Button {
+                    runSearch()
+                } label: {
+                    Text("Search")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                if searching {
+                    Spacer()
+                    ProgressView().tint(accent)
+                    Spacer()
+                } else {
+                    List(results) { cand in
+                        Button {
+                            app.applyLyricsCandidate(for: track, candidate: cand)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(cand.title)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text("\(cand.artist) · \(cand.album)")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.gray)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Text(cand.synced ? "SYNCED" : "PLAIN")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cand.synced ? accent : .gray)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .padding(16)
+            .navigationTitle("Search online lyrics")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                titleQuery = track.title
+                artistQuery = track.artist
+                runSearch()
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func runSearch() {
+        searching = true
+        app.searchLyricsOnline(query: "\(artistQuery) \(titleQuery)", artist: artistQuery, title: titleQuery) { list in
+            results = list
+            searching = false
+        }
     }
 }

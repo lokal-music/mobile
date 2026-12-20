@@ -8,8 +8,10 @@ struct ContentView: View {
     @State private var showDevicesSheet: Bool = false
     @State private var showSettingsSheet: Bool = false
     @State private var detailStack: [DetailDestination] = []
+    @State private var initialPlayerPanel: String? = nil
     @State private var sheetProgress: CGFloat = 0
     @State private var draggingSheet: Bool = false
+    @Namespace private var dockNamespace
 
     private let mainTabs: [(id: Int, label: String, icon: String)] = [
         (0, "Home", "house.fill"),
@@ -67,10 +69,11 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(app.accentTheme.backgroundColor.ignoresSafeArea())
 
-                // Full-screen Album / Artist Detail Overlay (1:1 Flutter LokalMusicDetailPage)
+                // Full-screen Edge-to-Edge Album / Artist Detail Overlay (1:1 Flutter LokalMusicDetailPage)
                 if let top = detailStack.last {
                     MusicDetailView(
                         destination: top,
+                        topSafeAreaInset: geo.safeAreaInsets.top,
                         onBack: {
                             if !detailStack.isEmpty { detailStack.removeLast() }
                         },
@@ -80,6 +83,7 @@ struct ContentView: View {
                     )
                     .environmentObject(app)
                     .id(top.id)
+                    .ignoresSafeArea(edges: .top)
                     .transition(.move(edge: .trailing))
                     .zIndex(2)
                 }
@@ -88,7 +92,14 @@ struct ContentView: View {
                 VStack(spacing: 8) {
                     if app.currentTrack != nil {
                         MiniPlayerBar(
-                            onOpenTap: { setSheetOpen(true, travel: travel) },
+                            onOpenTap: {
+                                initialPlayerPanel = nil
+                                setSheetOpen(true, travel: travel)
+                            },
+                            onOpenQueue: {
+                                initialPlayerPanel = "queue"
+                                setSheetOpen(true, travel: travel)
+                            },
                             onOpenDrag: { upPts in
                                 draggingSheet = true
                                 sheetProgress = max(0, min(1, upPts / travel))
@@ -106,8 +117,8 @@ struct ContentView: View {
 
                     floatingGlassDock(accent: accent)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
                 .zIndex(5)
 
                 // Unified Finger-Driven Full Player Overlay
@@ -119,6 +130,8 @@ struct ContentView: View {
                         .zIndex(9)
 
                     NowPlayingSheet(
+                        initialPanel: initialPlayerPanel,
+                        onConsumeInitialPanel: { initialPlayerPanel = nil },
                         onCollapse: { setSheetOpen(false, travel: travel) },
                         onDragDismissStart: { draggingSheet = true },
                         onDragDismissDelta: { rawDown in
@@ -131,7 +144,26 @@ struct ContentView: View {
                             let shouldClose = sheetProgress < 0.75 || velDown >= 700
                             setSheetOpen(!shouldClose, velocityPts: -velDown, travel: travel)
                         },
-                        onOpenDevices: { showDevicesSheet = true }
+                        onOpenDevices: { showDevicesSheet = true },
+                        onNavigateToAlbum: { title, artist, year, artwork in
+                            setSheetOpen(false, travel: travel)
+                            detailStack.append(.album(
+                                title: title,
+                                artist: artist,
+                                year: year,
+                                collectionId: nil,
+                                artworkUrl: artwork,
+                                initialOnline: true
+                            ))
+                        },
+                        onNavigateToArtist: { artistName in
+                            setSheetOpen(false, travel: travel)
+                            detailStack.append(.artist(
+                                name: artistName,
+                                appleArtistId: nil,
+                                initialOnline: true
+                            ))
+                        }
                     )
                     .environmentObject(app)
                     .clipShape(RoundedRectangle(cornerRadius: 36 * (1 - sheetProgress), style: .continuous))
@@ -163,58 +195,64 @@ struct ContentView: View {
 
     @ViewBuilder
     private func floatingGlassDock(accent: Color) -> some View {
-        let hasDesktop = app.remoteState.connected || !app.discoveredDevices.isEmpty
         let searchActive = selectedTab == 3
 
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 ForEach(mainTabs, id: \.id) { tab in
                     let active = selectedTab == tab.id
                     Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.8)) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                             selectedTab = tab.id
                         }
                     } label: {
-                        VStack(spacing: 2) {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: tab.icon)
-                                    .font(.system(size: 16, weight: .semibold))
-                                if tab.id == 2 && hasDesktop && !active {
-                                    Circle()
-                                        .fill(app.remoteState.connected ? Color.green : accent)
-                                        .frame(width: 6, height: 6)
-                                        .offset(x: 4, y: -2)
-                                }
+                        ZStack {
+                            if active {
+                                Capsule()
+                                    .fill(accent.opacity(0.14))
+                                    .matchedGeometryEffect(id: "dockActivePill", in: dockNamespace)
                             }
-                            Text(tab.label)
-                                .font(.system(size: 10, weight: active ? .semibold : .medium))
+                            VStack(spacing: 2) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 19, weight: .semibold))
+                                Text(tab.label)
+                                    .font(.system(size: 11, weight: active ? .bold : .semibold))
+                            }
+                            .foregroundColor(active ? accent : .white)
+                            .shadow(color: .black.opacity(0.82), radius: 4)
                         }
-                        .foregroundColor(active ? accent : Color(red: 0.62, green: 0.64, blue: 0.72))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(active ? accent.opacity(0.16) : Color.clear)
-                        .clipShape(Capsule())
+                        .frame(height: 50)
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 6)
-            .frame(height: 54)
-            .liquidGlass(cornerRadius: 27)
+            .padding(4)
+            .frame(height: 58)
+            .liquidGlass(cornerRadius: 29)
 
-            // Separate Circular Search Glass Button
+            // Separate 58x58pt Circular Search Glass Button
             Button {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.8)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     selectedTab = 3
                 }
             } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundColor(searchActive ? accent : .white)
-                    .frame(width: 54, height: 54)
-                    .liquidGlass(cornerRadius: 27, highlight: searchActive ? accent : nil)
+                ZStack {
+                    if searchActive {
+                        Circle()
+                            .fill(accent.opacity(0.14))
+                            .padding(4)
+                    }
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(searchActive ? accent : .white)
+                }
+                .frame(width: 58, height: 58)
+                .liquidGlass(cornerRadius: 29, highlight: searchActive ? accent : nil)
             }
             .buttonStyle(.plain)
         }
+        .frame(maxWidth: 560)
     }
 }

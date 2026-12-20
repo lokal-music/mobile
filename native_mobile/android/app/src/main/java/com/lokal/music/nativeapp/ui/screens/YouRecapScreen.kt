@@ -81,7 +81,6 @@ fun YouRecapScreen(
     val context = LocalContext.current
     var statsPeriod by remember { mutableStateOf(YouPeriod.WEEK) }
     var showEditProfile by remember { mutableStateOf(false) }
-    var showLinkSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showMilestonesSheet by remember { mutableStateOf(false) }
     var storyPeriod by remember { mutableStateOf<YouPeriod?>(null) }
@@ -211,57 +210,7 @@ fun YouRecapScreen(
             }
         }
 
-        // 2. LokalDevicesCard
-        item {
-            Spacer(Modifier.height(14.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .lokalSurface(cornerRadius = 18.dp, highlightAccent = state.remoteState.connected)
-                    .clickable { showLinkSheet = true }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (state.remoteState.connected) palette.accent.copy(alpha = 0.16f) else palette.surfaceElevated),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Devices,
-                        contentDescription = null,
-                        tint = if (state.remoteState.connected) palette.accent else palette.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (state.remoteState.connected) state.remoteState.deviceName.ifBlank { "Desktop Connected" } else "Devices & Lokal Link",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = when {
-                            state.remoteState.connected -> "Connected over LAN · Tap to hand off playback"
-                            state.discoveredDevices.isNotEmpty() -> "${state.discoveredDevices.size} device(s) found nearby"
-                            else -> "Find Lokal Desktop on your Wi-Fi"
-                        },
-                        fontSize = 12.sp,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
-            }
-        }
-
-        // 3. RECAP carousel
+        // 2. RECAP carousel
         item {
             YouSectionLabel("RECAP")
             Text(
@@ -676,16 +625,6 @@ fun YouRecapScreen(
         }
     }
 
-    if (showLinkSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showLinkSheet = false },
-            containerColor = palette.surfaceElevated
-        ) {
-            Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.85f)) {
-                LinkDevicesScreen(state = state, controller = controller)
-            }
-        }
-    }
 }
 
 @Composable

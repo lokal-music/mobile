@@ -6,6 +6,16 @@ struct HomeView: View {
     let onOpenRecap: () -> Void
     var onOpenSettings: () -> Void = {}
     @State private var showImporter = false
+    @State private var homeMode: Int = 0 // 0 = Local, 1 = Discovery
+    @State private var selectedSource: String = "ListenBrainz"
+    @State private var showCustomizeSheet = false
+    private let discoverySources = ["ListenBrainz", "YouTube", "Spotify", "Last.fm", "Releases"]
+    private let shelfOptions: [(id: String, label: String)] = [
+        ("mixes", "Mixes for You"),
+        ("albums", "Recommended Albums"),
+        ("artists", "Artists to Follow"),
+        ("radio", "Lossless Radio")
+    ]
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -29,35 +39,76 @@ struct HomeView: View {
 
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
-                // 1:1 Flutter Clean Home Header
+                // 1:1 Flutter Clean Home Header (Local / Discovery pill + Settings wheel; Lokal Link lives solely in Player)
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        Text(greeting)
-                            .font(.system(size: 28, weight: .heavy))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        Spacer()
-                        Button(action: onOpenDevices) {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(desktopConnected ? Color.green : (desktopDiscovered ? accent : Color.gray.opacity(0.6)))
-                                    .frame(width: 7, height: 7)
-                                Image(systemName: "hifispeaker.2.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text(desktopConnected ? String(app.remoteState.deviceName.prefix(10)) : (desktopDiscovered ? "\(app.discoveredDevices.count) LAN" : "Link"))
-                                    .font(.system(size: 11, weight: .bold))
-                                    .lineLimit(1)
+                        HStack(spacing: 3) {
+                            ForEach([(0, "LOCAL"), (1, "DISCOVERY")], id: \.0) { idx, label in
+                                let active = homeMode == idx
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.18)) { homeMode = idx }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 11, weight: active ? .bold : .medium))
+                                        .tracking(0.6)
+                                        .foregroundColor(active ? .white : Color.white.opacity(0.62))
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 36)
+                                        .background(active ? Color.white.opacity(0.14) : Color.clear)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .liquidGlass(cornerRadius: 20, highlight: desktopConnected ? .green : (desktopDiscovered ? accent : nil))
                         }
-                        .buttonStyle(.plain)
+                        .padding(3)
+                        .frame(height: 44)
+                        .liquidGlass(cornerRadius: 22)
+
+                        Spacer()
 
                         LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
                     }
                     .frame(height: 44)
+
+                    Text(greeting)
+                        .font(.system(size: 28, weight: .heavy))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+
+                    if homeMode == 1 {
+                        // Centered thin glass capsule for Discovery sources (long-press any source except Releases to customize feed)
+                        HStack {
+                            Spacer(minLength: 0)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 2) {
+                                    ForEach(discoverySources, id: \.self) { src in
+                                        let active = selectedSource == src
+                                        Text(src)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(active ? .black : Color.white.opacity(0.75))
+                                            .padding(.horizontal, 10)
+                                            .frame(minHeight: 38)
+                                            .background(active ? accent : Color.clear)
+                                            .clipShape(Capsule())
+                                            .contentShape(Capsule())
+                                            .onTapGesture {
+                                                UISelectionFeedbackGenerator().selectionChanged()
+                                                selectedSource = src
+                                            }
+                                            .onLongPressGesture(minimumDuration: 0.45) {
+                                                if src != "Releases" {
+                                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                    showCustomizeSheet = true
+                                                }
+                                            }
+                                    }
+                                }
+                                .padding(3)
+                            }
+                            .liquidGlass(cornerRadius: 22)
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
 
                 // Onboarding OR Hero "Continue Listening / Smart Shuffle All" Banner Card
@@ -256,11 +307,49 @@ struct HomeView: View {
             .padding(.top, 12)
             .padding(.bottom, 165)
         }
+        .refreshable {
+            UISelectionFeedbackGenerator().selectionChanged()
+            app.refreshHome()
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
         .sheet(isPresented: $showImporter) {
             AudioDocumentPicker { urls in
                 app.importAudioFiles(urls)
             }
+        }
+        .sheet(isPresented: $showCustomizeSheet) {
+            NavigationView {
+                List {
+                    Section("Providers") {
+                        ForEach(["listenbrainz", "youtube", "spotify", "lastfm"], id: \.self) { pid in
+                            Toggle(pid.capitalized, isOn: Binding(
+                                get: { app.enabledDiscoveryProviders.contains(pid) },
+                                set: { _ in app.toggleDiscoveryProvider(pid) }
+                            ))
+                            .tint(accent)
+                        }
+                    }
+                    Section("Visible Shelves") {
+                        ForEach(shelfOptions, id: \.id) { shelf in
+                            Toggle(shelf.label, isOn: Binding(
+                                get: { !app.hiddenDiscoveryShelves.contains(shelf.id) },
+                                set: { _ in app.toggleDiscoveryShelf(shelf.id) }
+                            ))
+                            .tint(accent)
+                        }
+                    }
+                }
+                .navigationTitle("Customize \(selectedSource)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showCustomizeSheet = false }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+            .presentationDetents([.medium, .large])
         }
     }
 

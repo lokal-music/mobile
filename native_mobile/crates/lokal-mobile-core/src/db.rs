@@ -201,6 +201,12 @@ impl LibraryDb {
                 track_count INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS music_video_matches (
+                track_id TEXT PRIMARY KEY,
+                video_id TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("failed to initialize schema: {e}"))?;
@@ -944,6 +950,32 @@ impl LibraryDb {
                 params![cache_key, provider, format, raw_content, now],
             )
             .map_err(|e| format!("put_cached_lyrics: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_music_video_match(&self, track_id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT video_id FROM music_video_matches WHERE track_id = ?1",
+                params![track_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| format!("get_music_video_match: {e}"))
+    }
+
+    pub fn put_music_video_match(&self, track_id: &str, video_id: &str) -> Result<(), String> {
+        let now = Utc::now().timestamp_millis();
+        self.conn
+            .execute(
+                "INSERT INTO music_video_matches (track_id, video_id, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(track_id) DO UPDATE SET
+                   video_id = excluded.video_id,
+                   updated_at = excluded.updated_at",
+                params![track_id, video_id, now],
+            )
+            .map_err(|e| format!("put_music_video_match: {e}"))?;
         Ok(())
     }
 

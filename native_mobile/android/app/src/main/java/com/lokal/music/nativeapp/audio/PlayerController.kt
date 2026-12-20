@@ -92,6 +92,9 @@ data class LokalUiState(
     val prioritizeSyllableLyrics: Boolean = true,
     val showLyricsTranslation: Boolean = true,
     val showLyricsRomanization: Boolean = false,
+    val lyricsProviderOverride: String = "auto",
+    val matchedMusicVideoId: String? = null,
+    val musicVideoLoading: Boolean = false,
 
     // Theme, Layout & Now Playing Appearance (1:1 AI Studio Design System)
     val themeId: LokalThemeId = LokalThemeId.DARK,
@@ -541,6 +544,7 @@ class PlayerController(
     private fun onActiveTrackChanged(track: Track) {
         updateSignalPath(track)
         loadLyricsForTrack(track, forceNetwork = false)
+        discoverMusicVideoForTrack(track, force = false)
         // Always notify Rust Smart Shuffle visit immediately (even for quick <3s skips).
         scope.launch(Dispatchers.IO) {
             core.recordShuffleVisit(track.id)
@@ -1263,6 +1267,98 @@ class PlayerController(
                 allowNetwork = allowNetwork
             )
             _state.update { it.copy(lyricsLoading = false, lyricsDocument = doc) }
+        }
+    }
+
+    fun loadLyricsFromProvider(track: Track, provider: String, forceRefresh: Boolean = true) {
+        _state.update { it.copy(lyricsLoading = true, lyricsProviderOverride = provider) }
+        scope.launch(Dispatchers.IO) {
+            val doc = core.fetchLyricsFromProvider(
+                artist = track.artist,
+                title = track.title,
+                album = track.album,
+                durationSec = (track.durationMs / 1000L).takeIf { it > 0L },
+                provider = provider,
+                forceRefresh = forceRefresh
+            )
+            _state.update { it.copy(lyricsLoading = false, lyricsDocument = doc) }
+        }
+    }
+
+    suspend fun searchLyricsOnline(query: String, artist: String? = null, title: String? = null): List<LyricsSearchCandidate> =
+        withContext(Dispatchers.IO) {
+            core.searchLyricsOnline(query, artist, title)
+        }
+
+    fun applyLyricsCandidate(track: Track, candidate: LyricsSearchCandidate) {
+        val syncedRaw = candidate.syncedLyrics
+        val plainRaw = candidate.plainLyrics
+        val format = if (!syncedRaw.isNullOrBlank()) "lrc" else "plain"
+        val raw = syncedRaw ?: plainRaw ?: return
+        _state.update { it.copy(lyricsLoading = true) }
+        scope.launch(Dispatchers.IO) {
+            val doc = core.applyLyricsCandidate(
+                artist = track.artist,
+                title = track.title,
+                album = track.album,
+                provider = candidate.provider,
+                format = format,
+                raw = raw
+            )
+            _state.update { it.copy(lyricsLoading = false, lyricsDocument = doc) }
+        }
+    }
+
+    fun discoverMusicVideoForTrack(track: Track, force: Boolean = false) {
+        if (!_state.value.musicVideosEnabled) {
+            _state.update { it.copy(matchedMusicVideoId = null, musicVideoLoading = false) }
+            return
+        }
+        val expectedId = track.id
+        _state.update { it.copy(matchedMusicVideoId = null, musicVideoLoading = true) }
+        scope.launch(Dispatchers.IO) {
+            val match = core.findMusicVideo(
+                trackId = track.id,
+                artist = track.artist,
+                title = track.title,
+                durationMs = track.durationMs,
+                force = force
+            )
+            if (_state.value.currentTrack?.id == expectedId) {
+                _state.update {
+                    it.copy(
+                        matchedMusicVideoId = match.videoId,
+                        musicVideoLoading = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun pauseForVideo(): Boolean {
+        val wasPlaying = _state.value.isPlaying
+        if (wasPlaying) {
+            val mc = mediaController
+            if (mc != null && mc.isPlaying) {
+                mc.pause()
+            } else if (_state.value.activeCastDevice != null) {
+                togglePlayPause()
+            }
+            _state.update { it.copy(isPlaying = false) }
+        }
+        return wasPlaying
+    }
+
+    fun resumeAfterVideo(shouldResume: Boolean) {
+        if (shouldResume && !_state.value.isPlaying) {
+            mediaController?.play()
+            _state.update { it.copy(isPlaying = true) }
+        }
+    }
+
+    fun refreshHomeMixes() {
+        scope.launch(Dispatchers.IO) {
+            refreshLibraryDerived()
         }
     }
 

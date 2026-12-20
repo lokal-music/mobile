@@ -1,4 +1,59 @@
 import SwiftUI
+import UIKit
+
+/// Shared in-memory artwork cache so cover swiping renders adjacent covers synchronously on frame 0
+/// with ZERO empty placeholder flashes.
+final class LokalImageCache {
+    static let shared = LokalImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private var inFlight = Set<String>()
+    private let lock = NSLock()
+
+    private init() {
+        cache.countLimit = 120
+    }
+
+    func image(for urlString: String?) -> UIImage? {
+        guard let urlString, !urlString.isEmpty else { return nil }
+        return cache.object(forKey: urlString as NSString)
+    }
+
+    func load(urlString: String, completion: ((UIImage?) -> Void)? = nil) {
+        if let hit = cache.object(forKey: urlString as NSString) {
+            completion?(hit)
+            return
+        }
+        guard let url = URL(string: urlString) else {
+            completion?(nil)
+            return
+        }
+        lock.lock()
+        let already = inFlight.contains(urlString)
+        if !already { inFlight.insert(urlString) }
+        lock.unlock()
+        if already { return }
+
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            let img = data.flatMap { UIImage(data: $0) }
+            if let img, let self {
+                self.cache.setObject(img, forKey: urlString as NSString)
+            }
+            self?.lock.lock()
+            self?.inFlight.remove(urlString)
+            self?.lock.unlock()
+            DispatchQueue.main.async {
+                completion?(img)
+            }
+        }.resume()
+    }
+
+    func prefetch(urls: [String?]) {
+        for raw in urls {
+            guard let s = raw, !s.isEmpty else { continue }
+            load(urlString: s)
+        }
+    }
+}
 
 /// Deterministic rich saturated ambient color derived from a track or album seed string.
 func ambientColorForSeed(_ seed: String?, fallback: Color) -> Color {
@@ -177,7 +232,7 @@ struct FullBleedBlurredBackdropView: View {
                                 .frame(width: geo.size.width * 1.24, height: geo.size.height * 1.24)
                                 .blur(radius: 56)
                                 .saturation(1.32)
-                                .opacity(isPlaying ? 0.56 : 0.40)
+                                .opacity(0.56)
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -193,7 +248,7 @@ struct FullBleedBlurredBackdropView: View {
                                 .frame(width: geo.size.width * 1.24, height: geo.size.height * 1.24)
                                 .blur(radius: 56)
                                 .saturation(1.32)
-                                .opacity(isPlaying ? 0.62 : 0.44)
+                                .opacity(0.60)
                         }
                     }
                     .id(urlStr)
@@ -202,11 +257,11 @@ struct FullBleedBlurredBackdropView: View {
                     .clipped()
                 }
 
-                // Seamless full-width color wash & obsidian vertical transition
+                // Seamless full-width color wash & obsidian vertical transition (constant on play/pause!)
                 LinearGradient(
                     stops: [
                         .init(color: Color(red: 0.03, green: 0.03, blue: 0.05).opacity(0.42), location: 0.00),
-                        .init(color: ambient.opacity(isPlaying ? 0.22 : 0.14), location: 0.28),
+                        .init(color: ambient.opacity(0.20), location: 0.28),
                         .init(color: Color(red: 0.04, green: 0.04, blue: 0.06).opacity(0.74), location: 0.62),
                         .init(color: background.opacity(0.97), location: 1.00)
                     ],
@@ -228,7 +283,7 @@ struct FullBleedBlurredBackdropView: View {
     }
 }
 
-/// Full-cover artwork container that always preserves the complete cover without over-zooming.
+/// Full-cover artwork container backed by `LokalImageCache` so swiping never flashes blank frames.
 struct ResponsiveTrackArtworkView: View {
     let urlString: String?
     var cornerRadius: CGFloat = 22
@@ -236,27 +291,25 @@ struct ResponsiveTrackArtworkView: View {
     var seed: String? = nil
     var showBorder: Bool = true
 
+    @State private var loadedImage: UIImage? = nil
+
     var body: some View {
         let tint = ambientColorForSeed(seed, fallback: accent)
+        let displayed = LokalImageCache.shared.image(for: urlString) ?? loadedImage
         ZStack {
             LinearGradient(
                 colors: [tint.opacity(0.36), Color(red: 0.11, green: 0.11, blue: 0.17), Color(red: 0.06, green: 0.06, blue: 0.09)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            Image(systemName: "music.note")
-                .font(.system(size: 64, weight: .semibold))
-                .foregroundColor(tint.opacity(0.85))
-
-            if let urlStr = urlString, let url = URL(string: urlStr) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
+            if let img = displayed {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: 64, weight: .semibold))
+                    .foregroundColor(tint.opacity(0.85))
             }
         }
         .aspectRatio(1, contentMode: .fit)
@@ -265,6 +318,30 @@ struct ResponsiveTrackArtworkView: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(showBorder ? 0.12 : 0.0), lineWidth: 1)
         )
+        .onAppear {
+            if let s = urlString, !s.isEmpty {
+                if let hit = LokalImageCache.shared.image(for: s) {
+                    loadedImage = hit
+                } else {
+                    LokalImageCache.shared.load(urlString: s) { img in
+                        if let img { loadedImage = img }
+                    }
+                }
+            }
+        }
+        .onChange(of: urlString) { newVal in
+            guard let s = newVal, !s.isEmpty else {
+                loadedImage = nil
+                return
+            }
+            if let hit = LokalImageCache.shared.image(for: s) {
+                loadedImage = hit
+            } else {
+                LokalImageCache.shared.load(urlString: s) { img in
+                    if let img { loadedImage = img }
+                }
+            }
+        }
     }
 }
 

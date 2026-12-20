@@ -3,10 +3,12 @@ package com.lokal.music.nativeapp.ui.screens
 import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,18 +19,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.lokal.music.nativeapp.R
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.model.*
@@ -57,6 +64,7 @@ private enum class LocalShelfTab(val label: String) {
  */
 private const val PROVIDER_SHELVES_HAVE_REAL_DATA = false
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     state: LokalUiState,
@@ -75,14 +83,18 @@ fun HomeScreen(
     onToggleDiscoveryShelf: (String) -> Unit,
     onToggleFollowArtist: (String) -> Unit,
     onUpdateFlowConfig: (FlowConfig) -> Unit,
-    onSaveFlowPlaylist: (String, List<Track>) -> Unit
+    onSaveFlowPlaylist: (String, List<Track>) -> Unit,
+    onRefreshHome: () -> Unit = {}
 ) {
     val palette = LocalLokalPalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var localShelf by remember { mutableStateOf(LocalShelfTab.MIXES) }
     var selectedProvider by remember { mutableStateOf(DiscoveryProviderId.ALL) }
     var customizeOpen by remember { mutableStateOf(false) }
     var flowSeedNonce by remember { mutableIntStateOf(0) }
     var discoveryRefreshNonce by remember { mutableIntStateOf(0) }
+    var isRefreshing by remember { mutableStateOf(false) }
 
     val greeting = remember {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
@@ -139,6 +151,7 @@ fun HomeScreen(
             .sortedByDescending { it.third.size }
     }
 
+    val homeListContent: @Composable () -> Unit = {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -433,160 +446,43 @@ fun HomeScreen(
                         .padding(horizontal = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Provider Filter Strip
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterPill(
-                            label = DiscoveryProviderId.ALL.label,
-                            active = selectedProvider == DiscoveryProviderId.ALL,
-                            onClick = { selectedProvider = DiscoveryProviderId.ALL }
-                        )
-                        DiscoveryProviderId.configurable
-                            .filter { it.id in state.enabledDiscoveryProviders }
-                            .forEach { provider ->
-                                FilterPill(
-                                    label = provider.label,
-                                    active = selectedProvider == provider,
-                                    onClick = { selectedProvider = provider }
-                                )
-                            }
-                    }
-
-                    // Refresh & Customize Feed actions
-                    Row(
+                    // Centered thin frosted-glass Discovery source capsule (long-press a source to customize feed)
+                    Box(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(palette.surfaceElevated)
-                                .clickable { discoveryRefreshNonce += 1 }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                .horizontalScroll(rememberScrollState())
+                                .clip(CircleShape)
+                                .background(palette.surfaceCard.copy(alpha = 0.72f))
+                                .border(1.dp, palette.border, CircleShape)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Refresh, null, tint = palette.textSecondary, modifier = Modifier.size(13.dp))
-                            Text("Refresh", fontSize = LokalType.Small, color = palette.textSecondary, fontWeight = FontWeight.Medium)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (customizeOpen) palette.accent else palette.surfaceElevated)
-                                .clickable { customizeOpen = !customizeOpen }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Tune,
-                                null,
-                                tint = if (customizeOpen) palette.onAccent else palette.textPrimary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                "Customize Feed",
-                                fontSize = LokalType.Small,
-                                color = if (customizeOpen) palette.onAccent else palette.textPrimary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    // Persistent Customize Feed Drawer
-                    AnimatedVisibility(visible = customizeOpen) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .lokalSurface(cornerRadius = LokalRadius.Xl)
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        "Choose What You See in Discovery",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontSize = LokalType.Title,
-                                        color = palette.textPrimary
-                                    )
-                                    Text(
-                                        "Enable or hide providers and shelves — persists in SQLite.",
-                                        fontSize = LokalType.Small,
-                                        color = palette.textSecondary
-                                    )
+                            DiscoverySourceChip(
+                                label = DiscoveryProviderId.ALL.label,
+                                active = selectedProvider == DiscoveryProviderId.ALL,
+                                onClick = { selectedProvider = DiscoveryProviderId.ALL },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    customizeOpen = true
                                 }
-                                IconButton(onClick = { customizeOpen = false }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.Close, "Close", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                                }
-                            }
-
-                            Text(
-                                "DISCOVERY PROVIDERS",
-                                fontFamily = DMMonoFontFamily,
-                                fontSize = LokalType.Caption,
-                                color = palette.textSecondary
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                DiscoveryProviderId.configurable.forEach { p ->
-                                    val enabled = p.id in state.enabledDiscoveryProviders
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .lokalSurface2(cornerRadius = LokalRadius.Md)
-                                            .clickable {
-                                                onToggleDiscoveryProvider(p.id)
-                                                if (selectedProvider == p && enabled) {
-                                                    selectedProvider = DiscoveryProviderId.ALL
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                            Text(p.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                            Text(p.tagline, fontSize = LokalType.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            DiscoveryProviderId.configurable
+                                .filter { it.id in state.enabledDiscoveryProviders }
+                                .forEach { provider ->
+                                    DiscoverySourceChip(
+                                        label = provider.label,
+                                        active = selectedProvider == provider,
+                                        onClick = { selectedProvider = provider },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            customizeOpen = true
                                         }
-                                        CheckCircleBadge(checked = enabled)
-                                    }
+                                    )
                                 }
-                            }
-
-                            Text(
-                                "VISIBLE SHELVES",
-                                fontFamily = DMMonoFontFamily,
-                                fontSize = LokalType.Caption,
-                                color = palette.textSecondary
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                DISCOVERY_SHELVES.forEach { shelf ->
-                                    val visible = shelf.id !in state.hiddenDiscoveryShelves
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .lokalSurface2(cornerRadius = LokalRadius.Md)
-                                            .clickable { onToggleDiscoveryShelf(shelf.id) }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(shelf.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                        CheckCircleBadge(checked = visible)
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -1050,6 +946,146 @@ fun HomeScreen(
                 }
             }
         }
+    }
+    }
+
+    if (homeMode == HomeMode.LOCAL || homeMode == HomeMode.DISCOVERY) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                isRefreshing = true
+                scope.launch {
+                    onRefreshHome()
+                    discoveryRefreshNonce += 1
+                    delay(450)
+                    isRefreshing = false
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            homeListContent()
+        }
+    } else {
+        homeListContent()
+    }
+
+    // Customize Discovery Feed modal sheet (opened by long-pressing a Discovery source chip)
+    if (customizeOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { customizeOpen = false },
+            containerColor = palette.surfaceCard,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border2) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Customize Discovery",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary
+                )
+                Text(
+                    "Choose providers and sections to show in your feed.",
+                    fontSize = LokalType.Small,
+                    color = palette.textSecondary
+                )
+                Text(
+                    "DISCOVERY PROVIDERS",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = LokalType.Caption,
+                    color = palette.textSecondary
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DiscoveryProviderId.configurable.forEach { p ->
+                        val enabled = p.id in state.enabledDiscoveryProviders
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .lokalSurface2(cornerRadius = LokalRadius.Md)
+                                .clickable {
+                                    onToggleDiscoveryProvider(p.id)
+                                    if (selectedProvider == p && enabled) {
+                                        selectedProvider = DiscoveryProviderId.ALL
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(p.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                Text(p.tagline, fontSize = LokalType.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            CheckCircleBadge(checked = enabled)
+                        }
+                    }
+                }
+                Text(
+                    "VISIBLE SHELVES",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = LokalType.Caption,
+                    color = palette.textSecondary
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DISCOVERY_SHELVES.forEach { shelf ->
+                        val visible = shelf.id !in state.hiddenDiscoveryShelves
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .lokalSurface2(cornerRadius = LokalRadius.Md)
+                                .clickable { onToggleDiscoveryShelf(shelf.id) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(shelf.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                            CheckCircleBadge(checked = visible)
+                        }
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    TextButton(onClick = { customizeOpen = false }) {
+                        Text("Done", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DiscoverySourceChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    Box(
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(CircleShape)
+            .background(if (active) palette.accent else Color.Transparent)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) palette.onAccent else palette.textSecondary.copy(alpha = 0.85f),
+            maxLines = 1
+        )
     }
 }
 
