@@ -283,7 +283,7 @@ struct SettingsView: View {
 
                 // About
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Lokal Native 3.2.0")
+                    Text("Lokal Native 3.3.0")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")

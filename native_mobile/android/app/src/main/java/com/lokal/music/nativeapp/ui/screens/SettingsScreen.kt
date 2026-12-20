@@ -95,7 +95,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.2.0, Rust Core & GPL-3.0 license",
+        "Version 3.3.0, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl"
     )
@@ -459,28 +459,36 @@ fun SettingsScreen(
                                     )
                                     HorizontalDivider(color = palette.border)
 
-                                    // Dolby Atmos & Spatial Audio (LokalAtmos)
-                                    SettingsPillChoiceRow(
-                                        title = "Dolby Atmos & Spatial Audio (LokalAtmos)",
-                                        subtitle = "Spatial soundstage virtualization DSP (Non-Bit-Perfect when enabled)",
-                                        options = AtmosSpatialMode.entries.map { it to it.shortLabel },
-                                        selected = state.atmosMode,
-                                        onSelect = { controller.setAtmosMode(it) }
-                                    )
-
-                                    if (state.atmosMode != AtmosSpatialMode.OFF) {
-                                        Column {
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                Text("Spatial Soundstage Width", fontSize = LokalType.Body, color = palette.textSecondary)
-                                                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
-                                            }
-                                            Slider(
-                                                value = state.atmosSpatialWidth.toFloat(),
-                                                onValueChange = { controller.setAtmosSpatialWidth(it.toInt()) },
-                                                valueRange = 10f..100f,
-                                                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.border2)
-                                            )
-                                        }
+                                    // Real Dolby Atmos Streaming (Tidal & Amazon Music — E-AC-3 JOC / AC-4)
+                                    val caps = state.atmosCapabilities
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Dolby Atmos Streaming (Tidal & Amazon Music)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                        Text(
+                                            "Streams native E-AC-3 JOC / AC-4 Dolby Atmos tracks from compatible Tidal and Amazon Music add-ons without transcoding or fake DSP virtualization.",
+                                            fontSize = LokalType.Small,
+                                            color = palette.textSecondary
+                                        )
+                                        Text(
+                                            buildString {
+                                                append("Device E-AC-3 JOC: ")
+                                                append(if (caps.jocDecoder || caps.passthrough) "Supported" else "Unavailable")
+                                                if (caps.passthrough) append(" (direct passthrough)")
+                                                append(" · AC-4: ")
+                                                append(if (caps.ac4Decoder || caps.ac4Passthrough) "Supported" else "Unavailable")
+                                            },
+                                            fontFamily = DMMonoFontFamily,
+                                            fontSize = LokalType.Caption,
+                                            color = if (caps.available) palette.accent else palette.textSecondary
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Prefer Dolby Atmos streams when available",
+                                            subtitle = "Requests Atmos versions from Tidal/Amazon add-ons when this device decodes them",
+                                            checked = state.preferDolbyAtmos,
+                                            onCheckedChange = { controller.setPreferDolbyAtmos(it) }
+                                        )
                                     }
 
                                     Column(
@@ -886,7 +894,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.2.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.3.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,

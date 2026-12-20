@@ -1,25 +1,32 @@
 package com.lokal.music.nativeapp.audio
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.media.audiofx.Equalizer
-import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
+import android.view.KeyEvent
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.lokal.music.nativeapp.cast.CastManager
 import com.lokal.music.nativeapp.core.LokalCoreClient
 import com.lokal.music.nativeapp.model.*
+import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +79,8 @@ data class LokalUiState(
     val customEqGainsDb: List<Float> = List(10) { 0f },
     val atmosMode: AtmosSpatialMode = AtmosSpatialMode.OFF,
     val atmosSpatialWidth: Int = 65,
+    val atmosCapabilities: AtmosCapabilities = AtmosCapabilities(),
+    val preferDolbyAtmos: Boolean = true,
     val signalPath: SignalPathVerdict? = null,
 
     // Synced Lyrics
@@ -144,9 +153,15 @@ data class LokalUiState(
     val linkStatusMessage: String? = null,
     val isHandoffBusy: Boolean = false,
 
-    // Active Audio Output Route
+    // Active Audio Output Route & Casting (Google Cast / Sonos / DLNA)
     val activeOutputDeviceName: String = "Speaker",
-    val activeOutputRouteType: OutputRouteType = OutputRouteType.SPEAKER
+    val activeOutputRouteType: OutputRouteType = OutputRouteType.SPEAKER,
+    val castDevices: List<CastDevice> = emptyList(),
+    val localOutputRoutes: List<LocalOutputRoute> = emptyList(),
+    val activeCastDevice: CastDevice? = null,
+    val isDiscoveringCast: Boolean = false,
+    val castBusy: Boolean = false,
+    val castError: String? = null
 )
 
 class PlayerController(
@@ -159,7 +174,10 @@ class PlayerController(
 
     private var mediaController: MediaController? = null
     private var equalizer: Equalizer? = null
-    private var virtualizer: Virtualizer? = null
+    private val castManager = CastManager(context)
+    private var volumeObserver: ContentObserver? = null
+    private var volumeReceiver: BroadcastReceiver? = null
+    private var dlnaPollJob: Job? = null
     private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -183,9 +201,71 @@ class PlayerController(
     init {
         loadInitialState()
         registerOutputDeviceCallback()
+        registerHardwareVolumeSync()
+        setupCastManager()
         refreshOutputDevice()
         connectMediaController()
         startPositionTicker()
+    }
+
+    private fun registerHardwareVolumeSync() {
+        val syncVolume = {
+            if (_state.value.activeCastDevice == null) {
+                val vol = readSystemVolumeFraction()
+                if (kotlin.math.abs(_state.value.volume - vol) > 0.001f) {
+                    _state.update { it.copy(volume = vol) }
+                }
+            }
+        }
+        try {
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) { syncVolume() }
+            }
+            volumeObserver = observer
+            context.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
+        } catch (_: Throwable) {}
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") syncVolume()
+                }
+            }
+            volumeReceiver = receiver
+            val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(receiver, filter)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun setupCastManager() {
+        castManager.onStatus = { posMs, durMs, playing, finished ->
+            if (_state.value.activeCastDevice?.backend == "chromecast") {
+                _state.update {
+                    it.copy(
+                        positionMs = posMs,
+                        durationMs = if (durMs > 0) durMs else it.durationMs,
+                        isPlaying = playing
+                    )
+                }
+                if (finished) nextTrack()
+            }
+        }
+        castManager.onVolumeChanged = { vol ->
+            if (_state.value.activeCastDevice?.backend == "chromecast") {
+                _state.update { it.copy(volume = vol.toFloat().coerceIn(0f, 1f)) }
+            }
+        }
+        castManager.onSessionEnded = {
+            if (_state.value.activeCastDevice?.backend == "chromecast") {
+                _state.update { it.copy(activeCastDevice = null) }
+                refreshOutputDevice()
+            }
+        }
+        castManager.start()
     }
 
     private fun registerOutputDeviceCallback() {
@@ -263,7 +343,9 @@ class PlayerController(
             val savedMotionProvider = core.getSetting("moving_cover_provider") ?: "Apple Music"
             val savedPerSongDisabledMotion = core.getSetting("per_song_disabled_motion").orEmpty()
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            val savedAtmosMode = AtmosSpatialMode.fromId(core.getSetting("atmos_mode"))
+            val savedAtmosMode = AtmosSpatialMode.OFF
+            val savedPreferAtmos = core.getSetting("prefer_dolby_atmos") != "false"
+            val atmosCaps = LokalAtmos.capabilities()
             val savedAtmosWidth = core.getSetting("atmos_width")?.toIntOrNull()?.coerceIn(10, 100) ?: 65
             val savedCrossfade = core.getSetting("crossfade_sec")?.toIntOrNull()?.coerceIn(0, 12) ?: 0
             val savedGapless = core.getSetting("gapless") != "false"
@@ -319,6 +401,8 @@ class PlayerController(
                     perSongDisabledMotionIds = savedPerSongDisabledMotion,
                     atmosMode = savedAtmosMode,
                     atmosSpatialWidth = savedAtmosWidth,
+                    atmosCapabilities = atmosCaps,
+                    preferDolbyAtmos = savedPreferAtmos,
                     crossfadeSec = savedCrossfade,
                     gapless = savedGapless,
                     skipSilence = savedSkipSilence,
@@ -684,6 +768,14 @@ class PlayerController(
             )
         }
 
+        val cast = _state.value.activeCastDevice
+        if (cast != null) {
+            try { mediaController?.pause() } catch (_: Throwable) {}
+            loadTrackOnActiveCast(cast, active, startPositionMs, autoPlay)
+            onActiveTrackChanged(active)
+            return
+        }
+
         val controller = mediaController
         if (controller != null) {
             controller.shuffleModeEnabled = false
@@ -693,6 +785,31 @@ class PlayerController(
             if (autoPlay) controller.play() else controller.pause()
         }
         onActiveTrackChanged(active)
+    }
+
+    private fun loadTrackOnActiveCast(cast: CastDevice, track: Track, startPositionMs: Long, autoPlay: Boolean) {
+        _state.update { it.copy(isPlaying = autoPlay) }
+        scope.launch(Dispatchers.IO) {
+            val url = publishTrackForCast(track) ?: return@launch
+            val mime = mimeForCodec(track.codec)
+            if (cast.backend == "chromecast") {
+                castManager.load(
+                    url = url,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    artworkUrl = track.artworkUri,
+                    contentType = mime,
+                    autoplay = autoPlay,
+                    positionMs = startPositionMs,
+                    trackId = track.id
+                )
+            } else {
+                val ctrl = cast.controlUrl ?: return@launch
+                core.castDlnaLoad(ctrl, url, track.title, track.artist, track.album, track.artworkUri, mime, cast.isSonos, autoPlay)
+                if (startPositionMs > 2000L) core.castDlnaSeek(ctrl, startPositionMs)
+            }
+        }
     }
 
     private fun reshuffleCycleFromStart() {
@@ -794,6 +911,20 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
+        val cast = _state.value.activeCastDevice
+        if (cast != null) {
+            val playing = _state.value.isPlaying
+            if (cast.backend == "chromecast") {
+                if (playing) castManager.pause() else castManager.play()
+            } else {
+                val ctrl = cast.controlUrl ?: return
+                scope.launch(Dispatchers.IO) {
+                    if (playing) core.castDlnaPause(ctrl) else core.castDlnaPlay(ctrl)
+                }
+            }
+            _state.update { it.copy(isPlaying = !playing) }
+            return
+        }
         val c = mediaController ?: return
         if (c.isPlaying) c.pause() else c.play()
     }
@@ -811,18 +942,49 @@ class PlayerController(
             reshuffleCycleFromStart()
             return
         }
+        val cast = _state.value.activeCastDevice
+        if (cast != null && st.queue.isNotEmpty()) {
+            val nextIdx = (st.currentIndex + 1).let { if (it < st.queue.size) it else if (st.repeatMode == RepeatMode.ALL) 0 else st.queue.lastIndex }
+            val nextTrack = st.queue.getOrNull(nextIdx) ?: return
+            _state.update { it.copy(currentIndex = nextIdx, currentTrack = nextTrack, positionMs = 0L, durationMs = nextTrack.durationMs) }
+            loadTrackOnActiveCast(cast, nextTrack, 0L, true)
+            onActiveTrackChanged(nextTrack)
+            return
+        }
         mediaController?.seekToNextMediaItem()
     }
 
     fun previousTrack() {
-        _state.value.currentTrack?.let { cur ->
+        val st = _state.value
+        st.currentTrack?.let { cur ->
             scope.launch(Dispatchers.IO) { core.recordShuffleVisit(cur.id) }
+        }
+        val cast = st.activeCastDevice
+        if (cast != null && st.queue.isNotEmpty()) {
+            val prevIdx = (st.currentIndex - 1).coerceAtLeast(0)
+            val prevTrack = st.queue.getOrNull(prevIdx) ?: return
+            _state.update { it.copy(currentIndex = prevIdx, currentTrack = prevTrack, positionMs = 0L, durationMs = prevTrack.durationMs) }
+            loadTrackOnActiveCast(cast, prevTrack, 0L, true)
+            onActiveTrackChanged(prevTrack)
+            return
         }
         mediaController?.seekToPreviousMediaItem()
     }
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
+        val cast = _state.value.activeCastDevice
+        if (cast != null) {
+            _state.update { it.copy(positionMs = clamped) }
+            if (cast.backend == "chromecast") {
+                castManager.seek(clamped)
+            } else {
+                cast.controlUrl?.let { ctrl ->
+                    scope.launch(Dispatchers.IO) { core.castDlnaSeek(ctrl, clamped) }
+                }
+            }
+            return
+        }
         mediaController?.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
     }
@@ -1016,7 +1178,7 @@ class PlayerController(
         val st = _state.value
         val eqOn = st.eqEnabled
         val speed = st.playbackSpeed
-        val extraDsp = st.atmosMode != AtmosSpatialMode.OFF || st.replayGain || st.crossfadeSec > 0
+        val extraDsp = st.replayGain || st.crossfadeSec > 0
         val route = if (track.isRemoteStream) "LAN Stream → Android OS Mixer" else "Android Media3 / OS Mixer"
         scope.launch(Dispatchers.IO) {
             val verdict = core.evaluateSignalPath(track, eqOn, speed, route, extraDspActive = extraDsp)
@@ -1065,17 +1227,254 @@ class PlayerController(
     fun setVolume(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
         _state.update { it.copy(volume = clamped) }
+        val cast = _state.value.activeCastDevice
+        if (cast != null) {
+            if (cast.backend == "chromecast") {
+                castManager.setVolume(clamped.toDouble())
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    core.castDlnaSetVolume(cast.renderingControlUrl, cast.groupRenderingControlUrl, clamped.toDouble())
+                }
+            }
+            return
+        }
         try {
             val am = audioManager
             if (am != null) {
                 val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, (clamped * max).toInt().coerceIn(0, max), 0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, kotlin.math.round(clamped * max).toInt().coerceIn(0, max), 0)
             } else {
                 mediaController?.volume = clamped
             }
         } catch (_: Throwable) {
             mediaController?.volume = clamped
         }
+    }
+
+    fun dispatchCastVolumeKey(event: KeyEvent): Boolean {
+        val cast = _state.value.activeCastDevice ?: return false
+        if (cast.backend == "chromecast") return castManager.dispatchVolumeKey(event)
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val delta = if (code == KeyEvent.KEYCODE_VOLUME_UP) 0.05f else -0.05f
+            setVolume((_state.value.volume + delta).coerceIn(0f, 1f))
+        }
+        return true
+    }
+
+    // --- Google Home / Chromecast & Sonos / DLNA Casting ---
+
+    fun discoverCastDevices() {
+        if (_state.value.isDiscoveringCast) return
+        _state.update { it.copy(isDiscoveringCast = true, castError = null) }
+        scope.launch {
+            try {
+                val localRoutes = castManager.getLocalOutputRoutes()
+                _state.update { it.copy(localOutputRoutes = localRoutes) }
+                val ccDeferred = async { castManager.discoverChromecast(3200L) }
+                val dlnaDeferred = async(Dispatchers.IO) {
+                    try { core.castDlnaDiscover(3200L) } catch (_: Throwable) { emptyList() }
+                }
+                val combined = dlnaDeferred.await() + ccDeferred.await()
+                _state.update {
+                    it.copy(
+                        castDevices = combined,
+                        localOutputRoutes = castManager.getLocalOutputRoutes(),
+                        isDiscoveringCast = false
+                    )
+                }
+            } catch (e: Throwable) {
+                _state.update {
+                    it.copy(isDiscoveringCast = false, castError = e.message ?: "Output scan failed")
+                }
+            }
+        }
+    }
+
+    fun selectLocalOutputRoute(routeId: String) {
+        if (_state.value.activeCastDevice != null) {
+            disconnectCastDevice()
+        }
+        castManager.selectLocalOutputRoute(routeId)
+        refreshOutputDevice()
+        _state.update { it.copy(localOutputRoutes = castManager.getLocalOutputRoutes()) }
+    }
+
+    fun connectCastDevice(device: CastDevice) {
+        if (_state.value.castBusy) return
+        _state.update { it.copy(castBusy = true, castError = null) }
+        val track = _state.value.currentTrack
+        val resumePos = _state.value.positionMs
+        val wasPlaying = _state.value.isPlaying
+        try { mediaController?.pause() } catch (_: Throwable) {}
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                val target = if (device.backend == "dlna" && device.isSonos) {
+                    core.castDlnaResolveCoordinator(device)
+                } else device
+
+                val publishedUrl = if (track != null) publishTrackForCast(track) else null
+                val mime = track?.let { mimeForCodec(it.codec) } ?: "audio/mpeg"
+
+                if (target.backend == "chromecast") {
+                    withContext(Dispatchers.Main) {
+                        castManager.connect(target.id) { res ->
+                            res.onSuccess {
+                                _state.update {
+                                    it.copy(
+                                        activeCastDevice = target,
+                                        activeOutputDeviceName = target.name,
+                                        activeOutputRouteType = OutputRouteType.CAST_REMOTE,
+                                        castBusy = false
+                                    )
+                                }
+                                if (track != null && !publishedUrl.isNullOrBlank()) {
+                                    castManager.load(
+                                        url = publishedUrl,
+                                        title = track.title,
+                                        artist = track.artist,
+                                        album = track.album,
+                                        artworkUrl = track.artworkUri,
+                                        contentType = mime,
+                                        autoplay = wasPlaying,
+                                        positionMs = resumePos,
+                                        trackId = track.id
+                                    )
+                                }
+                            }.onFailure { err ->
+                                _state.update { it.copy(castBusy = false, castError = err.message ?: "Cast connect failed") }
+                            }
+                        }
+                    }
+                } else {
+                    val ctrl = target.controlUrl ?: throw IllegalStateException("Speaker has no AVTransport control URL")
+                    if (track != null && !publishedUrl.isNullOrBlank()) {
+                        core.castDlnaLoad(
+                            controlUrl = ctrl,
+                            mediaUrl = publishedUrl,
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            artworkUrl = track.artworkUri,
+                            contentType = mime,
+                            isSonos = target.isSonos,
+                            autoplay = wasPlaying
+                        ).getOrThrow()
+                        if (resumePos > 2000L) {
+                            core.castDlnaSeek(ctrl, resumePos)
+                        }
+                    }
+                    val remoteVol = core.castDlnaGetVolume(target.renderingControlUrl, target.groupRenderingControlUrl)
+                    withContext(Dispatchers.Main) {
+                        _state.update {
+                            it.copy(
+                                activeCastDevice = target,
+                                activeOutputDeviceName = target.name,
+                                activeOutputRouteType = OutputRouteType.CAST_REMOTE,
+                                volume = remoteVol?.toFloat()?.coerceIn(0f, 1f) ?: it.volume,
+                                isPlaying = wasPlaying,
+                                castBusy = false
+                            )
+                        }
+                        startDlnaPolling(target)
+                    }
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    _state.update { it.copy(castBusy = false, castError = e.message ?: "Could not connect to ${device.name}") }
+                }
+            }
+        }
+    }
+
+    fun disconnectCastDevice() {
+        val active = _state.value.activeCastDevice ?: return
+        dlnaPollJob?.cancel()
+        dlnaPollJob = null
+        if (active.backend == "chromecast") {
+            castManager.disconnect()
+        } else {
+            active.controlUrl?.let { ctrl ->
+                scope.launch(Dispatchers.IO) { core.castDlnaStop(ctrl) }
+            }
+        }
+        _state.update {
+            it.copy(
+                activeCastDevice = null,
+                volume = readSystemVolumeFraction(),
+                castError = null
+            )
+        }
+        refreshOutputDevice()
+    }
+
+    private fun startDlnaPolling(device: CastDevice) {
+        dlnaPollJob?.cancel()
+        val ctrl = device.controlUrl ?: return
+        dlnaPollJob = scope.launch(Dispatchers.IO) {
+            while (isActive && _state.value.activeCastDevice?.id == device.id) {
+                val info = core.castDlnaGetPosition(ctrl)
+                if (info != null) {
+                    val pos = info.optLong("position_ms", 0L)
+                    val dur = info.optLong("duration_ms", 0L)
+                    val playing = info.optBoolean("playing", false)
+                    withContext(Dispatchers.Main) {
+                        _state.update {
+                            it.copy(
+                                positionMs = pos,
+                                durationMs = if (dur > 0) dur else it.durationMs,
+                                isPlaying = playing
+                            )
+                        }
+                    }
+                }
+                val vol = core.castDlnaGetVolume(device.renderingControlUrl, device.groupRenderingControlUrl)
+                if (vol != null) {
+                    withContext(Dispatchers.Main) {
+                        _state.update { it.copy(volume = vol.toFloat().coerceIn(0f, 1f)) }
+                    }
+                }
+                delay(1500L)
+            }
+        }
+    }
+
+    private fun publishTrackForCast(track: Track): String? {
+        val ext = track.codec.lowercase().ifBlank { "flac" }
+        val safeName = "track.$ext"
+        val mime = mimeForCodec(ext)
+        if (track.uri.startsWith("http://") || track.uri.startsWith("https://")) {
+            return if (track.httpHeaders.isNotEmpty()) {
+                core.castServerPublishRelay(track.uri, safeName, track.httpHeaders, mime).getOrNull()
+            } else {
+                track.uri
+            }
+        }
+        val filePath = if (track.uri.startsWith("file://")) {
+            Uri.parse(track.uri).path
+        } else if (track.uri.startsWith("content://")) {
+            val tmp = File(context.cacheDir, "cast_stage.$ext")
+            try {
+                context.contentResolver.openInputStream(Uri.parse(track.uri))?.use { input ->
+                    tmp.outputStream().use { out -> input.copyTo(out) }
+                }
+                tmp.absolutePath
+            } catch (_: Throwable) { null }
+        } else {
+            track.uri
+        }
+        if (filePath.isNullOrBlank()) return null
+        return core.castServerPublishFile(filePath, safeName, mime).getOrNull()
+    }
+
+    private fun mimeForCodec(codec: String): String = when (codec.lowercase()) {
+        "flac" -> "audio/flac"
+        "wav" -> "audio/wav"
+        "alac", "m4a", "aac" -> "audio/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        else -> "audio/mpeg"
     }
 
     fun setThemeId(theme: LokalThemeId) {
@@ -1165,43 +1564,18 @@ class PlayerController(
         scope.launch(Dispatchers.IO) { core.setSetting("per_song_disabled_motion", next.joinToString(",")) }
     }
 
+    fun setPreferDolbyAtmos(prefer: Boolean) {
+        _state.update { it.copy(preferDolbyAtmos = prefer) }
+        scope.launch(Dispatchers.IO) { core.setSetting("prefer_dolby_atmos", prefer.toString()) }
+    }
+
     fun setAtmosMode(mode: AtmosSpatialMode) {
-        _state.update { it.copy(atmosMode = mode) }
-        applyAndroidVirtualizer()
-        _state.value.currentTrack?.let { updateSignalPath(it) }
-        scope.launch(Dispatchers.IO) { core.setSetting("atmos_mode", mode.id) }
+        // Legacy no-op kept for source compatibility; Atmos is now strictly real Tidal/Amazon streams.
+        _state.update { it.copy(atmosMode = AtmosSpatialMode.OFF) }
     }
 
     fun setAtmosSpatialWidth(width: Int) {
-        val clamped = width.coerceIn(10, 100)
-        _state.update { it.copy(atmosSpatialWidth = clamped) }
-        applyAndroidVirtualizer()
-        scope.launch(Dispatchers.IO) { core.setSetting("atmos_width", clamped.toString()) }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun applyAndroidVirtualizer() {
-        try {
-            val st = _state.value
-            val active = st.atmosMode != AtmosSpatialMode.OFF
-            if (virtualizer == null && active) {
-                virtualizer = Virtualizer(0, 0)
-            }
-            val virt = virtualizer ?: return
-            virt.enabled = active
-            if (active && virt.strengthSupported) {
-                val baseFactor = when (st.atmosMode) {
-                    AtmosSpatialMode.DOLBY_ATMOS -> 1.0f
-                    AtmosSpatialMode.CONCERT_HALL -> 0.85f
-                    AtmosSpatialMode.BINAURAL_STUDIO -> 0.65f
-                    AtmosSpatialMode.OFF -> 0f
-                }
-                val strength = (st.atmosSpatialWidth * 10f * baseFactor).toInt().coerceIn(0, 1000).toShort()
-                virt.setStrength(strength)
-            }
-        } catch (_: Throwable) {
-            // Hardware spatializer/virtualizer unavailable; state tracked cleanly for honest DSP reporting.
-        }
+        _state.update { it.copy(atmosSpatialWidth = width.coerceIn(10, 100)) }
     }
 
     fun applyAutoEqProfile(profile: AutoEqProfile) {
@@ -2054,10 +2428,17 @@ class PlayerController(
             audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
         } catch (_: Throwable) {
         }
+        volumeObserver?.let {
+            try { context.contentResolver.unregisterContentObserver(it) } catch (_: Throwable) {}
+        }
+        volumeReceiver?.let {
+            try { context.unregisterReceiver(it) } catch (_: Throwable) {}
+        }
+        dlnaPollJob?.cancel()
+        castManager.release()
         remotePollJob?.cancel()
         discoveryPollJob?.cancel()
         sleepTimerJob?.cancel()
-        virtualizer?.release()
         equalizer?.release()
         mediaController?.release()
         scope.cancel()

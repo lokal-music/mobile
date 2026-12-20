@@ -94,7 +94,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 private enum class RightStageMode {
-    LYRICS, QUEUE, DSP, ATMOS, SIGNAL, OUTPUT, SLEEP, SHARE, INFO
+    LYRICS, QUEUE, DSP, SIGNAL, OUTPUT, SLEEP, SHARE, INFO
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -117,21 +117,24 @@ fun NowPlayingFullSheet(
     val reducedMotion = LocalReducedMotion.current
     val track = state.currentTrack
 
-    val isRemoteActive = state.remoteState.connected || track?.isRemoteStream == true
-    val activeDeviceLabel = if (isRemoteActive) {
-        state.remoteState.deviceName.ifBlank { "Remote Desktop" }
-    } else {
-        state.activeOutputDeviceName
+    val isCastActive = state.activeCastDevice != null
+    val isRemoteActive = isCastActive || state.remoteState.connected || track?.isRemoteStream == true
+    val activeDeviceLabel = when {
+        state.activeCastDevice != null -> state.activeCastDevice.name
+        state.remoteState.connected -> state.remoteState.deviceName.ifBlank { "Remote Desktop" }
+        else -> state.activeOutputDeviceName
     }
-    val activeDeviceIcon = if (isRemoteActive) {
-        Icons.Default.Cast
-    } else when (state.activeOutputRouteType) {
-        OutputRouteType.USB_DAC -> Icons.Default.Usb
-        OutputRouteType.BLUETOOTH_SPEAKER -> Icons.Default.Speaker
-        OutputRouteType.BLUETOOTH_HEADPHONES -> Icons.Default.Headphones
-        OutputRouteType.WIRED_HEADPHONES -> Icons.Default.Headphones
-        OutputRouteType.CAST_REMOTE -> Icons.Default.Cast
-        OutputRouteType.SPEAKER -> Icons.Default.Speaker
+    val activeDeviceIcon = when {
+        state.activeCastDevice?.isSonos == true -> Icons.Default.Speaker
+        isRemoteActive -> Icons.Default.Cast
+        else -> when (state.activeOutputRouteType) {
+            OutputRouteType.USB_DAC -> Icons.Default.Usb
+            OutputRouteType.BLUETOOTH_SPEAKER -> Icons.Default.Speaker
+            OutputRouteType.BLUETOOTH_HEADPHONES -> Icons.Default.Headphones
+            OutputRouteType.WIRED_HEADPHONES -> Icons.Default.Headphones
+            OutputRouteType.CAST_REMOTE -> Icons.Default.Cast
+            OutputRouteType.SPEAKER -> Icons.Default.Speaker
+        }
     }
 
     var rightMode by remember { mutableStateOf(RightStageMode.LYRICS) }
@@ -309,6 +312,7 @@ fun NowPlayingFullSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(swipeModifier)
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -625,17 +629,26 @@ fun NowPlayingFullSheet(
                                                         .clickable { onNavigateToArtist(track.artist) }
                                                 )
                                                 Text(" · ", color = Color.White.copy(alpha = 0.45f), fontSize = LokalType.BodyLarge)
-                                                Text(
-                                                    text = buildString {
-                                                        append(formatTrackSpec(track))
-                                                        if (track.hasAtmos || state.atmosMode != AtmosSpatialMode.OFF) append(" · Atmos")
-                                                    },
-                                                    fontFamily = DMMonoFontFamily,
-                                                    fontSize = LokalType.Small,
-                                                    color = Color.White.copy(alpha = 0.72f),
-                                                    maxLines = 1,
-                                                    modifier = Modifier.clickable { openPanel(RightStageMode.INFO) }
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .border(
+                                                            0.75.dp,
+                                                            if (track.hasAtmos) palette.accent.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.35f),
+                                                            RoundedCornerShape(5.dp)
+                                                        )
+                                                        .clickable { openPanel(RightStageMode.SIGNAL) }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (track.hasAtmos) "DOLBY ATMOS" else formatTrackSpec(track),
+                                                        fontFamily = DMMonoFontFamily,
+                                                        fontSize = LokalType.Micro,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (track.hasAtmos) palette.accent else Color.White.copy(alpha = 0.88f),
+                                                        maxLines = 1
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -671,47 +684,23 @@ fun NowPlayingFullSheet(
                                     // Sculpted 3-Pad Morphing Transport + Shuffle / Repeat
                                     SculptedTransportRow(state = state, controller = controller)
 
-                                    // Clean unboxed volume slider + mute toggle
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Slider(
-                                            value = state.volume,
-                                            onValueChange = { v ->
-                                                if (v > 0.01f) lastNonZeroVol = v
-                                                controller.setVolume(v)
-                                            },
-                                            modifier = Modifier.weight(1f).height(30.dp),
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = Color.White,
-                                                activeTrackColor = Color.White.copy(alpha = 0.92f),
-                                                inactiveTrackColor = Color.White.copy(alpha = 0.22f)
-                                            )
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                if (state.volume > 0.01f) {
-                                                    lastNonZeroVol = state.volume
-                                                    controller.setVolume(0f)
-                                                } else {
-                                                    controller.setVolume(lastNonZeroVol.coerceAtLeast(0.5f))
-                                                }
-                                            },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (state.volume <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                                contentDescription = "Mute/Unmute",
-                                                tint = Color.White.copy(alpha = 0.80f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                    // Slimmer, manageable unboxed volume bar (1:1 Flutter _buildOptionsStrip cues)
+                                    CompactVolumeBar(
+                                        volume = state.volume,
+                                        onVolumeChange = { v ->
+                                            if (v > 0.01f) lastNonZeroVol = v
+                                            controller.setVolume(v)
+                                        },
+                                        onToggleMute = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (state.volume > 0.01f) {
+                                                lastNonZeroVol = state.volume
+                                                controller.setVolume(0f)
+                                            } else {
+                                                controller.setVolume(lastNonZeroVol.coerceAtLeast(0.5f))
+                                            }
                                         }
-                                    }
+                                    )
 
                                     Spacer(Modifier.height(4.dp))
                                 }
@@ -775,12 +764,15 @@ fun NowPlayingFullSheet(
                                         )
                                         RightStageMode.QUEUE -> QueueStagePanel(state = state, controller = controller)
                                         RightStageMode.DSP -> EqStagePanel(state = state, controller = controller)
-                                        RightStageMode.ATMOS -> AtmosStagePanel(state = state, track = track, controller = controller)
                                         RightStageMode.SIGNAL -> SignalStagePanel(verdict = state.signalPath)
-                                        RightStageMode.OUTPUT, RightStageMode.SLEEP -> OutputAndSleepPanel(
+                                        RightStageMode.OUTPUT -> OutputStagePanel(
                                             state = state,
                                             controller = controller,
                                             onOpenLinkTab = onOpenLinkTab
+                                        )
+                                        RightStageMode.SLEEP -> SleepAndSpeedStagePanel(
+                                            state = state,
+                                            controller = controller
                                         )
                                         RightStageMode.INFO -> TrackInfoStagePanel(track = track, state = state)
                                         RightStageMode.SHARE -> ShareStudioStagePanel(track = track, state = state)
@@ -792,53 +784,69 @@ fun NowPlayingFullSheet(
                 }
             }
 
-            // Unboxed horizontal scrollable pill-shaped button strip footer
-            val sleepLabel = state.sleepTimerRemainingSec?.let { "Sleep ${(it + 59) / 60}m" } ?: "Sleep"
+            // Exact 4-pill visible footer (1:1 Flutter _chipRow): Signal & Atmos removed, 5th button never clipped mid-screen
+            val sleepLabel = state.sleepTimerRemainingSec?.let { "${(it + 59) / 60}m" } ?: "Sleep"
             val panelActive = isTablet || mobileOverlayOpen
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .alpha(chromeAlpha)
             ) {
+                val chipWidth = ((maxWidth - 24.dp) / 4f).coerceAtLeast(68.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FooterPillChip(
+                        icon = Icons.AutoMirrored.Filled.QueueMusic,
+                        label = "Queue",
+                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.QUEUE,
+                        modifier = Modifier.width(chipWidth),
+                        onClick = { openPanel(RightStageMode.QUEUE) }
+                    )
+                    FooterPillChip(
                         icon = Icons.Default.Lyrics,
                         label = "Lyrics",
                         active = !videoStageOpen && panelActive && rightMode == RightStageMode.LYRICS,
+                        modifier = Modifier.width(chipWidth),
                         onClick = { openPanel(RightStageMode.LYRICS) }
                     )
-                    // Conditional Space pill: ONLY when track has synced lyrics!
+                    FooterPillChip(
+                        icon = Icons.Default.Tune,
+                        label = if (state.eqEnabled) "EQ*" else "EQ",
+                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.DSP,
+                        modifier = Modifier.width(chipWidth),
+                        onClick = { openPanel(RightStageMode.DSP) }
+                    )
+                    FooterPillChip(
+                        icon = Icons.Default.Bedtime,
+                        label = sleepLabel,
+                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.SLEEP,
+                        modifier = Modifier.width(chipWidth),
+                        onClick = { openPanel(RightStageMode.SLEEP) }
+                    )
                     if (hasSyncedLyrics) {
                         FooterPillChip(
                             icon = Icons.Default.OpenInFull,
                             label = "Space",
                             active = spaceModeOpen,
+                            modifier = Modifier.width(chipWidth),
                             onClick = {
                                 videoStageOpen = false
                                 spaceModeOpen = true
                             }
                         )
                     }
-                    FooterPillChip(
-                        icon = Icons.AutoMirrored.Filled.QueueMusic,
-                        label = "Queue",
-                        badge = state.queue.size.takeIf { it > 0 }?.toString(),
-                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.QUEUE,
-                        onClick = { openPanel(RightStageMode.QUEUE) }
-                    )
-                    // Conditional Video pill: ONLY when music videos enabled AND track has matched video!
                     if (canShowVideo) {
                         FooterPillChip(
                             icon = Icons.Default.Movie,
                             label = "Video",
                             active = videoStageOpen,
+                            modifier = Modifier.width(chipWidth),
                             onClick = {
                                 mobileOverlayOpen = false
                                 videoStageOpen = !videoStageOpen
@@ -846,45 +854,17 @@ fun NowPlayingFullSheet(
                         )
                     }
                     FooterPillChip(
-                        icon = Icons.Default.Tune,
-                        label = "EQ",
-                        badge = if (state.eqEnabled) "On" else null,
-                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.DSP,
-                        onClick = { openPanel(RightStageMode.DSP) }
-                    )
-                    FooterPillChip(
-                        icon = Icons.Default.SpatialAudio,
-                        label = "Atmos",
-                        badge = when {
-                            state.atmosMode != AtmosSpatialMode.OFF -> "On"
-                            track?.hasAtmos == true -> "Master"
-                            else -> null
-                        },
-                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.ATMOS,
-                        onClick = { openPanel(RightStageMode.ATMOS) }
-                    )
-                    FooterPillChip(
-                        icon = Icons.Default.Insights,
-                        label = "Signal",
-                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.SIGNAL,
-                        onClick = { openPanel(RightStageMode.SIGNAL) }
-                    )
-                    FooterPillChip(
                         icon = Icons.Default.Cast,
                         label = "Output",
                         active = !videoStageOpen && panelActive && rightMode == RightStageMode.OUTPUT,
+                        modifier = Modifier.width(chipWidth),
                         onClick = { openPanel(RightStageMode.OUTPUT) }
-                    )
-                    FooterPillChip(
-                        icon = Icons.Default.Bedtime,
-                        label = sleepLabel,
-                        active = !videoStageOpen && panelActive && rightMode == RightStageMode.SLEEP,
-                        onClick = { openPanel(RightStageMode.SLEEP) }
                     )
                     FooterPillChip(
                         icon = Icons.Default.Share,
                         label = "Share",
                         active = !videoStageOpen && panelActive && rightMode == RightStageMode.SHARE,
+                        modifier = Modifier.width(chipWidth),
                         onClick = { openPanel(RightStageMode.SHARE) }
                     )
                 }
@@ -923,6 +903,10 @@ fun NowPlayingFullSheet(
                 MoreMenuItem(Icons.Default.Cast, "Cast & Audio Output · $activeDeviceLabel") {
                     moreMenuOpen = false
                     openPanel(RightStageMode.OUTPUT)
+                }
+                MoreMenuItem(Icons.Default.Bedtime, "Playback Speed & Sleep Timer") {
+                    moreMenuOpen = false
+                    openPanel(RightStageMode.SLEEP)
                 }
                 MoreMenuItem(Icons.Default.Radio, "Start Radio from Track") {
                     controller.startRadioFromTrack(track)
@@ -1256,18 +1240,95 @@ private fun SpringTransportPad(
 }
 
 @Composable
+private fun CompactVolumeBar(
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+    onToggleMute: () -> Unit
+) {
+    var dragging by remember { mutableStateOf(false) }
+    val thumbSize by animateDpAsState(if (dragging) 14.dp else 10.dp, label = "volThumb")
+    val clamped = volume.coerceIn(0f, 1f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onVolumeChange(frac)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            onVolumeChange(frac)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            val trackW = maxWidth
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.22f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(clamped)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.92f))
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = ((trackW - thumbSize) * clamped).coerceAtLeast(0.dp))
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
+        }
+        Icon(
+            imageVector = if (clamped <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = "Mute/Unmute",
+            tint = Color.White.copy(alpha = 0.78f),
+            modifier = Modifier
+                .size(18.dp)
+                .clickable(onClick = onToggleMute)
+        )
+    }
+}
+
+@Composable
 private fun FooterPillChip(
     icon: ImageVector,
     label: String,
     active: Boolean,
     badge: String? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val palette = LocalLokalPalette.current
     val shape = RoundedCornerShape(50)
     Row(
-        modifier = Modifier
-            .height(36.dp)
+        modifier = modifier
+            .height(38.dp)
             .clip(shape)
             .background(if (active) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
             .border(
@@ -1276,9 +1337,9 @@ private fun FooterPillChip(
                 shape
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
     ) {
         Icon(
             imageVector = icon,
@@ -1288,10 +1349,11 @@ private fun FooterPillChip(
         )
         Text(
             text = label,
-            fontSize = LokalType.Small,
+            fontSize = LokalType.Caption,
             fontWeight = FontWeight.Medium,
             color = if (active) Color.White else Color.White.copy(alpha = 0.85f),
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         if (badge != null) {
             Box(
@@ -2086,79 +2148,6 @@ private fun EqStagePanel(state: LokalUiState, controller: PlayerController) {
 }
 
 @Composable
-private fun AtmosStagePanel(state: LokalUiState, track: Track, controller: PlayerController) {
-    val palette = LocalLokalPalette.current
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("LOKAL ATMOS · SPATIAL AUDIO ENGINE", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent)
-        Text("Dolby Atmos & Spatial Audio", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, color = Color.White)
-        Text(
-            "Real-time spatial virtualization & soundstage DSP via Android audio effects (honestly reported as Non-Bit-Perfect when enabled).",
-            fontSize = LokalType.Small,
-            color = Color.White.copy(alpha = 0.65f)
-        )
-
-        AtmosSpatialMode.entries.forEach { mode ->
-            val active = state.atmosMode == mode
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(LokalRadius.Lg))
-                    .background(if (active) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, if (active) palette.accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(LokalRadius.Lg))
-                    .clickable { controller.setAtmosMode(mode) }
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text(mode.label, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text(mode.detail, fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
-                }
-                if (active) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-            }
-        }
-
-        if (state.atmosMode != AtmosSpatialMode.OFF) {
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Soundstage Virtualization Width", fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.78f))
-                Text("${state.atmosSpatialWidth}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
-            }
-            Slider(
-                value = state.atmosSpatialWidth.toFloat(),
-                onValueChange = { controller.setAtmosSpatialWidth(it.toInt()) },
-                valueRange = 10f..100f,
-                colors = SliderDefaults.colors(
-                    thumbColor = palette.accent,
-                    activeTrackColor = palette.accent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.22f)
-                )
-            )
-        }
-
-        if (track.hasAtmos) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(LokalRadius.Md))
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(LokalRadius.Md))
-                    .padding(12.dp)
-            ) {
-                Text(
-                    "Tagged Spatial / Atmos Master detected on this file. Active audio pipeline remains transparently reported in Signal.",
-                    fontSize = LokalType.Small,
-                    color = Color.White.copy(alpha = 0.78f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SignalStagePanel(verdict: SignalPathVerdict?) {
     val palette = LocalLokalPalette.current
     Column(
@@ -2201,33 +2190,138 @@ private fun SignalStagePanel(verdict: SignalPathVerdict?) {
 }
 
 @Composable
-private fun OutputAndSleepPanel(
+private fun OutputStagePanel(
     state: LokalUiState,
     controller: PlayerController,
     onOpenLinkTab: () -> Unit
 ) {
     val palette = LocalLokalPalette.current
+    LaunchedEffect(Unit) {
+        if (state.castDevices.isEmpty() && !state.isDiscoveringCast) {
+            controller.discoverCastDevices()
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Output, Speed & Sleep Timer", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
-        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Default.Speaker, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                Column {
-                    Text("This Device (Android OS Mixer)", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = Color.White)
-                    Text("Media3 ExoPlayer · Non-Bit-Perfect system route", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
+            Text("Audio Output", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
+            if (state.isDiscoveringCast) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+            } else {
+                IconButton(onClick = { controller.discoverCastDevices() }) {
+                    Icon(Icons.Default.Refresh, "Scan for speakers", tint = palette.accent)
                 }
             }
-            Text("Active", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.accent)
         }
+        state.castError?.let {
+            Text(it, fontSize = LokalType.Small, color = palette.danger)
+        }
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+        // This device / Phone speaker
+        val isLocal = state.activeCastDevice == null
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(LokalRadius.Md))
+                .background(if (isLocal) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
+                .clickable { controller.selectLocalOutputRoute("__phone__") }
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Default.Smartphone, null, tint = if (isLocal) palette.accent else Color.White.copy(alpha = 0.78f), modifier = Modifier.size(18.dp))
+                Column {
+                    Text("This Device (${state.activeOutputDeviceName.takeIf { isLocal } ?: "Phone Speaker"})", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = Color.White)
+                    Text("Android OS Mixer · Media3 ExoPlayer", fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.58f))
+                }
+            }
+            if (isLocal) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+        }
+
+        // Local MediaRouter Bluetooth/USB routes
+        state.localOutputRoutes.forEach { route ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(LokalRadius.Md))
+                    .background(if (isLocal && route.selected) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
+                    .clickable { controller.selectLocalOutputRoute(route.id) }
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Default.Headphones, null, tint = if (isLocal && route.selected) palette.accent else Color.White.copy(alpha = 0.78f), modifier = Modifier.size(18.dp))
+                    Column {
+                        Text(route.name, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text(route.type, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.58f))
+                    }
+                }
+                if (isLocal && route.selected) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        // Google Home / Chromecast & Sonos / DLNA Speakers
+        Text("CAST, SONOS & GOOGLE HOME", fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.accent, modifier = Modifier.padding(top = 4.dp))
+        if (state.castDevices.isEmpty() && !state.isDiscoveringCast) {
+            Text(
+                "No Google Home, Chromecast, Sonos, or DLNA speakers found yet. Ensure you're on the same Wi-Fi and tap refresh.",
+                fontSize = LokalType.Small,
+                color = Color.White.copy(alpha = 0.60f)
+            )
+        }
+        state.castDevices.forEach { dev ->
+            val selected = state.activeCastDevice?.id == dev.id && state.activeCastDevice.backend == dev.backend
+            val badge = when {
+                dev.backend == "chromecast" -> "Google Cast"
+                dev.isSonos -> "Sonos"
+                else -> "DLNA"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(LokalRadius.Md))
+                    .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f))
+                    .border(
+                        if (selected) 1.dp else 0.dp,
+                        if (selected) palette.accent else Color.Transparent,
+                        RoundedCornerShape(LokalRadius.Md)
+                    )
+                    .clickable(enabled = !state.castBusy) {
+                        if (selected) controller.disconnectCastDevice() else controller.connectCastDevice(dev)
+                    }
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                    Icon(
+                        if (dev.isSonos) Icons.Default.Speaker else Icons.Default.Cast,
+                        null,
+                        tint = if (selected) palette.accent else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(dev.name, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(badge, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.60f))
+                    }
+                }
+                if (selected) {
+                    Text("Disconnect", fontSize = LokalType.Caption, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                }
+            }
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
         Row(
             modifier = Modifier
@@ -2242,7 +2336,7 @@ private fun OutputAndSleepPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Cast, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Laptop, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
                 Column {
                     Text(
                         if (state.remoteState.connected) state.remoteState.deviceName else "Lokal Link v2 · Pair Desktop",
@@ -2251,7 +2345,7 @@ private fun OutputAndSleepPanel(
                         color = Color.White
                     )
                     Text(
-                        if (state.remoteState.connected) "Handoff at ${formatTimeMs(state.positionMs)}" else "Open You → Lokal Link v2 to discover LAN devices",
+                        if (state.remoteState.connected) "Handoff at ${formatTimeMs(state.positionMs)}" else "Discover desktop peers on LAN",
                         fontSize = LokalType.Small,
                         color = Color.White.copy(alpha = 0.60f)
                     )
@@ -2263,6 +2357,40 @@ private fun OutputAndSleepPanel(
                 fontWeight = FontWeight.SemiBold,
                 color = palette.accent
             )
+        }
+    }
+}
+
+@Composable
+private fun SleepAndSpeedStagePanel(
+    state: LokalUiState,
+    controller: PlayerController
+) {
+    val palette = LocalLokalPalette.current
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Sleep Timer & Playback Speed", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+        val sleepText = state.sleepTimerRemainingSec?.let { "${it / 60}m ${it % 60}s" } ?: "Off"
+        Text("Sleep Timer ($sleepText)", fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.72f))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
+                val active = (mins == null && state.sleepTimerRemainingSec == null)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) palette.accent else Color.White.copy(alpha = 0.10f))
+                        .clickable { controller.setSleepTimerMinutes(mins) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White)
+                }
+            }
         }
 
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
@@ -2281,25 +2409,6 @@ private fun OutputAndSleepPanel(
                     contentAlignment = Alignment.Center
                 ) {
                     Text("${"%.2g".format(spd)}×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White)
-                }
-            }
-        }
-
-        val sleepText = state.sleepTimerRemainingSec?.let { "${it / 60}m ${it % 60}s" } ?: "Off"
-        Text("Sleep Timer ($sleepText)", fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.72f))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
-                val active = (mins == null && state.sleepTimerRemainingSec == null)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (active) palette.accent else Color.White.copy(alpha = 0.10f))
-                        .clickable { controller.setSleepTimerMinutes(mins) }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White)
                 }
             }
         }
@@ -2323,7 +2432,7 @@ private fun TrackInfoStagePanel(track: Track, state: LokalUiState) {
             "Album" to if (track.year > 0) "${track.album} (${track.year})" else track.album,
             "Genre" to track.genre.ifBlank { "—" },
             "Format & Spec" to "${formatTrackSpec(track)} · ${track.qualityTier}",
-            "Spatial / Atmos" to if (track.hasAtmos) "Spatial / Atmos Master" else state.atmosMode.label,
+            "Dolby Atmos" to if (track.hasAtmos) "Verified Atmos stream (E-AC-3 JOC / AC-4)" else "Stereo",
             "Folder" to track.folderPath.ifBlank { "Device Storage" },
             "Local Plays" to track.playCount.toString()
         )

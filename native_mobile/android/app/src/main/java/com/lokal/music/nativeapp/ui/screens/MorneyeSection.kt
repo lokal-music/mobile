@@ -289,9 +289,12 @@ fun MorneyeSection(controller: PlayerController) {
                                             busyMessage = "Preparing ${r.title}…"
                                             status = "Preparing ${r.title}…"
                                             try {
-                                                val file = packages.fetch(r) { done, total ->
+                                                val file = packages.fetch(r, preferAtmos = controller.state.value.preferDolbyAtmos) { done, total ->
                                                     status = if (total > 0) "Downloading ${r.title}: ${done * 100 / total}%"
                                                     else "Downloading ${r.title}: ${done / 1024} KB"
+                                                }
+                                                val atmosVerified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    com.lokal.music.nativeapp.audio.LokalAtmos.isAtmosFile(file.path)
                                                 }
                                                 controller.playQueue(
                                                     listOf(
@@ -303,7 +306,8 @@ fun MorneyeSection(controller: PlayerController) {
                                                             durationMs = r.durationMs ?: 0L,
                                                             uri = android.net.Uri.fromFile(file).toString(),
                                                             artworkUri = r.artworkUrl,
-                                                            isRemoteStream = false
+                                                            isRemoteStream = false,
+                                                            hasAtmos = atmosVerified
                                                         )
                                                     ),
                                                     source = r.addonName

@@ -92,6 +92,15 @@ final class AppState: ObservableObject {
     @Published var onlineSearchErrors: [String: String] = [:]
     @Published var onlineSearchLoading: Bool = false
 
+    // Sonos & DLNA/UPnP Casting
+    @Published var castDevices: [CastDevice] = []
+    @Published var activeCastDevice: CastDevice? = nil
+    @Published var isDiscoveringCast: Bool = false
+    @Published var castBusy: Bool = false
+    @Published var castError: String? = nil
+
+    private var dlnaPollTimer: Timer?
+
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Seamless Handoff)
     @Published var linkDiscoveryRunning: Bool = false
     @Published var discoveredDevices: [DiscoveredDevice] = []
@@ -132,6 +141,12 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.activeOutputDeviceName = name
             self.activeOutputIconName = symbol
+        }
+        engine.onSystemVolumeChanged = { [weak self] vol in
+            guard let self, self.activeCastDevice == nil else { return }
+            if abs(self.volume - vol) > 0.001 {
+                self.volume = vol
+            }
         }
         let initialRoute = engine.currentOutputRoute()
         activeOutputDeviceName = initialRoute.name
@@ -398,6 +413,13 @@ final class AppState: ObservableObject {
         durationMs = track.durationMs
         isPlaying = autoPlay
 
+        if let cast = activeCastDevice {
+            engine.pause()
+            loadTrackOnActiveCast(cast, track: track, startPositionMs: startPositionMs, autoPlay: autoPlay)
+            onActiveTrackChanged(track)
+            return
+        }
+
         engine.loadAndPlay(track: track, startPositionMs: startPositionMs, autoPlay: autoPlay)
         onActiveTrackChanged(track)
     }
@@ -451,6 +473,15 @@ final class AppState: ObservableObject {
     func setVolume(_ value: Float) {
         let clamped = max(0.0, min(1.0, value))
         volume = clamped
+        if let cast = activeCastDevice {
+            var payload: [String: Any] = ["volume": Double(clamped)]
+            if let rc = cast.renderingControlUrl { payload["rendering_control_url"] = rc }
+            if let grc = cast.groupRenderingControlUrl { payload["group_rendering_control_url"] = grc }
+            bgQueue.async { [weak self] in
+                _ = self?.core.dispatchRaw(op: "cast_dlna_set_volume", payload: payload)
+            }
+            return
+        }
         engine.setPlayerVolume(clamped)
     }
 
@@ -479,6 +510,15 @@ final class AppState: ObservableObject {
     }
 
     func togglePlayPause() {
+        if let cast = activeCastDevice, let ctrl = cast.controlUrl {
+            let wasPlaying = isPlaying
+            isPlaying = !wasPlaying
+            let op = wasPlaying ? "cast_dlna_pause" : "cast_dlna_play"
+            bgQueue.async { [weak self] in
+                _ = self?.core.dispatchRaw(op: op, payload: ["control_url": ctrl])
+            }
+            return
+        }
         if isPlaying {
             engine.pause()
             isPlaying = false
@@ -527,6 +567,12 @@ final class AppState: ObservableObject {
     func seek(to ms: Int64) {
         let clamped = max(0, ms)
         positionMs = clamped
+        if let cast = activeCastDevice, let ctrl = cast.controlUrl {
+            bgQueue.async { [weak self] in
+                _ = self?.core.dispatchRaw(op: "cast_dlna_seek", payload: ["control_url": ctrl, "position_ms": clamped])
+            }
+            return
+        }
         engine.seek(to: clamped)
     }
 
@@ -1518,5 +1564,172 @@ final class AppState: ObservableObject {
 
     nonisolated private static func simpleError(_ message: String) -> NSError {
         NSError(domain: "LokalNative", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    // --- Sonos & DLNA/UPnP Casting ---
+
+    func discoverCastDevices() {
+        guard !isDiscoveringCast else { return }
+        isDiscoveringCast = true
+        castError = nil
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let devices = self.core.dispatchDecode(op: "cast_dlna_discover", payload: ["timeout_ms": 3200], as: [CastDevice].self) ?? []
+            DispatchQueue.main.async {
+                self.castDevices = devices
+                self.isDiscoveringCast = false
+            }
+        }
+    }
+
+    func connectCastDevice(_ device: CastDevice) {
+        guard !castBusy else { return }
+        castBusy = true
+        castError = nil
+        let track = currentTrack
+        let resumePos = positionMs
+        let wasPlaying = isPlaying
+        engine.pause()
+
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            var target = device
+            if device.isSonos, let encoded = try? JSONEncoder().encode(device),
+               let dict = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any],
+               let resolved = self.core.dispatchDecode(op: "cast_dlna_resolve_coordinator", payload: ["device": dict], as: CastDevice.self) {
+                target = resolved
+            }
+            guard let ctrl = target.controlUrl, !ctrl.isEmpty else {
+                DispatchQueue.main.async {
+                    self.castBusy = false
+                    self.castError = "Speaker does not expose AVTransport control."
+                }
+                return
+            }
+            if let t = track, let url = self.publishTrackForCast(t) {
+                let mime = Self.mimeType(for: t.codec)
+                _ = self.core.dispatchRaw(op: "cast_dlna_load", payload: [
+                    "control_url": ctrl,
+                    "media_url": url,
+                    "title": t.title,
+                    "artist": t.artist,
+                    "album": t.album,
+                    "artwork_url": t.artworkUri ?? NSNull(),
+                    "content_type": mime,
+                    "is_sonos": target.isSonos,
+                    "autoplay": wasPlaying
+                ])
+                if resumePos > 2000 {
+                    _ = self.core.dispatchRaw(op: "cast_dlna_seek", payload: ["control_url": ctrl, "position_ms": resumePos])
+                }
+            }
+            var volPayload: [String: Any] = [:]
+            if let rc = target.renderingControlUrl { volPayload["rendering_control_url"] = rc }
+            if let grc = target.groupRenderingControlUrl { volPayload["group_rendering_control_url"] = grc }
+            let remoteVol = (self.core.dispatchRaw(op: "cast_dlna_get_volume", payload: volPayload).data as? [String: Any])?["volume"] as? Double
+
+            DispatchQueue.main.async {
+                self.activeCastDevice = target
+                self.activeOutputDeviceName = target.name
+                self.activeOutputIconName = target.isSonos ? "hifispeaker.fill" : "airplayaudio"
+                if let rv = remoteVol { self.volume = Float(max(0, min(1, rv))) }
+                self.isPlaying = wasPlaying
+                self.castBusy = false
+                self.startDlnaPolling(target)
+            }
+        }
+    }
+
+    func disconnectCastDevice() {
+        dlnaPollTimer?.invalidate()
+        dlnaPollTimer = nil
+        if let ctrl = activeCastDevice?.controlUrl {
+            bgQueue.async { [weak self] in
+                _ = self?.core.dispatchRaw(op: "cast_dlna_stop", payload: ["control_url": ctrl])
+            }
+        }
+        activeCastDevice = nil
+        refreshOutputRoute()
+    }
+
+    private func loadTrackOnActiveCast(_ cast: CastDevice, track: Track, startPositionMs: Int64, autoPlay: Bool) {
+        isPlaying = autoPlay
+        bgQueue.async { [weak self] in
+            guard let self, let ctrl = cast.controlUrl, let url = self.publishTrackForCast(track) else { return }
+            _ = self.core.dispatchRaw(op: "cast_dlna_load", payload: [
+                "control_url": ctrl,
+                "media_url": url,
+                "title": track.title,
+                "artist": track.artist,
+                "album": track.album,
+                "artwork_url": track.artworkUri ?? NSNull(),
+                "content_type": Self.mimeType(for: track.codec),
+                "is_sonos": cast.isSonos,
+                "autoplay": autoPlay
+            ])
+            if startPositionMs > 2000 {
+                _ = self.core.dispatchRaw(op: "cast_dlna_seek", payload: ["control_url": ctrl, "position_ms": startPositionMs])
+            }
+        }
+    }
+
+    private func startDlnaPolling(_ device: CastDevice) {
+        dlnaPollTimer?.invalidate()
+        guard let ctrl = device.controlUrl else { return }
+        dlnaPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.bgQueue.async {
+                guard let info = self.core.dispatchDecode(op: "cast_dlna_get_position", payload: ["control_url": ctrl], as: DlnaPositionInfo.self) else { return }
+                var volPayload: [String: Any] = [:]
+                if let rc = device.renderingControlUrl { volPayload["rendering_control_url"] = rc }
+                if let grc = device.groupRenderingControlUrl { volPayload["group_rendering_control_url"] = grc }
+                let rv = (self.core.dispatchRaw(op: "cast_dlna_get_volume", payload: volPayload).data as? [String: Any])?["volume"] as? Double
+                DispatchQueue.main.async {
+                    guard self.activeCastDevice?.id == device.id else { return }
+                    self.positionMs = info.positionMs
+                    if info.durationMs > 0 { self.durationMs = info.durationMs }
+                    self.isPlaying = info.playing
+                    if let v = rv { self.volume = Float(max(0, min(1, v))) }
+                }
+            }
+        }
+    }
+
+    nonisolated private func publishTrackForCast(_ track: Track) -> String? {
+        let ext = track.codec.isEmpty ? "flac" : track.codec.lowercased()
+        let filename = "track.\(ext)"
+        let mime = Self.mimeType(for: ext)
+        if track.uri.hasPrefix("http://") || track.uri.hasPrefix("https://") {
+            if track.httpHeaders.isEmpty { return track.uri }
+            let res = core.dispatchRaw(op: "cast_server_publish_relay", payload: [
+                "remote_url": track.uri,
+                "filename": filename,
+                "headers": track.httpHeaders,
+                "content_type": mime
+            ])
+            return (res.data as? [String: Any])?["url"] as? String
+        }
+        let path: String
+        if let u = URL(string: track.uri), u.isFileURL {
+            path = u.path
+        } else {
+            path = track.uri
+        }
+        let res = core.dispatchRaw(op: "cast_server_publish_file", payload: [
+            "file_path": path,
+            "filename": filename,
+            "content_type": mime
+        ])
+        return (res.data as? [String: Any])?["url"] as? String
+    }
+
+    nonisolated private static func mimeType(for codec: String) -> String {
+        switch codec.lowercased() {
+        case "flac": return "audio/flac"
+        case "wav": return "audio/wav"
+        case "alac", "m4a", "aac": return "audio/mp4"
+        case "ogg", "opus": return "audio/ogg"
+        default: return "audio/mpeg"
+        }
     }
 }

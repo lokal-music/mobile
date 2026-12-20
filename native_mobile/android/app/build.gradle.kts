@@ -12,8 +12,8 @@ android {
         applicationId = "com.lokal.music.native"
         minSdk = 26
         targetSdk = 35
-        versionCode = 320
-        versionName = "3.2.0"
+        versionCode = 330
+        versionName = "3.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -100,6 +100,11 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
+
+    // Google Cast SDK & MediaRouter for Google Home / Chromecast & local route switching
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
+    implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
+    implementation("com.google.android.gms:play-services-cast:21.5.0")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
     // Real backdrop blur for the dock and mini player (Android 12+, graceful fallback below).

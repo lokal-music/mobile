@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod cast_dlna;
 pub mod db;
 pub mod eq;
 pub mod ffi;
@@ -580,6 +581,85 @@ impl LokalCore {
                 let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
                 let stations = sources::radio_search(query, limit)?;
                 serde_json::to_value(stations).map_err(|e| e.to_string())
+            }
+
+            // --- Sonos & DLNA/UPnP Casting + Embedded LAN HTTP Server ---
+            "cast_dlna_discover" => {
+                let timeout_ms = payload.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(3500);
+                let devices = cast_dlna::dlna_discover(timeout_ms)?;
+                serde_json::to_value(devices).map_err(|e| e.to_string())
+            }
+            "cast_dlna_resolve_coordinator" => {
+                let dev = cast_dlna::handle_json_device(
+                    payload.get("device").unwrap_or(payload),
+                )?;
+                let resolved = cast_dlna::dlna_resolve_coordinator(&dev)?;
+                serde_json::to_value(resolved).map_err(|e| e.to_string())
+            }
+            "cast_server_publish_file" => {
+                let file_path = require_str(payload, "file_path")?;
+                let filename = payload.get("filename").and_then(|v| v.as_str()).unwrap_or("audio.flac");
+                let content_type = payload.get("content_type").and_then(|v| v.as_str()).unwrap_or("audio/flac");
+                let url = cast_dlna::publish_file(file_path, filename, content_type)?;
+                Ok(cast_dlna::server_url_json(url))
+            }
+            "cast_server_publish_relay" => {
+                let remote_url = require_str(payload, "remote_url")?;
+                let filename = payload.get("filename").and_then(|v| v.as_str()).unwrap_or("stream.mp3");
+                let content_type = payload.get("content_type").and_then(|v| v.as_str()).unwrap_or("audio/mpeg");
+                let headers: std::collections::HashMap<String, String> = payload
+                    .get("headers")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let url = cast_dlna::publish_relay(remote_url, filename, headers, content_type)?;
+                Ok(cast_dlna::server_url_json(url))
+            }
+            "cast_dlna_load" => {
+                let control_url = require_str(payload, "control_url")?;
+                let media_url = require_str(payload, "media_url")?;
+                let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("Unknown");
+                let artist = payload.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+                let album = payload.get("album").and_then(|v| v.as_str()).unwrap_or("");
+                let artwork = payload.get("artwork_url").and_then(|v| v.as_str());
+                let content_type = payload.get("content_type").and_then(|v| v.as_str()).unwrap_or("audio/mpeg");
+                let is_sonos = payload.get("is_sonos").and_then(|v| v.as_bool()).unwrap_or(false);
+                let autoplay = payload.get("autoplay").and_then(|v| v.as_bool()).unwrap_or(true);
+                cast_dlna::dlna_load(control_url, media_url, title, artist, album, artwork, content_type, is_sonos, autoplay)?;
+                Ok(json!({ "ok": true }))
+            }
+            "cast_dlna_play" => {
+                cast_dlna::dlna_play(require_str(payload, "control_url")?)?;
+                Ok(json!({ "ok": true }))
+            }
+            "cast_dlna_pause" => {
+                cast_dlna::dlna_pause(require_str(payload, "control_url")?)?;
+                Ok(json!({ "ok": true }))
+            }
+            "cast_dlna_stop" => {
+                cast_dlna::dlna_stop(require_str(payload, "control_url")?)?;
+                Ok(json!({ "ok": true }))
+            }
+            "cast_dlna_seek" => {
+                let pos = payload.get("position_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                cast_dlna::dlna_seek(require_str(payload, "control_url")?, pos)?;
+                Ok(json!({ "ok": true }))
+            }
+            "cast_dlna_get_position" => {
+                let info = cast_dlna::dlna_get_position(require_str(payload, "control_url")?)?;
+                serde_json::to_value(info).map_err(|e| e.to_string())
+            }
+            "cast_dlna_get_volume" => {
+                let rc = payload.get("rendering_control_url").and_then(|v| v.as_str());
+                let grc = payload.get("group_rendering_control_url").and_then(|v| v.as_str());
+                let vol = cast_dlna::dlna_get_volume(rc, grc)?;
+                Ok(json!({ "volume": vol }))
+            }
+            "cast_dlna_set_volume" => {
+                let rc = payload.get("rendering_control_url").and_then(|v| v.as_str());
+                let grc = payload.get("group_rendering_control_url").and_then(|v| v.as_str());
+                let vol = payload.get("volume").and_then(|v| v.as_f64()).unwrap_or(0.5);
+                cast_dlna::dlna_set_volume(rc, grc, vol)?;
+                Ok(json!({ "ok": true }))
             }
 
             other => Err(format!("unknown operation: {other}")),

@@ -159,6 +159,7 @@ struct NowPlayingSheet: View {
     @State private var isPullingDown = false
 
     private var activeDeviceLabel: String {
+        if let cast = app.activeCastDevice { return cast.name }
         if app.remoteState.connected || app.currentTrack?.isRemoteStream == true {
             return app.remoteState.deviceName.isEmpty ? "Remote Desktop" : app.remoteState.deviceName
         }
@@ -166,6 +167,7 @@ struct NowPlayingSheet: View {
     }
 
     private var activeDeviceIcon: String {
+        if let cast = app.activeCastDevice { return cast.isSonos ? "hifispeaker.fill" : "airplayaudio" }
         if app.remoteState.connected || app.currentTrack?.isRemoteStream == true {
             return "airplayaudio"
         }
@@ -292,10 +294,28 @@ struct NowPlayingSheet: View {
                                         .font(.system(size: 23, weight: .bold))
                                         .foregroundColor(.white)
                                         .lineLimit(1)
-                                    Text(track.album.isEmpty ? track.artist : "\(track.artist) · \(track.qualityTier)")
-                                        .font(.system(size: 14))
-                                        .foregroundColor(Color.white.opacity(0.72))
-                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(track.artist)
+                                            .font(.system(size: 14))
+                                            .foregroundColor(Color.white.opacity(0.72))
+                                            .lineLimit(1)
+                                        Text("·")
+                                            .foregroundColor(Color.white.opacity(0.45))
+                                        Button {
+                                            activeSubSheet = .signalPath
+                                        } label: {
+                                            Text(track.hasAtmos ? "DOLBY ATMOS" : track.qualityTier.uppercased())
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundColor(track.hasAtmos ? accent : Color.white.opacity(0.90))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 4)
+                                                        .stroke(track.hasAtmos ? accent.opacity(0.7) : Color.white.opacity(0.35), lineWidth: 0.75)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                                 Spacer()
                                 Button {
@@ -501,14 +521,15 @@ struct NowPlayingSheet: View {
                 app.toggleLike(track.id)
             }
             .gesture(
-                DragGesture(minimumDistance: 20)
+                DragGesture(minimumDistance: 14)
                     .onChanged { value in
                         if abs(value.translation.width) > abs(value.translation.height) {
+                            isPullingDown = false
                             artworkDragX = value.translation.width
                         }
                     }
                     .onEnded { value in
-                        if abs(artworkDragX) > 72 {
+                        if abs(artworkDragX) > 64 {
                             UISelectionFeedbackGenerator().selectionChanged()
                             if artworkDragX < 0 { app.nextTrack() } else { app.previousTrack() }
                         }
@@ -521,19 +542,36 @@ struct NowPlayingSheet: View {
     }
 
     private func unboxedVolumeBar() -> some View {
-        HStack(spacing: 10) {
-            Slider(
-                value: Binding(
-                    get: { Double(app.volume) },
-                    set: { v in
-                        let fv = Float(v)
-                        if fv > 0.01 { lastNonZeroVol = fv }
-                        app.setVolume(fv)
-                    }
-                ),
-                in: 0...1
-            )
-            .tint(.white)
+        let clamped = max(0.0, min(1.0, Double(app.volume)))
+        return HStack(spacing: 10) {
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let thumb: CGFloat = 11
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: 4)
+                    Capsule()
+                        .fill(Color.white.opacity(0.92))
+                        .frame(width: w * clamped, height: 4)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: thumb, height: thumb)
+                        .offset(x: max(0, (w - thumb) * clamped))
+                }
+                .frame(height: 24)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let frac = max(0.0, min(1.0, Double(value.location.x / w)))
+                            let fv = Float(frac)
+                            if fv > 0.01 { lastNonZeroVol = fv }
+                            app.setVolume(fv)
+                        }
+                )
+            }
+            .frame(height: 24)
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -545,65 +583,65 @@ struct NowPlayingSheet: View {
                 }
             } label: {
                 Image(systemName: app.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundColor(Color.white.opacity(0.80))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
         }
     }
 
     private func footerPillStrip(accent: Color) -> some View {
-        let sleepLabel = app.sleepTimerRemainingSec.map { "Sleep \(($0 + 59) / 60)m" } ?? "Sleep"
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                footerPill(icon: "quote.bubble", label: "Lyrics", active: overlayPanel == .lyrics, accent: accent) {
-                    overlayPanel = overlayPanel == .lyrics ? .none : .lyrics
-                    if overlayPanel == .lyrics, app.lyricsDocument == nil, let t = app.currentTrack {
-                        app.loadLyrics(for: t)
+        let sleepLabel = app.sleepTimerRemainingSec.map { "\(($0 + 59) / 60)m" } ?? "Sleep"
+        return GeometryReader { geo in
+            let chipWidth = max(68, (geo.size.width - 36 - 24) / 4)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    footerPill(icon: "list.bullet", label: "Queue", active: overlayPanel == .queue, accent: accent, width: chipWidth) {
+                        overlayPanel = overlayPanel == .queue ? .none : .queue
+                    }
+                    footerPill(icon: "quote.bubble", label: "Lyrics", active: overlayPanel == .lyrics, accent: accent, width: chipWidth) {
+                        overlayPanel = overlayPanel == .lyrics ? .none : .lyrics
+                        if overlayPanel == .lyrics, app.lyricsDocument == nil, let t = app.currentTrack {
+                            app.loadLyrics(for: t)
+                        }
+                    }
+                    footerPill(icon: "slider.vertical.3", label: app.eqEnabled ? "EQ*" : "EQ", active: app.eqEnabled, accent: accent, width: chipWidth) {
+                        activeSubSheet = .eq
+                    }
+                    footerPill(icon: "moon.zzz.fill", label: sleepLabel, active: app.sleepTimerRemainingSec != nil, accent: accent, width: chipWidth) {
+                        activeSubSheet = .sleepTimer
+                    }
+                    if app.hasSyncedLyrics {
+                        footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent, width: chipWidth) {
+                            spaceModeOpen = true
+                        }
+                    }
+                    footerPill(icon: "speedometer", label: String(format: "%.2g×", app.playbackSpeed), active: abs(app.playbackSpeed - 1.0) > 0.01, accent: accent, width: chipWidth) {
+                        activeSubSheet = .speed
+                    }
+                    footerPill(icon: "airplayaudio", label: "Output", active: app.activeCastDevice != nil || app.remoteState.connected, accent: accent, width: chipWidth) {
+                        activeSubSheet = .output
                     }
                 }
-                if app.hasSyncedLyrics {
-                    footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent) {
-                        spaceModeOpen = true
-                    }
-                }
-                footerPill(icon: "list.bullet", label: "Queue", active: overlayPanel == .queue, accent: accent) {
-                    overlayPanel = overlayPanel == .queue ? .none : .queue
-                }
-                footerPill(icon: "slider.vertical.3", label: app.eqEnabled ? "EQ On" : "EQ", active: app.eqEnabled, accent: accent) {
-                    activeSubSheet = .eq
-                }
-                footerPill(icon: "waveform.path.ecg", label: "Signal", active: false, accent: accent) {
-                    activeSubSheet = .signalPath
-                }
-                footerPill(icon: "speedometer", label: String(format: "%.2g×", app.playbackSpeed), active: abs(app.playbackSpeed - 1.0) > 0.01, accent: accent) {
-                    activeSubSheet = .speed
-                }
-                footerPill(icon: "airplayaudio", label: "Output", active: app.remoteState.connected, accent: accent) {
-                    activeSubSheet = .output
-                }
-                footerPill(icon: "moon.zzz.fill", label: sleepLabel, active: app.sleepTimerRemainingSec != nil, accent: accent) {
-                    activeSubSheet = .sleepTimer
-                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 4)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 6)
         }
+        .frame(height: 46)
     }
 
-    private func footerPill(icon: String, label: String, active: Bool, accent: Color, action: @escaping () -> Void) -> some View {
+    private func footerPill(icon: String, label: String, active: Bool, accent: Color, width: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(label)
                     .font(.system(size: 12, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
             }
             .foregroundColor(active ? accent : .white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .frame(width: width, height: 36)
             .background(active ? accent.opacity(0.20) : Color.white.opacity(0.08))
             .overlay(Capsule().stroke(active ? accent.opacity(0.55) : Color.white.opacity(0.14), lineWidth: 0.75))
             .clipShape(Capsule())
@@ -944,51 +982,124 @@ struct NowPlayingSheet: View {
 
     @ViewBuilder
     private func outputAndCastSheet(accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Audio Output & Cast")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundColor(.white)
-
-            HStack {
-                Image(systemName: activeDeviceIcon)
-                    .font(.system(size: 18))
-                    .foregroundColor(accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(activeDeviceLabel)
-                        .font(.system(size: 15, weight: .semibold))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Audio Output & Cast")
+                        .font(.system(size: 20, weight: .bold))
                         .foregroundColor(.white)
-                    Text(app.remoteState.connected ? "Lokal Link v2 Remote Active" : "iOS CoreAudio Route")
+                    Spacer()
+                    if app.isDiscoveringCast {
+                        ProgressView().tint(accent)
+                    } else {
+                        Button {
+                            app.discoverCastDevices()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundColor(accent)
+                        }
+                    }
+                }
+
+                if let err = app.castError {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundColor(.red)
+                }
+
+                // This Device & AirPlay
+                HStack {
+                    Image(systemName: activeDeviceIcon)
+                        .font(.system(size: 18))
+                        .foregroundColor(accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activeDeviceLabel)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text(app.activeCastDevice != nil ? "Casting · Tap below to return to phone" : "iOS CoreAudio / AirPlay")
+                            .font(.system(size: 12))
+                            .foregroundColor(.gray)
+                    }
+                    Spacer()
+                    if app.activeCastDevice != nil {
+                        Button("Return") {
+                            app.disconnectCastDevice()
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(accent)
+                    } else {
+                        AirPlayRoutePickerView()
+                            .frame(width: 36, height: 36)
+                    }
+                }
+                .padding(14)
+                .obsidianCard(cornerRadius: 16, fill: app.accentTheme.cardColor)
+
+                // Sonos & DLNA Speakers
+                Text("SONOS & DLNA SPEAKERS")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundColor(accent)
+
+                if app.castDevices.isEmpty && !app.isDiscoveringCast {
+                    Text("No Sonos or DLNA speakers found yet. Ensure you are on the same Wi-Fi and tap refresh.")
                         .font(.system(size: 12))
                         .foregroundColor(.gray)
                 }
-                Spacer()
-                AirPlayRoutePickerView()
-                    .frame(width: 36, height: 36)
-            }
-            .padding(14)
-            .obsidianCard(cornerRadius: 16, fill: app.accentTheme.cardColor)
 
-            Button {
-                activeSubSheet = nil
-                onCollapse()
-                onOpenDevices()
-            } label: {
-                Label("Open Devices & Lokal Link", systemImage: "hifispeaker.2.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(accent)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
+                ForEach(app.castDevices) { dev in
+                    let selected = app.activeCastDevice?.id == dev.id
+                    HStack {
+                        Image(systemName: dev.isSonos ? "hifispeaker.fill" : "airplayaudio")
+                            .foregroundColor(selected ? accent : .white)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(dev.name)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text(dev.isSonos ? "Sonos" : "DLNA")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                        Spacer()
+                        Text(selected ? "Disconnect" : "Connect")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(accent)
+                    }
+                    .padding(12)
+                    .obsidianCard(cornerRadius: 14, fill: app.accentTheme.cardColor)
+                    .onTapGesture {
+                        if selected { app.disconnectCastDevice() } else { app.connectCastDevice(dev) }
+                    }
+                }
 
-            Spacer()
+                Text("Note: Google Home / Chromecast SDK discovery is Android-only on native builds; iOS uses AirPlay, Sonos, and DLNA.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.gray)
+
+                Button {
+                    activeSubSheet = nil
+                    onCollapse()
+                    onOpenDevices()
+                } label: {
+                    Label("Open Devices & Lokal Link", systemImage: "hifispeaker.2.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(20)
         }
-        .padding(20)
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .presentationDetents([.height(260)])
+        .presentationDetents([.medium, .large])
+        .onAppear {
+            if app.castDevices.isEmpty && !app.isDiscoveringCast {
+                app.discoverCastDevices()
+            }
+        }
     }
 
     @ViewBuilder

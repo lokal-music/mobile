@@ -21,6 +21,7 @@ struct Track: Identifiable, Codable, Equatable {
     var addedAt: Int64
     var isRemoteStream: Bool = false
     var httpHeaders: [String: String] = [:]
+    var hasAtmos: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, uri, codec, liked
@@ -525,5 +526,41 @@ struct RadioStation: Identifiable, Codable {
     enum CodingKeys: String, CodingKey {
         case id, name, url, codec, country, tags, favicon
         case bitrateKbps = "bitrate_kbps"
+    }
+}
+
+struct CastDevice: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+    let backend: String
+    let isSonos: Bool
+    let locationUrl: String?
+    let controlUrl: String?
+    let renderingControlUrl: String?
+    let topologyControlUrl: String?
+    let groupRenderingControlUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, backend
+        case isSonos = "is_sonos"
+        case locationUrl = "location_url"
+        case controlUrl = "control_url"
+        case renderingControlUrl = "rendering_control_url"
+        case topologyControlUrl = "topology_control_url"
+        case groupRenderingControlUrl = "group_rendering_control_url"
+    }
+}
+
+struct DlnaPositionInfo: Codable {
+    let positionMs: Int64
+    let durationMs: Int64
+    let playing: Bool
+    let transportState: String
+
+    enum CodingKeys: String, CodingKey {
+        case playing
+        case positionMs = "position_ms"
+        case durationMs = "duration_ms"
+        case transportState = "transport_state"
     }
 }

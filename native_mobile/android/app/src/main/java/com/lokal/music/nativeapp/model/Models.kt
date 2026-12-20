@@ -106,6 +106,25 @@ data class RadioStation(
     val favicon: String?
 )
 
+data class CastDevice(
+    val id: String,
+    val name: String,
+    val backend: String, // "chromecast" | "dlna"
+    val isSonos: Boolean = false,
+    val locationUrl: String? = null,
+    val controlUrl: String? = null,
+    val renderingControlUrl: String? = null,
+    val topologyControlUrl: String? = null,
+    val groupRenderingControlUrl: String? = null
+)
+
+data class LocalOutputRoute(
+    val id: String,
+    val name: String,
+    val type: String,
+    val selected: Boolean
+)
+
 data class CoverFlowAlbum(
     val key: String,
     val album: String,

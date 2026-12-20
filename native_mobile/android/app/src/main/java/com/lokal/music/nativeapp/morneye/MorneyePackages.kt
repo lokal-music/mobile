@@ -119,7 +119,9 @@ data class MorneyeResult(
     val album: String?,
     val artworkUrl: String?,
     val durationMs: Long?,
-    val quality: String? = null
+    val quality: String? = null,
+    val atmosAvailable: Boolean = false,
+    val atmosCodec: String? = null
 )
 
 /**
@@ -665,9 +667,14 @@ class MorneyePackages(private val context: Context) {
 
     /**
      * Resolves one search hit to a local audio file: getTrack → checkAvailability → download.
-     * Supports patterned-block decryption via `file.transformPatternedBlocks`.
+     * Supports patterned-block decryption via `file.transformPatternedBlocks` and prefers real
+     * Dolby Atmos streams (Tidal / Amazon Music E-AC-3 JOC / AC-4) when requested & supported.
      */
-    suspend fun fetch(hit: MorneyeResult, onProgress: (Long, Long) -> Unit = { _, _ -> }): File {
+    suspend fun fetch(
+        hit: MorneyeResult,
+        preferAtmos: Boolean = false,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): File {
         val addon = _addons.value.firstOrNull { it.key == hit.addonKey && it.enabled }
             ?: throw MorneyePackageError("This addon is not installed or is turned off")
         if (!addon.permissions.file) {
@@ -695,7 +702,14 @@ class MorneyePackages(private val context: Context) {
             }
             trackId = ok.optString("track_id").ifBlank { ok.optString("trackId") }.ifBlank { hit.id }
         }
-        val quality = getQuality(addon.key)
+        var quality = getQuality(addon.key)
+        if (preferAtmos && hit.atmosAvailable && com.lokal.music.nativeapp.audio.LokalAtmos.capabilities().available) {
+            val atmosOpt = addon.qualityOptions.firstOrNull { (id, label) ->
+                val hay = "$id $label".uppercase(Locale.US)
+                hay.contains("ATMOS") || hay.contains("EC3") || hay.contains("EAC3") || hay.contains("JOC")
+            }?.first
+            if (!atmosOpt.isNullOrBlank()) quality = atmosOpt
+        }
         val dir = File(context.cacheDir, "morneye/work/${addon.key}/${System.currentTimeMillis()}")
         dir.mkdirs()
         val out = File(dir, "audio.flac")
@@ -785,7 +799,23 @@ class MorneyePackages(private val context: Context) {
             val duration = (t.opt("duration_ms") as? Number)?.toLong()
                 ?: (t.opt("duration") as? Number)?.toLong()?.let { if (it < 100_000) it * 1000 else it }
             val quality = t.optString("quality").takeIf { it.isNotBlank() }
-            results += MorneyeResult(addon.key, addon.displayName, id, title, artist, album, artwork(t), duration, quality)
+            val audioModes = t.optJSONArray("audioModes")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it).uppercase(Locale.US) }
+            } ?: emptyList()
+            val codecStr = (t.optString("codec").ifBlank { t.optString("audio_codec") }).lowercase(Locale.US)
+            val atmosFlag = t.optBoolean("atmos_available") || t.optBoolean("atmosAvailable") ||
+                t.optBoolean("dolby_atmos") || t.optBoolean("is_atmos") ||
+                audioModes.any { it.contains("DOLBY_ATMOS") || it == "ATMOS" } ||
+                codecStr in setOf("eac3-joc", "ec-3", "eac3", "ac4")
+            val atmosCodec = when {
+                codecStr.contains("ac4") -> "ac4"
+                atmosFlag -> "eac3-joc"
+                else -> null
+            }
+            results += MorneyeResult(
+                addon.key, addon.displayName, id, title, artist, album, artwork(t), duration,
+                quality, atmosAvailable = atmosFlag, atmosCodec = atmosCodec
+            )
         }
         return results
     }

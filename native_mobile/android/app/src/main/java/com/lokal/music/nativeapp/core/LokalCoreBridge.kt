@@ -785,6 +785,116 @@ class LokalCoreClient {
         createdAt = o.optLong("created_at", 0L)
     )
 
+    // --- Sonos & DLNA/UPnP Casting + Embedded LAN HTTP Server ---
+
+    fun castDlnaDiscover(timeoutMs: Long = 3500L): List<CastDevice> {
+        val arr = dispatchRaw("cast_dlna_discover", JSONObject().put("timeout_ms", timeoutMs)).getOrNull() as? JSONArray
+            ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(parseCastDevice(o))
+            }
+        }
+    }
+
+    fun castDlnaResolveCoordinator(device: CastDevice): CastDevice {
+        val res = dispatchRaw("cast_dlna_resolve_coordinator", JSONObject().put("device", castDeviceToJson(device))).getOrNull() as? JSONObject
+        return if (res != null) parseCastDevice(res) else device
+    }
+
+    fun castServerPublishFile(filePath: String, filename: String, contentType: String): Result<String> =
+        dispatchRaw(
+            "cast_server_publish_file",
+            JSONObject().put("file_path", filePath).put("filename", filename).put("content_type", contentType)
+        ).map { (it as? JSONObject)?.optString("url").orEmpty() }
+
+    fun castServerPublishRelay(remoteUrl: String, filename: String, headers: Map<String, String>, contentType: String): Result<String> {
+        val h = JSONObject()
+        headers.forEach { (k, v) -> h.put(k, v) }
+        return dispatchRaw(
+            "cast_server_publish_relay",
+            JSONObject().put("remote_url", remoteUrl).put("filename", filename).put("headers", h).put("content_type", contentType)
+        ).map { (it as? JSONObject)?.optString("url").orEmpty() }
+    }
+
+    fun castDlnaLoad(
+        controlUrl: String,
+        mediaUrl: String,
+        title: String,
+        artist: String,
+        album: String,
+        artworkUrl: String?,
+        contentType: String,
+        isSonos: Boolean,
+        autoplay: Boolean = true
+    ): Result<Unit> = dispatchRaw(
+        "cast_dlna_load",
+        JSONObject()
+            .put("control_url", controlUrl)
+            .put("media_url", mediaUrl)
+            .put("title", title)
+            .put("artist", artist)
+            .put("album", album)
+            .put("artwork_url", artworkUrl ?: JSONObject.NULL)
+            .put("content_type", contentType)
+            .put("is_sonos", isSonos)
+            .put("autoplay", autoplay)
+    ).map { }
+
+    fun castDlnaPlay(controlUrl: String): Result<Unit> =
+        dispatchRaw("cast_dlna_play", JSONObject().put("control_url", controlUrl)).map { }
+
+    fun castDlnaPause(controlUrl: String): Result<Unit> =
+        dispatchRaw("cast_dlna_pause", JSONObject().put("control_url", controlUrl)).map { }
+
+    fun castDlnaStop(controlUrl: String): Result<Unit> =
+        dispatchRaw("cast_dlna_stop", JSONObject().put("control_url", controlUrl)).map { }
+
+    fun castDlnaSeek(controlUrl: String, positionMs: Long): Result<Unit> =
+        dispatchRaw("cast_dlna_seek", JSONObject().put("control_url", controlUrl).put("position_ms", positionMs)).map { }
+
+    fun castDlnaGetPosition(controlUrl: String): JSONObject? =
+        dispatchRaw("cast_dlna_get_position", JSONObject().put("control_url", controlUrl)).getOrNull() as? JSONObject
+
+    fun castDlnaGetVolume(renderingControlUrl: String?, groupRenderingControlUrl: String?): Double? {
+        val p = JSONObject()
+        if (!renderingControlUrl.isNullOrBlank()) p.put("rendering_control_url", renderingControlUrl)
+        if (!groupRenderingControlUrl.isNullOrBlank()) p.put("group_rendering_control_url", groupRenderingControlUrl)
+        val obj = dispatchRaw("cast_dlna_get_volume", p).getOrNull() as? JSONObject ?: return null
+        return if (obj.isNull("volume")) null else obj.optDouble("volume")
+    }
+
+    fun castDlnaSetVolume(renderingControlUrl: String?, groupRenderingControlUrl: String?, volume: Double): Result<Unit> {
+        val p = JSONObject().put("volume", volume)
+        if (!renderingControlUrl.isNullOrBlank()) p.put("rendering_control_url", renderingControlUrl)
+        if (!groupRenderingControlUrl.isNullOrBlank()) p.put("group_rendering_control_url", groupRenderingControlUrl)
+        return dispatchRaw("cast_dlna_set_volume", p).map { }
+    }
+
+    private fun parseCastDevice(o: JSONObject) = CastDevice(
+        id = o.optString("id"),
+        name = o.optString("name"),
+        backend = o.optString("backend", "dlna"),
+        isSonos = o.optBoolean("is_sonos", false),
+        locationUrl = if (o.isNull("location_url")) null else o.optString("location_url").takeIf { it.isNotBlank() },
+        controlUrl = if (o.isNull("control_url")) null else o.optString("control_url").takeIf { it.isNotBlank() },
+        renderingControlUrl = if (o.isNull("rendering_control_url")) null else o.optString("rendering_control_url").takeIf { it.isNotBlank() },
+        topologyControlUrl = if (o.isNull("topology_control_url")) null else o.optString("topology_control_url").takeIf { it.isNotBlank() },
+        groupRenderingControlUrl = if (o.isNull("group_rendering_control_url")) null else o.optString("group_rendering_control_url").takeIf { it.isNotBlank() }
+    )
+
+    private fun castDeviceToJson(d: CastDevice) = JSONObject()
+        .put("id", d.id)
+        .put("name", d.name)
+        .put("backend", d.backend)
+        .put("is_sonos", d.isSonos)
+        .put("location_url", d.locationUrl ?: JSONObject.NULL)
+        .put("control_url", d.controlUrl ?: JSONObject.NULL)
+        .put("rendering_control_url", d.renderingControlUrl ?: JSONObject.NULL)
+        .put("topology_control_url", d.topologyControlUrl ?: JSONObject.NULL)
+        .put("group_rendering_control_url", d.groupRenderingControlUrl ?: JSONObject.NULL)
+
     private fun linkPayload(baseUrl: String, pin: String?): JSONObject {
         val p = JSONObject().put("base_url", baseUrl)
         if (!pin.isNullOrBlank()) p.put("pin", pin.trim())

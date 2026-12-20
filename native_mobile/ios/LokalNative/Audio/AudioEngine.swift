@@ -7,11 +7,14 @@ final class AudioEngine {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
+    private var volumeObservation: NSKeyValueObservation?
+    private var volumeView: MPVolumeView?
     private var currentPlaybackSpeed: Float = 1.0
 
     var onPositionUpdate: ((Int64, Int64, Bool) -> Void)?
     var onTrackEnded: (() -> Void)?
     var onRouteChanged: ((String, String) -> Void)?
+    var onSystemVolumeChanged: ((Float) -> Void)?
     var onRemoteNext: (() -> Void)?
     var onRemotePrevious: (() -> Void)?
     var onRemoteToggle: (() -> Void)?
@@ -33,6 +36,7 @@ final class AudioEngine {
         if let routeObs = routeObserver {
             NotificationCenter.default.removeObserver(routeObs)
         }
+        volumeObservation?.invalidate()
     }
 
     private func configureAudioSession() {
@@ -113,6 +117,12 @@ final class AudioEngine {
             let route = self.currentOutputRoute()
             self.onRouteChanged?(route.name, route.symbol)
         }
+
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) { [weak self] session, _ in
+            DispatchQueue.main.async {
+                self?.onSystemVolumeChanged?(session.outputVolume)
+            }
+        }
     }
 
     func loadAndPlay(track: Track, startPositionMs: Int64 = 0, autoPlay: Bool = true) {
@@ -160,7 +170,17 @@ final class AudioEngine {
     }
 
     func setPlayerVolume(_ value: Float) {
-        player.volume = max(0.0, min(1.0, value))
+        let clamped = max(0.0, min(1.0, value))
+        player.volume = clamped
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.volumeView == nil {
+                self.volumeView = MPVolumeView(frame: .zero)
+            }
+            if let slider = self.volumeView?.subviews.first(where: { $0 is UISlider }) as? UISlider {
+                slider.value = clamped
+            }
+        }
     }
 
     func playerVolume() -> Float {

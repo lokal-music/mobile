@@ -9,9 +9,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -23,7 +26,7 @@ import kotlin.math.abs
 import kotlin.math.sign
 
 /**
- * Cover that follows the finger horizontally; releasing past 25% of its width (or a fast
+ * Cover that follows the finger horizontally; releasing past 22% of its width (or a fast
  * flick) skips to the next / previous track, otherwise it springs back. The incoming cover
  * slides in from the opposite side.
  */
@@ -50,8 +53,7 @@ class SwipeToSkipState internal constructor(private val scope: CoroutineScope) {
         onCommitted: () -> Unit
     ) {
         val x = offsetX.value
-        val commit = widthPx > 0f && (abs(x) > widthPx * 0.25f || abs(velocityPxPerSec) > flingThresholdPx)
-        // Direction follows the dominant intent: a fling wins over a slow drag the other way.
+        val commit = widthPx > 0f && (abs(x) > widthPx * 0.22f || abs(velocityPxPerSec) > flingThresholdPx)
         val dir = if (abs(velocityPxPerSec) > flingThresholdPx) sign(velocityPxPerSec) else sign(x)
         scope.launch {
             if (commit && dir != 0f) {
@@ -85,38 +87,44 @@ fun Modifier.swipeToSkip(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onCommitted: () -> Unit = {},
-    flingThresholdDpPerSec: Float = 600f
-): Modifier = this
-    .onSizeChanged { state.widthPx = it.width.toFloat() }
-    .pointerInput(state) {
-        val flingThresholdPx = flingThresholdDpPerSec * density
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = true)
-            var raw = 0f
-            val slopped = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                change.consume()
-                raw = overSlop
-            }
-            if (slopped != null) {
-                state.interrupt()
-                val tracker = VelocityTracker()
-                tracker.addPosition(slopped.uptimeMillis, slopped.position)
-                state.dragTo(raw)
-                val completed = horizontalDrag(slopped.id) { change ->
-                    raw += change.positionChange().x
-                    tracker.addPosition(change.uptimeMillis, change.position)
+    flingThresholdDpPerSec: Float = 550f
+): Modifier = composed {
+    val latestNext by rememberUpdatedState(onNext)
+    val latestPrev by rememberUpdatedState(onPrevious)
+    val latestCommitted by rememberUpdatedState(onCommitted)
+    this
+        .onSizeChanged { state.widthPx = it.width.toFloat() }
+        .pointerInput(state) {
+            val flingThresholdPx = flingThresholdDpPerSec * density
+            awaitEachGesture {
+                // requireUnconsumed = false so double-tap / clickable overlays never block cover swipes.
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var raw = 0f
+                val slopped = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
                     change.consume()
-                    state.dragTo(raw)
+                    raw = overSlop
                 }
-                val vx = if (completed) tracker.calculateVelocity().x else 0f
-                state.release(vx, flingThresholdPx, onNext, onPrevious, onCommitted)
+                if (slopped != null) {
+                    state.interrupt()
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(slopped.uptimeMillis, slopped.position)
+                    state.dragTo(raw)
+                    val completed = horizontalDrag(slopped.id) { change ->
+                        raw += change.positionChange().x
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        change.consume()
+                        state.dragTo(raw)
+                    }
+                    val vx = if (completed) tracker.calculateVelocity().x else 0f
+                    state.release(vx, flingThresholdPx, latestNext, latestPrev, latestCommitted)
+                }
             }
         }
-    }
-    // Applied after pointerInput on purpose: the touch area stays put while the cover moves.
-    .graphicsLayer {
-        translationX = state.translationX
-        val p = state.progress
-        rotationZ = (state.translationX / (state.widthPx.coerceAtLeast(1f))) * 6f
-        alpha = 1f - 0.55f * p
-    }
+        // Applied after pointerInput on purpose: the touch area stays put while the cover moves.
+        .graphicsLayer {
+            translationX = state.translationX
+            val p = state.progress
+            rotationZ = (state.translationX / (state.widthPx.coerceAtLeast(1f))) * 6f
+            alpha = 1f - 0.55f * p
+        }
+}
