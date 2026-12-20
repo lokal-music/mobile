@@ -366,59 +366,7 @@ struct NowPlayingSheet: View {
                             if overlayPanel == .lyrics {
                                 VStack(spacing: 8) {
                                     overlayHeader(track: track, accent: accent)
-                                    if let doc = app.lyricsDocument,
-               let activeIdx = app.activeLyricLineIndex,
-               activeIdx >= 0,
-               activeIdx < doc.lines.count {
-                let activeLine = doc.lines[activeIdx]
-                let nextLine = (activeIdx + 1 < doc.lines.count) ? doc.lines[activeIdx + 1] : nil
-                Spacer()
-                TrackArtworkView(
-                    urlString: track.artworkUri,
-                    size: 180,
-                    cornerRadius: 24,
-                    accent: accent,
-                    seed: "\(track.artist):\(track.album)"
-                )
-                .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
-
-                TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
-                    let vsyncPos = extrapolatedPositionMs(
-                        baseMs: app.positionMs,
-                        anchorDate: app.positionAnchorDate,
-                        isPlaying: app.isPlaying,
-                        speed: app.playbackSpeed,
-                        now: timeline.date
-                    )
-                    VStack(spacing: 16) {
-                        LyricMotionLineView(
-                            line: activeLine,
-                            positionMs: vsyncPos,
-                            fontSize: 32,
-                            fontWeight: .bold,
-                            sungColor: .white,
-                            unsungColor: Color.white.opacity(0.34),
-                            alignment: .center,
-                            timing: true,
-                            reduceMotion: reduceMotion
-                        )
-                        .padding(.horizontal, 24)
-
-                        if let nextLine {
-                            Text(nextLine.text)
-                                .font(.system(size: 19, weight: .semibold))
-                                .foregroundColor(Color.white.opacity(0.36))
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                                .padding(.horizontal, 28)
-                        }
-                    }
-                }
-                .padding(.top, 18)
-                Spacer()
-            } else {
-                karaokeLyricsStage(track: track, accent: accent)
-            }
+                                    karaokeLyricsStage(track: track, accent: accent)
                                         .frame(maxHeight: .infinity)
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .bottom)))

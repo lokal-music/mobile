@@ -117,12 +117,11 @@ struct LyricFlowLayout: Layout {
         var y = bounds.minY
         for row in rows {
             var x: CGFloat
-            switch alignment {
-            case .center:
+            if alignment == .center {
                 x = bounds.minX + (bounds.width - row.width) / 2.0
-            case .trailing:
+            } else if alignment == .trailing {
                 x = bounds.maxX - row.width
-            default:
+            } else {
                 x = bounds.minX
             }
             for item in row.items {
@@ -251,7 +250,8 @@ struct LyricMotionLineView: View {
                 } else {
                     k = 0.0
                 }
-                let earned = pow(max(0.0, min(1.0, (span / 1000.0 - 0.4) / 2.6)), 2.0)
+                let earnedBase = max(0.0, min(1.0, (span / 1000.0 - 0.4) / 2.6))
+                let earned = earnedBase * earnedBase
                 let swell = 0.04 + earned * 0.08
                 return (CGFloat(1.0 + swell * k), swell * k * 0.9)
             }()
@@ -279,8 +279,8 @@ struct LyricMotionLineView: View {
                                 let s1 = max(s0 + 0.001, min(1.0, edge + feather))
                                 LinearGradient(
                                     stops: [
-                                        .init(color: .white, location: s0),
-                                        .init(color: .clear, location: s1)
+                                        .init(color: .white, location: CGFloat(s0)),
+                                        .init(color: .clear, location: CGFloat(s1))
                                     ],
                                     startPoint: .leading,
                                     endPoint: .trailing
