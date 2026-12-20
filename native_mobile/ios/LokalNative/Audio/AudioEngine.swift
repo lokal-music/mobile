@@ -124,7 +124,7 @@ final class AudioEngine {
         ) { [weak self] note in
             guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            self?.onPlaybackError?("Playback failed: \(err?.localizedDescription ?? "stream error")")
+            self.onPlaybackError?("Playback failed: \(err?.localizedDescription ?? "stream error")")
         }
 
         routeObserver = NotificationCenter.default.addObserver(
