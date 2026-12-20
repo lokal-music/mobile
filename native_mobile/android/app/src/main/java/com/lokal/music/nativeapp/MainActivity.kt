@@ -61,9 +61,11 @@ import com.lokal.music.nativeapp.ui.components.TabletFloatingPlayerBar
 import com.lokal.music.nativeapp.ui.components.TabletNavRail
 import com.lokal.music.nativeapp.ui.screens.*
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
+import com.lokal.music.nativeapp.ui.theme.LocalReducedMotion
 import com.lokal.music.nativeapp.ui.theme.LokalNativeTheme
 import com.lokal.music.nativeapp.ui.theme.LokalSpringEasing
 import com.lokal.music.nativeapp.ui.theme.lokalSurface2
+import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: PlayerController
@@ -152,20 +154,32 @@ private fun LokalNativeRoot(controller: PlayerController) {
     }
 
     val hazeState = rememberHazeState()
+    val reducedMotion = LocalReducedMotion.current
 
     // One 0..1 value drives the full player: 0 = sunk into the mini player, 1 = open.
-    // Dragging the mini player scrubs it under the finger; buttons and back animate it.
+    // Dragging UP on the mini player and dragging DOWN on the full player both move this same value.
     val sheetProgress = remember { Animatable(0f) }
     val sheetScope = rememberCoroutineScope()
-    val densityScale = LocalDensity.current.density
+    val density = LocalDensity.current
+    val densityScale = density.density
+    val minTravelPx = with(density) { 200.dp.toPx() }
     var rootHeightPx by remember { mutableFloatStateOf(0f) }
-    var draggingOpen by remember { mutableStateOf(false) }
-    val sheetSpring = spring<Float>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow
-    )
-    LaunchedEffect(nowPlayingExpanded) {
-        if (!draggingOpen) sheetProgress.animateTo(if (nowPlayingExpanded) 1f else 0f, sheetSpring)
+    var miniPlayerTopPx by remember { mutableFloatStateOf(0f) }
+    var draggingSheet by remember { mutableStateOf(false) }
+    val travelPx = max(if (!isTablet && miniPlayerTopPx > 0f) miniPlayerTopPx else rootHeightPx, minTravelPx)
+
+    val openSpring = remember {
+        spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 390f)
+    }
+    val closeSpring = remember {
+        spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 210f)
+    }
+    LaunchedEffect(nowPlayingExpanded, reducedMotion) {
+        if (!draggingSheet) {
+            val target = if (nowPlayingExpanded) 1f else 0f
+            if (reducedMotion) sheetProgress.snapTo(target)
+            else sheetProgress.animateTo(target, if (nowPlayingExpanded) openSpring else closeSpring)
+        }
     }
 
     Box(
@@ -262,6 +276,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 state = state,
                                 controller = controller,
                                 onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) },
+                                onOpenAddons = { openSettings(SettingsCategory.ADDONS) },
                                 onAddToPlaylist = { trackForAddToPlaylist = it },
                                 onViewAlbum = { albumName ->
                                     pendingLibraryAlbum = albumName
@@ -309,58 +324,107 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 onPrevious = { controller.previousTrack() },
                 onOpenFullPlayer = { nowPlayingExpanded = true },
                 hazeState = hazeState,
-                onOpenDrag = { travelPx ->
-                    draggingOpen = true
-                    val full = (rootHeightPx * 0.7f).coerceAtLeast(1f)
-                    sheetScope.launch { sheetProgress.snapTo((travelPx / full).coerceIn(0f, 1f)) }
+                sheetProgress = sheetProgress.value,
+                onMiniPlayerTopChanged = { miniPlayerTopPx = it },
+                onOpenDrag = { travelUpPx ->
+                    draggingSheet = true
+                    sheetScope.launch { sheetProgress.snapTo((travelUpPx / travelPx).coerceIn(0f, 1f)) }
                 },
                 onOpenDragEnd = { upwardVelocityPxPerSec ->
-                    draggingOpen = false
-                    val open = sheetProgress.value > 0.3f || upwardVelocityPxPerSec > 700f * densityScale
+                    draggingSheet = false
+                    val open = sheetProgress.value >= 0.25f || upwardVelocityPxPerSec >= 700f * densityScale
                     nowPlayingExpanded = open
-                    sheetScope.launch { sheetProgress.animateTo(if (open) 1f else 0f, sheetSpring) }
+                    sheetScope.launch {
+                        val target = if (open) 1f else 0f
+                        if (reducedMotion) {
+                            sheetProgress.snapTo(target)
+                        } else {
+                            sheetProgress.animateTo(
+                                targetValue = target,
+                                animationSpec = if (open) openSpring else closeSpring,
+                                initialVelocity = upwardVelocityPxPerSec / travelPx
+                            )
+                        }
+                    }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
 
-        // Full-Screen Spring Now Playing Stage Overlay (Mobile + Tablet Split-Stage)
-        if (nowPlayingExpanded || sheetProgress.value > 0f) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = (1f - sheetProgress.value) * rootHeightPx
-                    alpha = (sheetProgress.value * 4f).coerceAtMost(1f)
-                }
-        ) {
-            NowPlayingFullSheet(
-                state = state,
-                controller = controller,
-                isTablet = isTablet,
-                onCollapse = { nowPlayingExpanded = false },
-                onNavigateToAlbum = { albumName ->
-                    nowPlayingExpanded = false
-                    settingsOpen = false
-                    pendingLibraryAlbum = albumName
-                    pendingLibraryArtist = null
-                    currentTab = PrimaryTab.LIBRARY
-                },
-                onNavigateToArtist = { artistName ->
-                    nowPlayingExpanded = false
-                    settingsOpen = false
-                    pendingLibraryArtist = artistName
-                    pendingLibraryAlbum = null
-                    currentTab = PrimaryTab.LIBRARY
-                },
-                onAddToPlaylist = { trackForAddToPlaylist = it },
-                onOpenLinkTab = {
-                    nowPlayingExpanded = false
-                    settingsOpen = false
-                    currentTab = PrimaryTab.YOU
-                }
+        // Full-Screen Finger-Driven Now Playing Stage Overlay (Mobile + Tablet Split-Stage)
+        if (nowPlayingExpanded || sheetProgress.value > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.60f * sheetProgress.value.coerceIn(0f, 1f)))
             )
-        }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = sheetProgress.value.coerceIn(0f, 1f)
+                        translationY = (1f - p) * travelPx
+                        val cornerPx = 36.dp.toPx() * (1f - p)
+                        shape = RoundedCornerShape(cornerPx)
+                        clip = true
+                        alpha = (p / 0.12f).coerceIn(0f, 1f)
+                    }
+            ) {
+                NowPlayingFullSheet(
+                    state = state,
+                    controller = controller,
+                    isTablet = isTablet,
+                    onCollapse = { nowPlayingExpanded = false },
+                    onDragDismissStart = {
+                        draggingSheet = true
+                        sheetScope.launch { sheetProgress.stop() }
+                    },
+                    onDragDismissDelta = { rawDownPx ->
+                        val knee = travelPx * 0.40f
+                        val resisted = if (rawDownPx <= knee) rawDownPx else knee + (rawDownPx - knee) * 0.5f
+                        sheetScope.launch {
+                            sheetProgress.snapTo((1f - resisted / travelPx).coerceIn(0f, 1f))
+                        }
+                    },
+                    onDragDismissEnd = { velocityDownPxPerSec ->
+                        draggingSheet = false
+                        val shouldClose = sheetProgress.value < 0.75f || velocityDownPxPerSec >= 700f * densityScale
+                        nowPlayingExpanded = !shouldClose
+                        sheetScope.launch {
+                            val target = if (shouldClose) 0f else 1f
+                            if (reducedMotion) {
+                                sheetProgress.snapTo(target)
+                            } else {
+                                sheetProgress.animateTo(
+                                    targetValue = target,
+                                    animationSpec = if (shouldClose) closeSpring else openSpring,
+                                    initialVelocity = -velocityDownPxPerSec / travelPx
+                                )
+                            }
+                        }
+                    },
+                    onNavigateToAlbum = { albumName ->
+                        nowPlayingExpanded = false
+                        settingsOpen = false
+                        pendingLibraryAlbum = albumName
+                        pendingLibraryArtist = null
+                        currentTab = PrimaryTab.LIBRARY
+                    },
+                    onNavigateToArtist = { artistName ->
+                        nowPlayingExpanded = false
+                        settingsOpen = false
+                        pendingLibraryArtist = artistName
+                        pendingLibraryAlbum = null
+                        currentTab = PrimaryTab.LIBRARY
+                    },
+                    onAddToPlaylist = { trackForAddToPlaylist = it },
+                    onOpenLinkTab = {
+                        nowPlayingExpanded = false
+                        settingsOpen = false
+                        currentTab = PrimaryTab.YOU
+                    }
+                )
+            }
         }
     }
 

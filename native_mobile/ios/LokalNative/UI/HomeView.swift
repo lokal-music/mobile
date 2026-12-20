@@ -23,8 +23,6 @@ struct HomeView: View {
     var body: some View {
         let accent = app.accentTheme.primaryColor
         let cardFill = app.accentTheme.cardColor
-        let heroTrack = app.currentTrack ?? app.recentlyPlayed.first ?? app.tracks.first
-        let heroAmbient = ambientColorForSeed(heroTrack.map { "\($0.artist):\($0.album)" }, fallback: accent)
         let desktopDiscovered = !app.discoveredDevices.isEmpty
         let desktopConnected = app.remoteState.connected
 
@@ -126,91 +124,61 @@ struct HomeView: View {
                     .padding(20)
                     .obsidianCard(cornerRadius: 24, highlight: accent, fill: cardFill)
                 } else {
-                    // Hero Banner with Adaptive Ambient Glow Backdrop
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(cardFill)
-                        RadialGradient(
-                            colors: [heroAmbient.opacity(0.32), .clear],
-                            center: .topTrailing,
-                            startRadius: 10,
-                            endRadius: 240
+                    // Cover Flow Hero Stage (1:1 Flutter LokalCoverFlow parity)
+                    if !app.albumsForCoverFlow.isEmpty {
+                        CoverFlowView(
+                            albums: app.albumsForCoverFlow,
+                            accent: accent,
+                            cardColor: cardFill,
+                            onPlayAlbum: { album in
+                                app.playQueue(album.tracks, startIndex: 0, source: album.album)
+                            },
+                            onPlayTrack: { track, list, albumName in
+                                let idx = list.firstIndex(where: { $0.id == track.id }) ?? 0
+                                app.playQueue(list, startIndex: idx, source: albumName)
+                            },
+                            onSelectAlbum: { album in
+                                app.playQueue(album.tracks, startIndex: 0, source: album.album)
+                            }
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(spacing: 14) {
-                                TrackArtworkView(
-                                    urlString: heroTrack?.artworkUri,
-                                    size: 72,
-                                    cornerRadius: 16,
-                                    accent: accent,
-                                    seed: heroTrack.map { "\($0.artist):\($0.album)" }
-                                )
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(app.currentTrack != nil ? "NOW LISTENING" : "CONTINUE LISTENING")
-                                        .font(.system(size: 10, weight: .heavy))
-                                        .tracking(1.1)
-                                        .foregroundColor(accent)
-                                    Text(heroTrack?.title ?? "Your Music")
-                                        .font(.system(size: 20, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Text(heroTrack.map { "\($0.artist) · \($0.album)" } ?? "\(app.tracks.count) tracks ready")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
-                                        .lineLimit(1)
-                                }
-                            }
-
-                            HStack(spacing: 10) {
-                                Button {
-                                    if app.currentTrack != nil {
-                                        app.togglePlayPause()
-                                    } else if !app.recentlyPlayed.isEmpty {
-                                        app.playQueue(app.recentlyPlayed, startIndex: 0, source: "Recently Played")
-                                    } else if !app.tracks.isEmpty {
-                                        app.playQueue(app.tracks, startIndex: 0, source: "Library")
-                                    }
-                                } label: {
-                                    Label(app.isPlaying ? "Pause" : "Resume", systemImage: app.isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(accent)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    app.playSmartShuffled(app.tracks, source: "Smart Shuffle All")
-                                } label: {
-                                    Label("Smart Shuffle", systemImage: "shuffle")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(Color.white.opacity(0.09))
-                                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(18)
+                        .padding(.horizontal, -16)
                     }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .stroke(
-                                LinearGradient(
-                                    colors: [heroAmbient.opacity(0.55), Color.white.opacity(0.04)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1
-                            )
-                    )
+
+                    // Quick Action Strip (Resume / Smart Shuffle All)
+                    HStack(spacing: 10) {
+                        Button {
+                            if app.currentTrack != nil {
+                                app.togglePlayPause()
+                            } else if !app.recentlyPlayed.isEmpty {
+                                app.playQueue(app.recentlyPlayed, startIndex: 0, source: "Recently Played")
+                            } else if !app.tracks.isEmpty {
+                                app.playQueue(app.tracks, startIndex: 0, source: "Library")
+                            }
+                        } label: {
+                            Label(app.isPlaying ? "Pause" : "Resume", systemImage: app.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            app.playSmartShuffled(app.tracks, source: "Smart Shuffle All")
+                        } label: {
+                            Label("Smart Shuffle", systemImage: "shuffle")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color.white.opacity(0.09))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 // Personal Mixes Horizontal Carousel

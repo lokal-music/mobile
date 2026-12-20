@@ -1,5 +1,6 @@
 package com.lokal.music.nativeapp.ui.theme
 
+import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,6 +19,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -125,6 +128,7 @@ data class LokalPalette(
 )
 
 val LocalLokalPalette = staticCompositionLocalOf { LokalPalette() }
+val LocalReducedMotion = staticCompositionLocalOf { false }
 
 /**
  * Deterministic rich ambient accent color computed from a track/album seed string.
@@ -265,7 +269,19 @@ fun LokalNativeTheme(
         )
     )
 
-    CompositionLocalProvider(LocalLokalPalette provides palette) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        try {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalLokalPalette provides palette,
+        LocalReducedMotion provides reducedMotion
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,

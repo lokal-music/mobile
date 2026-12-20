@@ -269,6 +269,33 @@ struct DesktopQueueItem: Identifiable {
     let isCurrent: Bool
 }
 
+struct CoverFlowAlbum: Identifiable, Equatable {
+    let key: String
+    let album: String
+    let artist: String
+    let artworkUri: String?
+    let tracks: [Track]
+    let specSummary: String
+
+    var id: String { key }
+}
+
+enum PlayerArtworkStyle: String, CaseIterable, Identifiable {
+    case cover
+    case rotatingCD
+    case fullscreenCover
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .cover: return "Cover"
+        case .rotatingCD: return "Rotating CD"
+        case .fullscreenCover: return "Fullscreen"
+        }
+    }
+}
+
 enum RepeatMode: String {
     case off, all, one
 }

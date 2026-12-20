@@ -72,21 +72,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.lokal.music.nativeapp.audio.LokalUiState
+import com.lokal.music.nativeapp.audio.OutputRouteType
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
-import com.lokal.music.nativeapp.ui.components.pullToDismiss
 import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
+import com.lokal.music.nativeapp.ui.components.sheetPullDown
 import com.lokal.music.nativeapp.ui.components.swipeToSkip
-import com.lokal.music.nativeapp.ui.components.rememberPullToDismissState
-import com.lokal.music.nativeapp.ui.components.trackSheetHeight
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
 import com.lokal.music.nativeapp.ui.components.RotatingCd
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.theme.CalSansFontFamily
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
+import com.lokal.music.nativeapp.ui.theme.LocalReducedMotion
 import com.lokal.music.nativeapp.ui.theme.LokalSpringEasing
 import com.lokal.music.nativeapp.ui.theme.TabularNumStyle
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
@@ -104,6 +104,9 @@ fun NowPlayingFullSheet(
     controller: PlayerController,
     isTablet: Boolean,
     onCollapse: () -> Unit,
+    onDragDismissStart: () -> Unit = {},
+    onDragDismissDelta: (Float) -> Unit = {},
+    onDragDismissEnd: (Float) -> Unit = {},
     onNavigateToAlbum: (String) -> Unit,
     onNavigateToArtist: (String) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -111,7 +114,25 @@ fun NowPlayingFullSheet(
 ) {
     val context = LocalContext.current
     val palette = LocalLokalPalette.current
+    val reducedMotion = LocalReducedMotion.current
     val track = state.currentTrack
+
+    val isRemoteActive = state.remoteState.connected || track?.isRemoteStream == true
+    val activeDeviceLabel = if (isRemoteActive) {
+        state.remoteState.deviceName.ifBlank { "Remote Desktop" }
+    } else {
+        state.activeOutputDeviceName
+    }
+    val activeDeviceIcon = if (isRemoteActive) {
+        Icons.Default.Cast
+    } else when (state.activeOutputRouteType) {
+        OutputRouteType.USB_DAC -> Icons.Default.Usb
+        OutputRouteType.BLUETOOTH_SPEAKER -> Icons.Default.Speaker
+        OutputRouteType.BLUETOOTH_HEADPHONES -> Icons.Default.Headphones
+        OutputRouteType.WIRED_HEADPHONES -> Icons.Default.Headphones
+        OutputRouteType.CAST_REMOTE -> Icons.Default.Cast
+        OutputRouteType.SPEAKER -> Icons.Default.Speaker
+    }
 
     var rightMode by remember { mutableStateOf(RightStageMode.LYRICS) }
     var mobileOverlayOpen by remember { mutableStateOf(false) }
@@ -122,7 +143,6 @@ fun NowPlayingFullSheet(
     var moreMenuOpen by remember { mutableStateOf(false) }
     var appearanceSheetOpen by remember { mutableStateOf(false) }
     var lastNonZeroVol by remember { mutableFloatStateOf(0.85f) }
-    val pullState = rememberPullToDismissState()
     val skipState = rememberSwipeToSkipState()
     val haptic = LocalHapticFeedback.current
     var likeBurst by remember { mutableStateOf(false) }
@@ -251,16 +271,12 @@ fun NowPlayingFullSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .trackSheetHeight(pullState)
-            // Gesture handling stays outside the moving layer so touch coordinates don't shift under the finger.
-            .pullToDismiss(pullState, onDismiss = onCollapse)
-            .graphicsLayer {
-                translationY = pullState.translationY
-                val corner = 28.dp.toPx() * (pullState.progress * 6f).coerceAtMost(1f)
-                shape = RoundedCornerShape(topStart = corner, topEnd = corner)
-                clip = true
-                alpha = 1f - 0.3f * pullState.progress
-            }
+            .sheetPullDown(
+                enabled = !mobileOverlayOpen && !spaceModeOpen && !moreMenuOpen && !appearanceSheetOpen,
+                onStart = onDragDismissStart,
+                onDragDown = onDragDismissDelta,
+                onEnd = onDragDismissEnd
+            )
             .background(Color(0xFF0A090C))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -275,7 +291,7 @@ fun NowPlayingFullSheet(
             seed = track?.album,
             blurIntensity = state.backgroundBlurIntensity,
             renderingBudget = state.renderingBudget,
-            animate = state.isPlaying
+            animate = state.isPlaying && !reducedMotion
         )
 
         // Fullscreen Cover Mode: Full-Bleed Editorial Poster with Tap-for-Clear-View & Double-Tap Exit
@@ -333,66 +349,59 @@ fun NowPlayingFullSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 1:1 CLEAN PURPOSEFUL TOP HEADER (Minimize left · Clickable Album center · Output + More right — ZERO visual tabs, ZERO Appearance button!)
-            Row(
+            // Centered header: Minimize left · Device playing name pill dead-center · More (•••) right (Cast lives under •••)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .padding(horizontal = 16.dp)
-                    .alpha(chromeAlpha),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .alpha(chromeAlpha)
             ) {
-                PlayerHeaderCircleButton(
-                    icon = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Minimize player",
-                    iconSize = 24.dp,
-                    onClick = onCollapse
-                )
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 10.dp)
-                        .clip(RoundedCornerShape(LokalRadius.Md))
-                        .clickable(enabled = track != null && track.album.isNotBlank()) {
-                            track?.album?.takeIf { it.isNotBlank() }?.let(onNavigateToAlbum)
-                        }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Text(
-                        text = when {
-                            videoStageOpen -> "OFFICIAL MUSIC VIDEO"
-                            isFullscreenCover -> "FULLSCREEN COVER"
-                            track?.isRemoteStream == true -> "PLAYING FROM REMOTE DESKTOP"
-                            else -> "PLAYING FROM ALBUM"
-                        },
-                        fontSize = LokalType.Micro,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.4.sp,
-                        color = Color.White.copy(alpha = 0.58f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track?.album?.ifBlank { state.playingFrom } ?: state.playingFrom,
-                        fontSize = LokalType.Body,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                    PlayerHeaderCircleButton(
+                        icon = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Minimize player",
+                        iconSize = 24.dp,
+                        onClick = onCollapse
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PlayerHeaderCircleButton(
-                        icon = Icons.Default.Cast,
-                        contentDescription = "Audio Output & Cast",
-                        tint = if (state.remoteState.connected) palette.accent else Color.White,
-                        iconSize = 18.dp,
-                        onClick = { openPanel(RightStageMode.OUTPUT) }
-                    )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 56.dp)
+                        .widthIn(max = 220.dp)
+                        .heightIn(min = 38.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.21f), RoundedCornerShape(50))
+                        .clickable { openPanel(RightStageMode.OUTPUT) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = activeDeviceIcon,
+                            contentDescription = activeDeviceLabel,
+                            tint = if (isRemoteActive) palette.accent else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = activeDeviceLabel,
+                            fontFamily = CalSansFontFamily,
+                            fontSize = LokalType.Body,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                     PlayerHeaderCircleButton(
                         icon = Icons.Default.MoreHoriz,
                         contentDescription = "More options",
@@ -641,7 +650,10 @@ fun NowPlayingFullSheet(
                                                 .clip(CircleShape)
                                                 .background(Color.White.copy(alpha = 0.09f))
                                                 .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-                                                .clickable { controller.toggleLike(track.id) },
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    controller.toggleLike(track.id)
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -659,16 +671,13 @@ fun NowPlayingFullSheet(
                                     // Sculpted 3-Pad Morphing Transport + Shuffle / Repeat
                                     SculptedTransportRow(state = state, controller = controller)
 
-                                    // Translucent Volume Bar (Slider BEFORE Speaker icon, matching FullPlayerModal.tsx!)
+                                    // Clean unboxed volume slider + mute toggle
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(50))
-                                            .background(Color.White.copy(alpha = 0.08f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
-                                            .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+                                            .padding(horizontal = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Slider(
                                             value = state.volume,
@@ -683,14 +692,9 @@ fun NowPlayingFullSheet(
                                                 inactiveTrackColor = Color.White.copy(alpha = 0.22f)
                                             )
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .width(1.dp)
-                                                .height(16.dp)
-                                                .background(Color.White.copy(alpha = 0.16f))
-                                        )
                                         IconButton(
                                             onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 if (state.volume > 0.01f) {
                                                     lastNonZeroVol = state.volume
                                                     controller.setVolume(0f)
@@ -788,15 +792,13 @@ fun NowPlayingFullSheet(
                 }
             }
 
-            // HORIZONTAL SCROLLABLE PILL-SHAPED BUTTON STRIP FOOTER
+            // Unboxed horizontal scrollable pill-shaped button strip footer
             val sleepLabel = state.sleepTimerRemainingSec?.let { "Sleep ${(it + 59) / 60}m" } ?: "Sleep"
             val panelActive = isTablet || mobileOverlayOpen
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .alpha(chromeAlpha)
-                    .background(Color(0x570A0A0E))
-                    .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.10f))
             ) {
                 Row(
                     modifier = Modifier
@@ -918,6 +920,10 @@ fun NowPlayingFullSheet(
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
 
+                MoreMenuItem(Icons.Default.Cast, "Cast & Audio Output · $activeDeviceLabel") {
+                    moreMenuOpen = false
+                    openPanel(RightStageMode.OUTPUT)
+                }
                 MoreMenuItem(Icons.Default.Radio, "Start Radio from Track") {
                     controller.startRadioFromTrack(track)
                     moreMenuOpen = false
@@ -1097,6 +1103,7 @@ private fun SculptedTransportRow(
     controller: PlayerController
 ) {
     val palette = LocalLokalPalette.current
+    val haptic = LocalHapticFeedback.current
     val playWidth by animateDpAsState(
         targetValue = if (state.isPlaying) 118.dp else 90.dp,
         animationSpec = tween(300, easing = LokalSpringEasing),
@@ -1120,7 +1127,13 @@ private fun SculptedTransportRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = { controller.toggleShuffle() }, modifier = Modifier.size(40.dp)) {
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                controller.toggleShuffle()
+            },
+            modifier = Modifier.size(40.dp)
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     Icons.Default.Shuffle,
@@ -1142,7 +1155,10 @@ private fun SculptedTransportRow(
         ) {
             SpringTransportPad(
                 modifier = Modifier.weight(1f).widthIn(max = 82.dp).height(54.dp),
-                onClick = { controller.previousTrack() }
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    controller.previousTrack()
+                }
             ) {
                 Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(26.dp))
             }
@@ -1164,7 +1180,10 @@ private fun SculptedTransportRow(
                     .clickable(
                         interactionSource = playInteraction,
                         indication = null,
-                        onClick = { controller.togglePlayPause() }
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            controller.togglePlayPause()
+                        }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1178,13 +1197,22 @@ private fun SculptedTransportRow(
 
             SpringTransportPad(
                 modifier = Modifier.weight(1f).widthIn(max = 82.dp).height(54.dp),
-                onClick = { controller.nextTrack() }
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    controller.nextTrack()
+                }
             ) {
                 Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(26.dp))
             }
         }
 
-        IconButton(onClick = { controller.cycleRepeat() }, modifier = Modifier.size(40.dp)) {
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                controller.cycleRepeat()
+            },
+            modifier = Modifier.size(40.dp)
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,

@@ -33,6 +33,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -69,10 +72,13 @@ fun MobileGlassDock(
     modifier: Modifier = Modifier,
     onPrevious: () -> Unit = {},
     hazeState: HazeState? = null,
+    sheetProgress: Float = 0f,
+    onMiniPlayerTopChanged: (Float) -> Unit = {},
     onOpenDrag: (Float) -> Unit = {},
     onOpenDragEnd: (Float) -> Unit = {}
 ) {
     val palette = LocalLokalPalette.current
+    val miniAlpha = (1f - sheetProgress * 3.5f).coerceIn(0f, 1f)
 
     Column(
         modifier = modifier
@@ -82,21 +88,25 @@ fun MobileGlassDock(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        AnimatedVisibility(
-            visible = state.currentTrack != null && !nowPlayingExpanded,
-            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
-        ) {
+        if (state.currentTrack != null) {
             MobileFloatingMiniPlayer(
                 state = state,
-                onExpand = onOpenFullPlayer,
+                onExpand = { if (sheetProgress < 0.2f) onOpenFullPlayer() },
                 onTogglePlayPause = onTogglePlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
                 hazeState = hazeState,
                 onOpenDrag = onOpenDrag,
                 onOpenDragEnd = onOpenDragEnd,
-                modifier = Modifier.widthIn(max = 440.dp)
+                modifier = Modifier
+                    .widthIn(max = 440.dp)
+                    .onGloballyPositioned { coords ->
+                        onMiniPlayerTopChanged(coords.positionInRoot().y)
+                    }
+                    .graphicsLayer {
+                        alpha = miniAlpha
+                        translationY = (1f - miniAlpha) * 14f
+                    }
             )
         }
 

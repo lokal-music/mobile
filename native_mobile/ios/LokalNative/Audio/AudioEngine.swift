@@ -6,10 +6,12 @@ final class AudioEngine {
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var routeObserver: NSObjectProtocol?
     private var currentPlaybackSpeed: Float = 1.0
 
     var onPositionUpdate: ((Int64, Int64, Bool) -> Void)?
     var onTrackEnded: (() -> Void)?
+    var onRouteChanged: ((String, String) -> Void)?
     var onRemoteNext: (() -> Void)?
     var onRemotePrevious: (() -> Void)?
     var onRemoteToggle: (() -> Void)?
@@ -27,6 +29,9 @@ final class AudioEngine {
         }
         if let endObs = endObserver {
             NotificationCenter.default.removeObserver(endObs)
+        }
+        if let routeObs = routeObserver {
+            NotificationCenter.default.removeObserver(routeObs)
         }
     }
 
@@ -98,6 +103,16 @@ final class AudioEngine {
             guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
             self.onTrackEnded?()
         }
+
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            let route = self.currentOutputRoute()
+            self.onRouteChanged?(route.name, route.symbol)
+        }
     }
 
     func loadAndPlay(track: Track, startPositionMs: Int64 = 0, autoPlay: Bool = true) {
@@ -138,12 +153,47 @@ final class AudioEngine {
         }
     }
 
-    func currentOutputRouteName() -> String {
+    func setPlayerVolume(_ value: Float) {
+        player.volume = max(0.0, min(1.0, value))
+    }
+
+    func playerVolume() -> Float {
+        player.volume
+    }
+
+    func currentOutputRoute() -> (name: String, symbol: String) {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        if let first = outputs.first {
-            return first.portName
+        guard let first = outputs.first else {
+            return ("Speaker", "speaker.wave.2.fill")
         }
-        return "iOS CoreAudio Mixer"
+        let portName = first.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = portName.lowercased()
+        switch first.portType {
+        case .builtInSpeaker, .builtInReceiver:
+            return ("Speaker", "speaker.wave.2.fill")
+        case .airPlay:
+            return (portName.isEmpty ? "AirPlay" : portName, "airplayaudio")
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
+            let symbol: String
+            if lower.contains("airpod") {
+                symbol = "airpodspro"
+            } else if lower.contains("speaker") || lower.contains("soundbar") || lower.contains("homepod") || lower.contains("boom") || lower.contains("flip") {
+                symbol = "hifispeaker.fill"
+            } else {
+                symbol = "headphones"
+            }
+            return (portName.isEmpty ? "Bluetooth" : portName, symbol)
+        case .usbAudio:
+            return (portName.isEmpty ? "USB DAC" : portName, "cable.connector")
+        case .headphones:
+            return (portName.isEmpty ? "Headphones" : portName, "headphones")
+        default:
+            return (portName.isEmpty ? "Speaker" : portName, "speaker.wave.2.fill")
+        }
+    }
+
+    func currentOutputRouteName() -> String {
+        currentOutputRoute().name
     }
 
     private func resolvePlayableURL(_ uri: String) -> URL? {

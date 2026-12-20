@@ -1,18 +1,22 @@
 package com.lokal.music.nativeapp.ui.components
 
-import com.lokal.music.nativeapp.ui.theme.LokalType
-import com.lokal.music.nativeapp.ui.theme.LokalRadius
-import android.os.Build
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,58 +30,109 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.lokal.music.nativeapp.model.CoverFlowAlbum
+import com.lokal.music.nativeapp.model.RenderingBudget
 import com.lokal.music.nativeapp.model.Track
-import com.lokal.music.nativeapp.ui.theme.CoverFlowEasing
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
+import com.lokal.music.nativeapp.ui.theme.LocalReducedMotion
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
+import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sin
+
+// Reference-calibrated geometry matching Flutter `LokalCoverFlow` 1:1.
+private const val CF_FIRST_CENTER = 0.91f
+private const val CF_FAR_STEP = 0.18f
+private const val CF_SIDE_DEPTH = 0.60f
+private const val CF_FOCAL_LENGTH = 1.92f
+private const val CF_FIRST_SCREEN_CENTER = CF_FIRST_CENTER / (1f + CF_SIDE_DEPTH / CF_FOCAL_LENGTH)
+private const val CF_FAR_SCREEN_STEP = CF_FAR_STEP / (1f + CF_SIDE_DEPTH / CF_FOCAL_LENGTH)
+private const val CF_START_SLOPE = 0.70f
+private const val CF_FAN_ANGLE_DEG = 60f
+private const val CF_VANISH_Y = 0.16f
+private const val CF_MAX_GLIDE_SPEED = 14f
+private const val CF_MAX_FLING_VELOCITY = 18f
+private const val CF_FLING_PROJECTION = 0.30f
+private val EaseOutCubic = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
+
+private fun depthDistance(distance: Float): Float {
+    val a = abs(distance)
+    if (a >= 1f) return CF_SIDE_DEPTH
+    return CF_SIDE_DEPTH * a * a * (3f - 2f * a)
+}
+
+private fun projectedCenterDistance(distance: Float): Float {
+    val a = abs(distance)
+    if (a >= 1f) return CF_FIRST_SCREEN_CENTER + (a - 1f) * CF_FAR_SCREEN_STEP
+    val c2 = 3f * CF_FIRST_SCREEN_CENTER - 2f * CF_START_SLOPE - CF_FAR_SCREEN_STEP
+    val c3 = CF_START_SLOPE + CF_FAR_SCREEN_STEP - 2f * CF_FIRST_SCREEN_CENTER
+    return CF_START_SLOPE * a + c2 * a * a + c3 * a * a * a
+}
+
+private fun centerDistance(distance: Float): Float {
+    val a = abs(distance)
+    return projectedCenterDistance(a) * (1f + depthDistance(a) / CF_FOCAL_LENGTH)
+}
 
 /**
- * 1:1 Apple iTunes / iPod Cover Flow (exact port of AI Studio `CoverFlow.tsx`):
- * - Completely unboxed on the canvas (no outer card frame)
- * - Steep ±68° angled side sleeves with logarithmic shingle spacing
- * - Authentic glossy mirror reflection directly beneath EVERY sleeve
- * - Center cover tap-to-flip 180° revealing interactive tracklist; double-tap or title tap plays/opens album
- * - ONLY the centered album title + artist/year/spec caption beneath (NO Play/Scrubber/Shuffle buttons)
+ * 1:1 port of Flutter's `LokalCoverFlow`:
+ * - Continuous fractional position with momentum glide & rubber-band ends
+ * - Stable `key(album.key)` per cover (no state recycling / teleporting)
+ * - Clean square sleeves with soft shadow (NO fake floor reflection, horizon line, or dimming box)
+ * - **Tap** any cover to bring it forward and play immediately
+ * - **Long-press** the facing cover to flip it 180° to its track list
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppleCoverFlow(
     albums: List<CoverFlowAlbum>,
@@ -91,360 +146,475 @@ fun AppleCoverFlow(
 
     val palette = LocalLokalPalette.current
     val density = LocalDensity.current
-    var activeIndex by remember(albums.size) { mutableIntStateOf(0) }
-    val safeIndex = activeIndex.coerceIn(0, albums.lastIndex)
-    val active = albums[safeIndex]
-    var flipped by remember { mutableStateOf(false) }
-    var dragAccum by remember { mutableFloatStateOf(0f) }
+    val config = LocalConfiguration.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val systemReduced = LocalReducedMotion.current
+    val isPerf = palette.renderingBudget != RenderingBudget.FULL
+    val reduced = systemReduced || isPerf
+    val isTablet = config.screenWidthDp >= 768
 
-    LaunchedEffect(safeIndex) {
-        flipped = false
+    val lastIndex = max(0, albums.lastIndex)
+    val position = remember { Animatable(0f) }
+    val flipAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(albums.size) {
+        if (position.value > lastIndex.toFloat()) {
+            position.snapTo(lastIndex.toFloat())
+        }
     }
 
-    val sleeveDp = if (compact) 178.dp else 206.dp
-    val sleevePx = with(density) { sleeveDp.toPx() }
-    val reflectionDp = sleeveDp * 0.34f
-    val stageHeight = if (compact) 268.dp else 302.dp
+    val activeIndex by remember(lastIndex) {
+        derivedStateOf { position.value.roundToInt().coerceIn(0, lastIndex) }
+    }
+    var lastHapticIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(activeIndex) {
+        if (activeIndex != lastHapticIndex) {
+            lastHapticIndex = activeIndex
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        if (flipAnim.value > 0f) {
+            if (systemReduced) flipAnim.snapTo(0f) else flipAnim.animateTo(0f, tween(280, easing = EaseOutCubic))
+        }
+    }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Unboxed Edge-to-Edge 3D Cover Flow Stage
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(stageHeight)
-                .pointerInput(albums.size) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragAccum = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            dragAccum += dragAmount
-                            val threshold = 64f
-                            if (dragAccum < -threshold && activeIndex < albums.lastIndex) {
-                                activeIndex += 1
-                                dragAccum = 0f
-                            } else if (dragAccum > threshold && activeIndex > 0) {
-                                activeIndex -= 1
-                                dragAccum = 0f
-                            }
-                        }
-                    )
-                },
-            contentAlignment = Alignment.TopCenter
-        ) {
-            // Subtle studio horizon line behind sleeves — zero box border
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 58.dp)
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            0.00f to Color.Transparent,
-                            0.25f to palette.border2.copy(alpha = 0.45f),
-                            0.75f to palette.border2.copy(alpha = 0.45f),
-                            1.00f to Color.Transparent
-                        )
-                    )
-            )
-
-            // Ambient artwork luminescence floating naturally on canvas
-            if (!active.artworkUri.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                AsyncImage(
-                    model = active.artworkUri,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(280.dp)
-                        .blur(90.dp)
-                        .alpha(if (palette.isLight) 0.14f else 0.24f)
-                )
+    fun glideTo(targetRaw: Float) {
+        val target = targetRaw.coerceIn(0f, lastIndex.toFloat())
+        val dist = abs(target - position.value)
+        scope.launch {
+            if (dist < 0.0001f || systemReduced) {
+                position.snapTo(target)
             } else {
-                val glow = remember(active.key) { ambientColorForSeed(active.key, palette.accent) }
-                Box(
-                    modifier = Modifier
-                        .size(260.dp)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(glow.copy(alpha = if (palette.isLight) 0.12f else 0.20f), Color.Transparent)
-                            )
-                        )
+                val ms = ((1000f * 3f * dist) / CF_MAX_GLIDE_SPEED).coerceIn(220f, 6000f).toInt()
+                position.animateTo(target, tween(durationMillis = ms, easing = EaseOutCubic))
+            }
+        }
+    }
+
+    fun settle(velocityAlbumsPerSec: Float) {
+        val safeVel = if (velocityAlbumsPerSec.isFinite()) {
+            velocityAlbumsPerSec.coerceIn(-CF_MAX_FLING_VELOCITY, CF_MAX_FLING_VELOCITY)
+        } else 0f
+        val projected = position.value + safeVel * CF_FLING_PROJECTION
+        glideTo(projected.roundToInt().toFloat())
+    }
+
+    fun toggleFlip() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        scope.launch {
+            val target = if (flipAnim.value > 0.5f) 0f else 1f
+            if (systemReduced) flipAnim.snapTo(target) else flipAnim.animateTo(target, tween(450, easing = EaseOutCubic))
+        }
+    }
+
+    fun selectAndPlay(index: Int) {
+        val safe = index.coerceIn(0, lastIndex)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (flipAnim.value > 0f) {
+            scope.launch {
+                if (systemReduced) flipAnim.snapTo(0f) else flipAnim.animateTo(0f, tween(250))
+            }
+        }
+        if (safe != activeIndex) {
+            glideTo(safe.toFloat())
+        }
+        onPlayAlbum(albums[safe])
+    }
+
+    val active = albums[activeIndex]
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val maxCap = when {
+            compact -> 210.dp
+            isTablet -> 360.dp
+            else -> 250.dp
+        }
+        val widthBound = maxWidth * (if (isTablet) 0.46f else 0.60f)
+        val heightBound = config.screenHeightDp.dp * (if (isTablet) 0.44f else 0.30f)
+        val sleeveDp = min(maxCap, min(widthBound, heightBound))
+        val sleevePx = with(density) { sleeveDp.toPx() }
+        val stageWidthPx = with(density) { maxWidth.toPx() }
+        val albumWidthPx = sleevePx * 0.55f
+        val stageHeightDp = sleeveDp * 1.18f
+        val stageHeightPx = with(density) { stageHeightDp.toPx() }
+        val topOffsetPx = sleevePx * 0.06f
+        val sleeveShape = RoundedCornerShape(LokalRadius.Xs.plus(2.dp)) // 6.dp matching Flutter
+
+        fun projectedQuad(index: Int): List<Offset> {
+            val d = index - position.value
+            val ad = abs(d)
+            val s = sign(d)
+            val near = ad.coerceIn(0f, 1f)
+            val dx = if (reduced) d * sleevePx * 1.06f else s * sleevePx * centerDistance(ad)
+            val depth = if (reduced) 0f else -sleevePx * depthDistance(ad)
+            val angleRad = (if (reduced) 0f else -s * (2f * near - near * near) * CF_FAN_ANGLE_DEG * Math.PI.toFloat() / 180f) +
+                (if (index == activeIndex) flipAnim.value * Math.PI.toFloat() else 0f)
+            val vanish = sleevePx * CF_VANISH_Y
+            fun project(x: Float, y: Float): Offset {
+                val wx = dx + cos(angleRad) * x
+                val wz = depth - sin(angleRad) * x
+                val sc = if (reduced) 1f else 1f / (1f - wz / (CF_FOCAL_LENGTH * sleevePx))
+                return Offset(
+                    stageWidthPx / 2f + wx * sc,
+                    topOffsetPx + sleevePx * 0.50f + (if (reduced) y else vanish + (y - vanish) * sc)
                 )
             }
+            val half = sleevePx / 2f
+            return listOf(
+                project(-half, -half),
+                project(half, -half),
+                project(half, half),
+                project(-half, half)
+            )
+        }
 
-            // Render visible window (-4..+4) sorted back-to-front so center sleeve is always on top
-            val visibleIndices = ((safeIndex - 4).coerceAtLeast(0)..(safeIndex + 4).coerceAtMost(albums.lastIndex))
-                .sortedByDescending { abs(it - safeIndex) }
+        fun insideQuad(pt: Offset, corners: List<Offset>): Boolean {
+            var signFlag: Boolean? = null
+            for (i in corners.indices) {
+                val a = corners[i]
+                val b = corners[(i + 1) % corners.size]
+                val cross = (b.x - a.x) * (pt.y - a.y) - (b.y - a.y) * (pt.x - a.x)
+                if (abs(cross) < 0.0001f) continue
+                val pos = cross > 0f
+                if (signFlag != null && signFlag != pos) return false
+                signFlag = pos
+            }
+            return signFlag != null
+        }
 
-            visibleIndices.forEach { idx ->
-                val album = albums[idx]
-                val offset = idx - safeIndex
-                val absOff = abs(offset)
-                val isCenter = offset == 0
-                val sign = if (offset > 0) 1f else -1f
+        fun indexAt(x: Float, y: Float): Int {
+            val offset = x - stageWidthPx / 2f
+            if (reduced) {
+                return (position.value + offset / (sleevePx * 1.06f)).roundToInt().coerceIn(0, lastIndex)
+            }
+            val pos = position.value
+            val radius = 5
+            val first = max(0, floor(pos).toInt() - radius)
+            val last = min(lastIndex, ceil(pos).toInt() + radius)
+            val order = (first..last).sortedBy { abs(it - pos) }
+            val pt = Offset(x, y)
+            for (i in order) {
+                if (insideQuad(pt, projectedQuad(i))) return i
+            }
+            var best = 0
+            var minDist = Float.POSITIVE_INFINITY
+            for (i in 0..lastIndex) {
+                val d = i - pos
+                val proj = sign(d) * projectedCenterDistance(d)
+                val dist = abs(proj * sleevePx - offset)
+                if (dist < minDist) {
+                    minDist = dist
+                    best = i
+                }
+            }
+            return best
+        }
 
-                val targetTx = if (isCenter) 0f else sign * (sleevePx * 0.68f + (absOff - 1) * (sleevePx * 0.24f))
-                val targetRotY = if (isCenter) (if (flipped) 180f else 0f) else sign * -64f
-                val targetScale = if (isCenter) 1f else (0.86f - (absOff - 1) * 0.04f).coerceAtLeast(0.72f)
-                val targetAlpha = if (isCenter) 1f else (0.86f - (absOff - 1) * 0.18f).coerceAtLeast(0.20f)
-
-                val animTx by animateFloatAsState(
-                    targetValue = targetTx,
-                    animationSpec = tween(durationMillis = 440, easing = CoverFlowEasing),
-                    label = "cfTx_$idx"
-                )
-                val animRotY by animateFloatAsState(
-                    targetValue = targetRotY,
-                    animationSpec = tween(durationMillis = 460, easing = CoverFlowEasing),
-                    label = "cfRot_$idx"
-                )
-                val animScale by animateFloatAsState(
-                    targetValue = targetScale,
-                    animationSpec = tween(durationMillis = 440, easing = CoverFlowEasing),
-                    label = "cfScale_$idx"
-                )
-                val animAlpha by animateFloatAsState(
-                    targetValue = targetAlpha,
-                    animationSpec = tween(durationMillis = 340),
-                    label = "cfAlpha_$idx"
-                )
-
-                val showBack = isCenter && abs(animRotY) > 90f
-
-                Column(
-                    modifier = Modifier
-                        .padding(top = if (compact) 16.dp else 20.dp)
-                        .width(sleeveDp)
-                        .zIndex((50 - absOff).toFloat())
-                        .graphicsLayer {
-                            translationX = animTx
-                            rotationY = animRotY
-                            scaleX = animScale
-                            scaleY = animScale
-                            alpha = animAlpha
-                            cameraDistance = 14f * density.density
-                        }
-                        .combinedClickable(
-                            onClick = {
-                                if (isCenter) flipped = !flipped else activeIndex = idx
-                            },
-                            onDoubleClick = {
-                                if (isCenter) onPlayAlbum(album)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(stageHeightDp)
+                    .pointerInput(albums.size, reduced, sleevePx, stageWidthPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val isCenterFlipped = flipAnim.value > 0.5f
+                            val hitIdx = indexAt(down.position.x, down.position.y)
+                            // When the center sleeve is flipped, let its inner tracklist & PLAY button handle taps/scrolls.
+                            if (isCenterFlipped && hitIdx == activeIndex) {
+                                return@awaitEachGesture
                             }
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // Sleeve jacket (crisp 5dp Apple LP/CD jacket radius)
-                    val sleeveShape = RoundedCornerShape(LokalRadius.Xs)
-                    Box(
-                        modifier = Modifier
-                            .size(sleeveDp)
-                            .shadow(
-                                elevation = if (isCenter) 22.dp else 10.dp,
-                                shape = sleeveShape,
-                                ambientColor = Color.Black.copy(alpha = 0.65f),
-                                spotColor = Color.Black.copy(alpha = 0.65f)
-                            )
-                            .clip(sleeveShape)
-                            .border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = if (isCenter) 0.16f else 0.08f),
-                                shape = sleeveShape
-                            )
-                    ) {
-                        if (!showBack) {
-                            CoverSleeveArtwork(album = album, modifier = Modifier.fillMaxSize())
-                            if (!isCenter) {
-                                // Subtle side-angle depth dimming
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black.copy(alpha = (0.18f + (absOff - 1) * 0.10f).coerceAtMost(0.52f)))
-                                )
-                            }
-                        } else {
-                            // Back of center sleeve (un-mirrored via rotationY = 180f)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { rotationY = 180f }
-                                    .background(palette.surfaceCard)
-                                    .border(1.dp, palette.border2, sleeveShape)
-                                    .padding(11.dp),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                        Text(
-                                            text = album.album,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontSize = LokalType.Body,
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = buildString {
-                                                append(album.artist)
-                                                if (album.year > 0) append(" · ${album.year}")
-                                            },
-                                            fontSize = LokalType.Caption,
-                                            color = palette.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Text(
-                                        text = "Flip",
-                                        fontFamily = DMMonoFontFamily,
-                                        fontSize = LokalType.Micro,
-                                        color = palette.accent,
-                                        modifier = Modifier.clickable { flipped = false }
-                                    )
-                                }
-                                HorizontalDivider(color = palette.border, modifier = Modifier.padding(vertical = 5.dp))
-                                LazyColumn(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    itemsIndexed(album.tracks) { tIdx, tr ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(LokalRadius.Xs))
-                                                .clickable { onPlayTrackFromAlbum(tr, album.tracks, album.album) }
-                                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "${tIdx + 1}. ",
-                                                fontFamily = DMMonoFontFamily,
-                                                fontSize = LokalType.Micro,
-                                                color = palette.textMuted
-                                            )
-                                            Text(
-                                                text = tr.title,
-                                                fontSize = LokalType.Caption,
-                                                color = palette.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = null,
-                                                tint = palette.textSecondary,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
+
+                            var dragging = false
+                            var longPressed = false
+                            val tracker = VelocityTracker()
+                            tracker.addPosition(down.uptimeMillis, down.position)
+
+                            // Race horizontal drag slop against long-press timeout.
+                            val dragChange = try {
+                                withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                                    awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                        change.consume()
+                                        dragging = true
+                                        scope.launch { position.stop() }
+                                        val nextRaw = position.value - over / albumWidthPx
+                                        val next = if (nextRaw < 0f || nextRaw > lastIndex.toFloat()) {
+                                            position.value - over / albumWidthPx / 3f
+                                        } else nextRaw
+                                        scope.launch { position.snapTo(next) }
                                     }
                                 }
-                                Spacer(Modifier.height(5.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(26.dp)
-                                        .clip(RoundedCornerShape(LokalRadius.Xs))
-                                        .background(palette.accent)
-                                        .clickable { onPlayAlbum(album) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Play Full Album",
-                                        fontSize = LokalType.Caption,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.onAccent
-                                    )
+                            } catch (_: TimeoutCancellationException) {
+                                longPressed = true
+                                if (hitIdx == activeIndex) {
+                                    toggleFlip()
+                                } else {
+                                    glideTo(hitIdx.toFloat())
+                                }
+                                null
+                            }
+
+                            if (dragging && dragChange != null) {
+                                tracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                                val completed = horizontalDrag(dragChange.id) { change ->
+                                    val dx = change.positionChange().x
+                                    change.consume()
+                                    tracker.addPosition(change.uptimeMillis, change.position)
+                                    val step = -dx / albumWidthPx
+                                    val rawNext = position.value + step
+                                    val next = if (rawNext < 0f || rawNext > lastIndex.toFloat()) {
+                                        position.value + step / 3f
+                                    } else rawNext
+                                    scope.launch { position.snapTo(next) }
+                                }
+                                val vx = if (completed) tracker.calculateVelocity().x else 0f
+                                settle(-vx / albumWidthPx)
+                            } else if (!longPressed) {
+                                // Clean tap: only trigger if pointer lifted cleanly without being consumed by a scroll.
+                                val endChange = currentEvent.changes.firstOrNull { it.id == down.id }
+                                if (endChange != null && !endChange.pressed && !endChange.isConsumed) {
+                                    selectAndPlay(hitIdx)
                                 }
                             }
                         }
-                    }
+                    },
+                contentAlignment = Alignment.TopCenter
+            ) {
+                val pos = position.value
+                val radius = if (reduced) 2 else 5
+                val first = max(0, floor(pos).toInt() - radius)
+                val last = min(lastIndex, ceil(pos).toInt() + radius)
+                val visible = (first..last).sortedByDescending { abs(it - pos) }
 
-                    Spacer(Modifier.height(2.dp))
+                visible.forEach { i ->
+                    val album = albums[i]
+                    key(album.key) {
+                        val d = i - pos
+                        val ad = abs(d)
+                        val s = sign(d)
+                        val near = ad.coerceIn(0f, 1f)
+                        val isCenter = i == activeIndex
+                        val flip = if (isCenter) flipAnim.value else 0f
+                        val showBack = flip > 0.5f
 
-                    // Authentic Glossy Floor Reflection beneath EVERY sleeve
-                    Box(
-                        modifier = Modifier
-                            .width(sleeveDp)
-                            .height(reflectionDp)
-                            .clip(sleeveShape)
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0.00f to Color.Black.copy(alpha = if (palette.isLight) 0.22f else 0.42f),
-                                        0.38f to Color.Black.copy(alpha = if (palette.isLight) 0.06f else 0.12f),
-                                        0.72f to Color.Transparent
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                    ) {
+                        val depth = if (reduced) 0f else depthDistance(ad)
+                        val scale = if (reduced) 1f else 1f / (1f + depth / CF_FOCAL_LENGTH)
+                        val tx = if (reduced) d * sleevePx * 1.06f else s * sleevePx * projectedCenterDistance(ad)
+                        val rotY = (if (reduced) 0f else -s * (2f * near - near * near) * CF_FAN_ANGLE_DEG) + (flip * 180f)
+                        val alphaVal = (1f - (ad - 4f).coerceIn(0f, 1f))
+                        val camDist = (CF_FOCAL_LENGTH * sleeveDp.value / 72f).coerceAtLeast(6f)
+
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { scaleY = -1f }
+                                .padding(top = sleeveDp * 0.06f)
+                                .size(sleeveDp)
+                                .zIndex(100f - ad)
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin.Center
+                                    translationX = tx
+                                    scaleX = scale
+                                    scaleY = scale
+                                    rotationY = rotY
+                                    alpha = alphaVal
+                                    cameraDistance = camDist * density.density
+                                }
+                                .then(
+                                    if (!isPerf) {
+                                        Modifier.shadow(
+                                            elevation = if (isCenter) 20.dp else 8.dp,
+                                            shape = sleeveShape,
+                                            ambientColor = Color.Black.copy(alpha = 0.55f),
+                                            spotColor = Color.Black.copy(alpha = 0.55f)
+                                        )
+                                    } else Modifier
+                                )
+                                .clip(sleeveShape)
                         ) {
-                            CoverSleeveArtwork(album = album, modifier = Modifier.fillMaxSize())
+                            if (showBack) {
+                                CoverSleeveBack(
+                                    album = album,
+                                    onFlipBack = { toggleFlip() },
+                                    onPlayAlbum = { onPlayAlbum(album) },
+                                    onPlayTrackFromAlbum = onPlayTrackFromAlbum
+                                )
+                            } else {
+                                CoverSleeveArtwork(
+                                    album = album,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Centered Classic Apple Cover Flow Caption ONLY (no Play/Scrubber/Shuffle buttons)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            Spacer(Modifier.height(4.dp))
+
+            // Clean centered caption below stage (title + artist)
+            AnimatedContent(
+                targetState = active,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "cfCaption"
+            ) { shown ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = shown.album,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = LokalType.Title,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LokalRadius.Sm))
+                            .clickable { onSelectAlbum(shown) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Text(
+                        text = shown.artist,
+                        fontSize = LokalType.BodyLarge,
+                        color = palette.textSecondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isTablet && !compact) {
+                Row(
+                    modifier = Modifier.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        enabled = activeIndex > 0,
+                        onClick = { glideTo((activeIndex - 1).toFloat()) }
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Previous album",
+                            tint = if (activeIndex > 0) palette.textPrimary else palette.textMuted
+                        )
+                    }
+                    Text(
+                        text = "${activeIndex + 1} / ${albums.size}",
+                        fontFamily = DMMonoFontFamily,
+                        fontSize = LokalType.Micro,
+                        color = palette.textSecondary
+                    )
+                    IconButton(
+                        enabled = activeIndex < lastIndex,
+                        onClick = { glideTo((activeIndex + 1).toFloat()) }
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Next album",
+                            tint = if (activeIndex < lastIndex) palette.textPrimary else palette.textMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverSleeveBack(
+    album: CoverFlowAlbum,
+    onFlipBack: () -> Unit,
+    onPlayAlbum: () -> Unit,
+    onPlayTrackFromAlbum: (Track, List<Track>, String) -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    val shape = RoundedCornerShape(6.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { rotationY = 180f }
+            .background(palette.surfaceElevated)
+            .border(1.dp, palette.border2, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = active.album,
-                style = MaterialTheme.typography.headlineMedium,
-                fontSize = LokalType.Heading,
+                text = album.album,
+                fontSize = LokalType.Body,
+                fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
-                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(LokalRadius.Sm))
-                    .clickable { onSelectAlbum(active) }
-                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
             )
-            Spacer(Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = buildString {
-                        append(active.artist)
-                        if (active.year > 0) append(" · ${active.year}")
-                        append(" · ")
-                    },
-                    fontSize = LokalType.Body,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = active.specSummary,
-                    fontFamily = DMMonoFontFamily,
-                    fontSize = LokalType.Small,
-                    color = palette.textSecondary,
-                    maxLines = 1
-                )
+            Text(
+                text = "Cover",
+                fontFamily = DMMonoFontFamily,
+                fontSize = LokalType.Micro,
+                color = palette.accent,
+                modifier = Modifier.clickable(onClick = onFlipBack)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            itemsIndexed(album.tracks) { idx, tr ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(LokalRadius.Xs))
+                        .clickable { onPlayTrackFromAlbum(tr, album.tracks, album.album) }
+                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${idx + 1}",
+                        fontFamily = DMMonoFontFamily,
+                        fontSize = LokalType.Micro,
+                        color = palette.textMuted,
+                        modifier = Modifier.width(20.dp)
+                    )
+                    Text(
+                        text = tr.title,
+                        fontSize = LokalType.Caption,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(LokalRadius.Md))
+                .background(palette.accent)
+                .clickable(onClick = onPlayAlbum)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "PLAY",
+                fontFamily = DMMonoFontFamily,
+                fontSize = LokalType.Micro,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.onAccent
+            )
         }
     }
 }

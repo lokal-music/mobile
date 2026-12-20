@@ -2,7 +2,11 @@ package com.lokal.music.nativeapp.audio
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Virtualizer
 import android.net.Uri
@@ -25,6 +29,15 @@ import kotlinx.coroutines.guava.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+
+enum class OutputRouteType {
+    SPEAKER,
+    BLUETOOTH_HEADPHONES,
+    BLUETOOTH_SPEAKER,
+    WIRED_HEADPHONES,
+    USB_DAC,
+    CAST_REMOTE
+}
 
 data class LokalUiState(
     val tracks: List<Track> = emptyList(),
@@ -121,7 +134,11 @@ data class LokalUiState(
     val remoteLibraryResults: List<DesktopQueueItem> = emptyList(),
     val remotePin: String = "",
     val linkStatusMessage: String? = null,
-    val isHandoffBusy: Boolean = false
+    val isHandoffBusy: Boolean = false,
+
+    // Active Audio Output Route
+    val activeOutputDeviceName: String = "Speaker",
+    val activeOutputRouteType: OutputRouteType = OutputRouteType.SPEAKER
 )
 
 class PlayerController(
@@ -136,6 +153,15 @@ class PlayerController(
     private var equalizer: Equalizer? = null
     private var virtualizer: Virtualizer? = null
     private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshOutputDevice()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshOutputDevice()
+        }
+    }
     private var sleepTimerJob: Job? = null
     private var remotePollJob: Job? = null
     private var discoveryPollJob: Job? = null
@@ -148,8 +174,69 @@ class PlayerController(
 
     init {
         loadInitialState()
+        registerOutputDeviceCallback()
+        refreshOutputDevice()
         connectMediaController()
         startPositionTicker()
+    }
+
+    private fun registerOutputDeviceCallback() {
+        try {
+            audioManager?.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun refreshOutputDevice() {
+        val am = audioManager ?: return
+        try {
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val usb = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+            val bt = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_BROADCAST))
+            }
+            val wired = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+            }
+
+            fun cleanName(dev: AudioDeviceInfo, fallback: String): String {
+                val raw = dev.productName?.toString()?.trim().orEmpty()
+                if (raw.isBlank()) return fallback
+                if (raw.equals(Build.MODEL, ignoreCase = true)) return fallback
+                return raw
+            }
+
+            val (name, route) = when {
+                usb != null -> cleanName(usb, "USB DAC") to OutputRouteType.USB_DAC
+                bt != null -> {
+                    val label = cleanName(bt, "Bluetooth")
+                    val lower = label.lowercase()
+                    val isSpeaker = lower.contains("speaker") || lower.contains("soundbar") ||
+                        lower.contains("boombox") || lower.contains("homepod") || lower.contains("soundlink") ||
+                        lower.contains("flip ") || lower.contains("charge ") || lower.contains("boom ")
+                    val btRoute = if (isSpeaker || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && bt.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) {
+                        OutputRouteType.BLUETOOTH_SPEAKER
+                    } else {
+                        OutputRouteType.BLUETOOTH_HEADPHONES
+                    }
+                    label to btRoute
+                }
+                wired != null -> cleanName(wired, "Headphones") to OutputRouteType.WIRED_HEADPHONES
+                else -> "Speaker" to OutputRouteType.SPEAKER
+            }
+            _state.update { it.copy(activeOutputDeviceName = name, activeOutputRouteType = route) }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun loadInitialState() {
@@ -1603,6 +1690,10 @@ class PlayerController(
     }
 
     fun release() {
+        try {
+            audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (_: Throwable) {
+        }
         remotePollJob?.cancel()
         discoveryPollJob?.cancel()
         sleepTimerJob?.cancel()

@@ -32,8 +32,37 @@ final class AppState: ObservableObject {
     @Published var shuffleStatusMessage: String? = nil
     @Published var repeatMode: RepeatMode = .off
     @Published var playbackSpeed: Float = 1.0
+    @Published var volume: Float = 0.85
     @Published var sleepTimerRemainingSec: Int? = nil
     @Published var showNowPlayingSheet: Bool = false
+    @Published var artworkStyle: PlayerArtworkStyle = .cover
+    @Published var activeOutputDeviceName: String = "Speaker"
+    @Published var activeOutputIconName: String = "speaker.wave.2.fill"
+
+    var hasSyncedLyrics: Bool {
+        guard let doc = lyricsDocument else { return false }
+        return doc.synced && !doc.lines.isEmpty
+    }
+
+    var albumsForCoverFlow: [CoverFlowAlbum] {
+        let grouped = Dictionary(grouping: tracks) { track in
+            let alb = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            return alb.isEmpty ? "Singles" : alb
+        }
+        return grouped.keys.sorted().prefix(40).compactMap { albumName in
+            guard let items = grouped[albumName], let first = items.first else { return nil }
+            let artist = first.artist.isEmpty ? "Unknown Artist" : first.artist
+            let spec = first.qualityTier.isEmpty ? first.codec.uppercased() : first.qualityTier
+            return CoverFlowAlbum(
+                key: "\(artist)::\(albumName)",
+                album: albumName,
+                artist: artist,
+                artworkUri: items.compactMap(\.artworkUri).first,
+                tracks: items,
+                specSummary: spec
+            )
+        }
+    }
 
     // EQ & Honest Signal Path
     @Published var eqCatalog: EqCatalog = EqCatalog(bands: [], presets: [])
@@ -88,6 +117,15 @@ final class AppState: ObservableObject {
         engine.onTrackEnded = { [weak self] in
             self?.handleTrackEnded()
         }
+        engine.onRouteChanged = { [weak self] name, symbol in
+            guard let self else { return }
+            self.activeOutputDeviceName = name
+            self.activeOutputIconName = symbol
+        }
+        let initialRoute = engine.currentOutputRoute()
+        activeOutputDeviceName = initialRoute.name
+        activeOutputIconName = initialRoute.symbol
+        engine.setPlayerVolume(volume)
         engine.onRemoteNext = { [weak self] in self?.nextTrack() }
         engine.onRemotePrevious = { [weak self] in self?.previousTrack() }
         engine.onRemoteToggle = { [weak self] in self?.togglePlayPause() }
@@ -103,6 +141,7 @@ final class AppState: ObservableObject {
             let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") == "true"
             let linkAuto = Self.getSettingSync("link_auto_discovery") == "true"
             let savedDevId = Self.getSettingSync("device_id") ?? UUID().uuidString
+            let artStyleRaw = Self.getSettingSync("player_artwork_style")
             _ = core.dispatchRaw(op: "set_setting", payload: ["key": "device_id", "value": savedDevId])
 
             let eq = core.dispatchDecode(op: "eq_catalog", as: EqCatalog.self) ?? EqCatalog(bands: [], presets: [])
@@ -116,6 +155,9 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 self.deviceId = savedDevId
                 self.accentTheme = AccentTheme(rawValue: accentStr ?? "") ?? .acidLime
+                if let raw = artStyleRaw, let style = PlayerArtworkStyle(rawValue: raw) {
+                    self.artworkStyle = style
+                }
                 self.lyricsAutoFetch = lyricsOptIn
                 self.linkAutoDiscovery = linkAuto
                 self.eqCatalog = eq
@@ -377,6 +419,33 @@ final class AppState: ObservableObject {
             let nextIdx = min(index, queue.count - 1)
             applyQueue(queue, startIndex: nextIdx, startPositionMs: 0, autoPlay: true, source: playingFrom)
         }
+    }
+
+    func moveQueueItem(from source: IndexSet, to destination: Int) {
+        let currentId = currentTrack?.id
+        queue.move(fromOffsets: source, toOffset: destination)
+        if let id = currentId, let newIdx = queue.firstIndex(where: { $0.id == id }) {
+            currentIndex = newIdx
+        }
+    }
+
+    func setVolume(_ value: Float) {
+        let clamped = max(0.0, min(1.0, value))
+        volume = clamped
+        engine.setPlayerVolume(clamped)
+    }
+
+    func setArtworkStyle(_ style: PlayerArtworkStyle) {
+        artworkStyle = style
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "player_artwork_style", "value": style.rawValue])
+        }
+    }
+
+    func refreshOutputRoute() {
+        let route = engine.currentOutputRoute()
+        activeOutputDeviceName = route.name
+        activeOutputIconName = route.symbol
     }
 
     func clearQueue() {

@@ -1,7 +1,15 @@
+import AVKit
 import SwiftUI
+import UIKit
 
+/// Floating liquid-glass mini player bar with sideways swipe to skip and upward drag to open.
 struct MiniPlayerBar: View {
     @EnvironmentObject var app: AppState
+    var onOpenTap: () -> Void = {}
+    var onOpenDrag: (CGFloat) -> Void = { _ in }
+    var onOpenDragEnd: (CGFloat) -> Void = { _ in }
+
+    @State private var horizontalDrag: CGFloat = 0
 
     var body: some View {
         if let track = app.currentTrack {
@@ -29,7 +37,10 @@ struct MiniPlayerBar: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Button { app.togglePlayPause() } label: {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        app.togglePlayPause()
+                    } label: {
                         Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 19, weight: .bold))
                             .foregroundColor(accent)
@@ -37,7 +48,10 @@ struct MiniPlayerBar: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button { app.nextTrack() } label: {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        app.nextTrack()
+                    } label: {
                         Image(systemName: "forward.fill")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white)
@@ -56,199 +70,301 @@ struct MiniPlayerBar: View {
                 }
                 .frame(height: 2.5)
             }
+            .offset(x: horizontalDrag * 0.45)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .liquidGlass(cornerRadius: 20, highlight: app.isPlaying ? ambient : nil)
-            .onTapGesture {
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
-                    app.showNowPlayingSheet = true
-                }
-            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenTap)
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        if abs(value.translation.width) > abs(value.translation.height) {
+                            horizontalDrag = value.translation.width
+                        } else if value.translation.height < 0 {
+                            onOpenDrag(-value.translation.height)
+                        }
+                    }
+                    .onEnded { value in
+                        if abs(horizontalDrag) > 64 {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            if horizontalDrag < 0 { app.nextTrack() } else { app.previousTrack() }
+                        } else if value.translation.height < 0 {
+                            let estVelUp = -(value.predictedEndTranslation.height - value.translation.height) * 4.0
+                            onOpenDragEnd(estVelUp)
+                        }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            horizontalDrag = 0
+                        }
+                    }
+            )
         }
     }
 }
 
 private enum NowPlayingSubSheet: Identifiable {
+    case more
     case eq
     case signalPath
     case speed
     case sleepTimer
+    case output
 
     var id: String {
         switch self {
+        case .more: return "more"
         case .eq: return "eq"
         case .signalPath: return "signal"
         case .speed: return "speed"
         case .sleepTimer: return "sleep"
+        case .output: return "output"
         }
     }
 }
 
+private enum PlayerOverlayPanel {
+    case none, lyrics, queue
+}
+
+private struct AirPlayRoutePickerView: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor.systemGreen
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 struct NowPlayingSheet: View {
     @EnvironmentObject var app: AppState
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var onCollapse: () -> Void = {}
+    var onDragDismissStart: () -> Void = {}
+    var onDragDismissDelta: (CGFloat) -> Void = { _ in }
+    var onDragDismissEnd: (CGFloat) -> Void = { _ in }
     var onOpenDevices: () -> Void = {}
 
-    @State private var stageMode = 0 // 0 = Cover, 1 = Lyrics, 2 = Up Next
-    @State private var immersiveCover = false
+    @State private var overlayPanel: PlayerOverlayPanel = .none
+    @State private var spaceModeOpen = false
     @State private var isDraggingSlider = false
     @State private var dragFraction: Double = 0
     @State private var activeSubSheet: NowPlayingSubSheet? = nil
+    @State private var lastNonZeroVol: Float = 0.85
+    @State private var artworkDragX: CGFloat = 0
+    @State private var showLikeBurst = false
+    @State private var cdAngle: Double = 0
+    @State private var clearViewHidden = false
+    @State private var isPullingDown = false
 
-    private let modes = ["Cover", "Lyrics", "Up Next"]
+    private var activeDeviceLabel: String {
+        if app.remoteState.connected || app.currentTrack?.isRemoteStream == true {
+            return app.remoteState.deviceName.isEmpty ? "Remote Desktop" : app.remoteState.deviceName
+        }
+        return app.activeOutputDeviceName
+    }
+
+    private var activeDeviceIcon: String {
+        if app.remoteState.connected || app.currentTrack?.isRemoteStream == true {
+            return "airplayaudio"
+        }
+        return app.activeOutputIconName
+    }
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
         let track = app.currentTrack
         let ambient = ambientColorForSeed(track.map { "\($0.artist):\($0.album)" }, fallback: accent)
+        let isFullscreenCover = app.artworkStyle == .fullscreenCover && overlayPanel == .none
 
         ZStack(alignment: .top) {
-            // Edge-to-edge continuous blurred artwork backdrop (never squeezed in the center)
+            // Edge-to-edge continuous blurred artwork backdrop
             FullBleedBlurredBackdropView(
                 urlString: track?.artworkUri,
                 ambient: ambient,
                 background: app.accentTheme.backgroundColor,
-                isPlaying: app.isPlaying
+                isPlaying: app.isPlaying && !reduceMotion
             )
 
-            VStack(spacing: 10) {
-                // Drag Handle
-                Capsule()
-                    .fill(Color.white.opacity(0.24))
-                    .frame(width: 38, height: 4)
-                    .padding(.top, 10)
-
-                // Clean Top Header
-                HStack(alignment: .center) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 36, height: 36)
-                    }
-
-                    Spacer()
-
-                    VStack(spacing: 4) {
-                        Text(track?.isRemoteStream == true ? "PLAYING FROM REMOTE DESKTOP" : "PLAYING FROM \(app.playingFrom.uppercased())")
-                            .font(.system(size: 10, weight: .heavy))
-                            .tracking(1.0)
-                            .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
-                            .lineLimit(1)
-
-                        if let t = track {
-                            Button {
-                                activeSubSheet = .signalPath
-                            } label: {
-                                HStack(spacing: 6) {
-                                    QualityPillView(tier: t.qualityTier, accent: accent)
-                                    Text((app.signalPath?.isBitPerfect ?? false) ? "Exclusive" : "OS Mixed · Non-BP")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(.orange)
+            // Fullscreen Cover Poster Layer
+            if isFullscreenCover, let track = track {
+                GeometryReader { geo in
+                    ZStack {
+                        if let urlStr = track.artworkUri, let url = URL(string: urlStr) {
+                            AsyncImage(url: url) { phase in
+                                if case .success(let image) = phase {
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: geo.size.width, height: geo.size.height)
+                                        .clipped()
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.white.opacity(0.08))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
-                                .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
                         }
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.black.opacity(0.50), location: 0.0),
+                                .init(color: Color.black.opacity(0.08), location: 0.28),
+                                .init(color: Color.black.opacity(0.45), location: 0.58),
+                                .init(color: Color.black.opacity(0.92), location: 0.85),
+                                .init(color: Color.black.opacity(0.98), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .opacity(clearViewHidden ? 0.15 : 1.0)
                     }
-
-                    Spacer()
-
-                    Menu {
-                        Button {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                                stageMode = 0
-                                immersiveCover.toggle()
-                            }
-                        } label: {
-                            Label(
-                                immersiveCover ? "Framed Cover Mode" : "Immersive Full-Width Cover",
-                                systemImage: immersiveCover ? "rectangle.inset.filled" : "arrow.up.left.and.arrow.down.right"
-                            )
-                        }
-                        Button {
-                            activeSubSheet = .signalPath
-                        } label: {
-                            Label("Honest Signal Path Inspector", systemImage: "waveform.path.ecg")
-                        }
-                        if let t = track {
-                            Button {
-                                stageMode = 1
-                                app.loadLyrics(for: t, forceNetwork: true)
-                            } label: {
-                                Label("Fetch Online Lyrics", systemImage: "quote.bubble")
-                            }
-                        }
-                        if app.remoteState.connected && track != nil {
-                            Button {
-                                app.handoffPushToDesktop()
-                            } label: {
-                                Label("Send to \(app.remoteState.deviceName)", systemImage: "desktopcomputer")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 36, height: 36)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.25)) { clearViewHidden.toggle() }
+                    }
+                    .onTapGesture(count: 2) {
+                        app.setArtworkStyle(.cover)
+                        clearViewHidden = false
                     }
                 }
-                .padding(.horizontal, 16)
+                .ignoresSafeArea()
+            }
 
-                // 3-Mode Integrated Stage Switcher (Cover · Lyrics · Up Next)
-                HStack(spacing: 4) {
-                    ForEach(0..<modes.count, id: \.self) { idx in
-                        let selected = stageMode == idx
-                        Button {
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                                stageMode = idx
+            if spaceModeOpen && app.hasSyncedLyrics, let track = track {
+                spaceModeOverlay(track: track, accent: accent)
+            } else {
+                VStack(spacing: 10) {
+                    // Centered Header: Minimize left · Dead-center device name pill · ONLY ••• right (Cast lives under •••)
+                    ZStack {
+                        HStack {
+                            headerCircleButton(symbol: "chevron.down") {
+                                onCollapse()
                             }
+                            Spacer()
+                            headerCircleButton(symbol: "ellipsis") {
+                                activeSubSheet = .more
+                            }
+                        }
+
+                        Button {
+                            activeSubSheet = .output
                         } label: {
-                            Text(modes[idx])
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(selected ? Color(red: 0.04, green: 0.04, blue: 0.06) : Color(red: 0.62, green: 0.64, blue: 0.72))
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(selected ? accent : Color.clear))
+                            HStack(spacing: 6) {
+                                Image(systemName: activeDeviceIcon)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(app.remoteState.connected ? accent : .white)
+                                Text(activeDeviceLabel)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.12))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.21), lineWidth: 0.75))
+                            .clipShape(Capsule())
+                            .frame(maxWidth: 210)
                         }
                         .buttonStyle(.plain)
                     }
-                }
-                .padding(4)
-                .liquidGlass(cornerRadius: 24)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
 
-                if let t = track {
-                    Group {
-                        if stageMode == 0 {
-                            coverStage(track: t, accent: accent, ambient: ambient)
-                        } else if stageMode == 1 {
-                            karaokeLyricsStage(track: t, accent: accent)
-                        } else {
+                    if let track = track {
+                        if overlayPanel == .lyrics {
+                            overlayHeader(track: track, accent: accent)
+                            karaokeLyricsStage(track: track, accent: accent)
+                                .frame(maxHeight: .infinity)
+                        } else if overlayPanel == .queue {
+                            overlayHeader(track: track, accent: accent)
                             upNextStage(accent: accent)
+                                .frame(maxHeight: .infinity)
+                        } else {
+                            if !isFullscreenCover {
+                                coverStage(track: track, accent: accent, ambient: ambient)
+                                    .frame(maxHeight: .infinity)
+                            } else {
+                                Spacer()
+                            }
+
+                            // Track Identity + Heart
+                            HStack(alignment: .center) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(track.title)
+                                        .font(.system(size: 23, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text(track.album.isEmpty ? track.artist : "\(track.artist) · \(track.qualityTier)")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(Color.white.opacity(0.72))
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) {
+                                        app.toggleLike(track.id)
+                                    }
+                                } label: {
+                                    Image(systemName: track.liked ? "heart.fill" : "heart")
+                                        .font(.system(size: 21))
+                                        .foregroundColor(track.liked ? accent : Color.white.opacity(0.85))
+                                        .frame(width: 40, height: 40)
+                                        .background(Color.white.opacity(0.09))
+                                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 22)
+                            .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
+
+                            // Transport Deck + Unboxed Volume Slider
+                            VStack(spacing: 10) {
+                                transportDeck(accent: accent)
+                                unboxedVolumeBar()
+                            }
+                            .padding(.horizontal, 22)
+                            .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
                         }
+
+                        // Unboxed horizontal scrollable pill-strip footer (NO outer background box)
+                        footerPillStrip(accent: accent)
+                            .opacity(clearViewHidden && isFullscreenCover ? 0 : 1)
+                            .padding(.bottom, 10)
+                    } else {
+                        Spacer()
+                        Text("No track playing")
+                            .foregroundColor(Color.white.opacity(0.65))
+                        Spacer()
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // Transport Deck
-                    transportDeck(accent: accent)
-                        .padding(.horizontal, 18)
-
-                    // Bottom Quick-Action Bar (EQ · Speed · Sleep · Devices)
-                    bottomQuickActionBar(accent: accent)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 14)
-                } else {
-                    Spacer()
-                    Text("No track playing").foregroundColor(.gray)
-                    Spacer()
                 }
+                .padding(.top, 44)
+                .padding(.bottom, 14)
             }
         }
-        .sheet(item: $activeSubSheet) { sub in
-            switch sub {
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    guard overlayPanel == .none, !spaceModeOpen, activeSubSheet == nil else { return }
+                    if value.translation.height > abs(value.translation.width) && value.translation.height > 0 {
+                        if !isPullingDown {
+                            isPullingDown = true
+                            onDragDismissStart()
+                        }
+                        onDragDismissDelta(value.translation.height)
+                    }
+                }
+                .onEnded { value in
+                    if isPullingDown {
+                        isPullingDown = false
+                        let estVelDown = (value.predictedEndTranslation.height - value.translation.height) * 4.0
+                        onDragDismissEnd(estVelDown)
+                    }
+                }
+        )
+        .sheet(item: $activeSubSheet) { sheet in
+            switch sheet {
+            case .more:
+                moreOptionsSheet(accent: accent)
             case .eq:
                 graphicEqSheet(accent: accent)
             case .signalPath:
@@ -257,105 +373,280 @@ struct NowPlayingSheet: View {
                 speedSheet(accent: accent)
             case .sleepTimer:
                 sleepTimerSheet(accent: accent)
+            case .output:
+                outputAndCastSheet(accent: accent)
             }
         }
+        .onAppear { app.refreshOutputRoute() }
+        .onChange(of: app.isPlaying) { playing in
+            guard playing, app.artworkStyle == .rotatingCD, !reduceMotion else { return }
+            withAnimation(.linear(duration: 11).repeatForever(autoreverses: false)) {
+                cdAngle += 360
+            }
+        }
+    }
+
+    private func headerCircleButton(symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 38, height: 38)
+                .background(Color.white.opacity(0.10))
+                .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func overlayHeader(track: Track, accent: Color) -> some View {
+        HStack(spacing: 10) {
+            TrackArtworkView(
+                urlString: track.artworkUri,
+                size: 36,
+                cornerRadius: 7,
+                accent: accent,
+                seed: "\(track.artist):\(track.album)"
+            )
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(track.artist)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color.white.opacity(0.62))
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button("Player") {
+                overlayPanel = .none
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.14))
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 20)
     }
 
     @ViewBuilder
     private func coverStage(track: Track, accent: Color, ambient: Color) -> some View {
         GeometryReader { geo in
-            let maxArtHeight = max(180, geo.size.height - 80)
-            // Tight 14pt side margins in Normal (Framed) mode; full-width un-cropped 1:1 in Immersive mode
-            let framedSide = max(180, min(geo.size.width - 28, maxArtHeight))
-            let immersiveSide = max(190, min(geo.size.width, maxArtHeight + 10))
-
-            VStack(spacing: 10) {
-                Spacer(minLength: 2)
-
-                if immersiveCover {
-                    ResponsiveTrackArtworkView(
-                        urlString: track.artworkUri,
-                        cornerRadius: 0,
-                        accent: accent,
-                        seed: "\(track.artist):\(track.album)",
-                        showBorder: false
-                    )
-                    .frame(width: immersiveSide, height: immersiveSide)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0.00),
-                                .init(color: .black, location: 0.72),
-                                .init(color: .clear, location: 1.00)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
+            let side = min(geo.size.width - 44, geo.size.height - 16, 350)
+            ZStack {
+                if app.artworkStyle == .rotatingCD {
+                    ZStack {
+                        ResponsiveTrackArtworkView(
+                            urlString: track.artworkUri,
+                            cornerRadius: side / 2,
+                            accent: accent,
+                            seed: "\(track.artist):\(track.album)",
+                            showBorder: false
                         )
-                    )
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                            immersiveCover.toggle()
-                        }
+                        .frame(width: side, height: side)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.24), lineWidth: 2)
+                        )
+                        Circle()
+                            .fill(Color.white.opacity(0.18))
+                            .frame(width: side * 0.31, height: side * 0.31)
+                            .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1.5))
+                        Circle()
+                            .fill(app.accentTheme.backgroundColor)
+                            .frame(width: side * 0.11, height: side * 0.11)
                     }
+                    .rotationEffect(.degrees(cdAngle))
+                    .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
                 } else {
                     ResponsiveTrackArtworkView(
                         urlString: track.artworkUri,
-                        cornerRadius: 22,
+                        cornerRadius: 18,
                         accent: accent,
                         seed: "\(track.artist):\(track.album)",
                         showBorder: true
                     )
-                    .frame(width: framedSide, height: framedSide)
+                    .frame(width: side, height: side)
+                    .scaleEffect(app.isPlaying || reduceMotion ? 1.0 : 0.93)
                     .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
-                    .scaleEffect(app.isPlaying ? 1.0 : 0.94)
-                    .animation(.spring(response: 0.42, dampingFraction: 0.74), value: app.isPlaying)
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                            immersiveCover.toggle()
-                        }
-                    }
+                    .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78), value: app.isPlaying)
                 }
 
-                Spacer(minLength: 2)
-
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(track.title)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        Text(track.album.isEmpty ? track.artist : "\(track.artist) · \(track.album)")
-                            .font(.system(size: 15))
-                            .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) {
-                            app.toggleLike(track.id)
-                        }
-                    } label: {
-                        Image(systemName: track.liked ? "heart.fill" : "heart")
-                            .font(.system(size: 24))
-                            .foregroundColor(track.liked ? accent : Color(red: 0.60, green: 0.62, blue: 0.70))
-                            .scaleEffect(track.liked ? 1.15 : 1.0)
-                    }
-                    .buttonStyle(.plain)
+                if showLikeBurst {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 86))
+                        .foregroundColor(.white)
+                        .shadow(color: .black.opacity(0.4), radius: 12)
+                        .transition(.scale.combined(with: .opacity))
                 }
-                .padding(.horizontal, 18)
             }
+            .offset(x: artworkDragX * 0.45)
             .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                if !track.liked {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) {
+                        showLikeBurst = true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                        withAnimation(.easeOut(duration: 0.22)) { showLikeBurst = false }
+                    }
+                }
+                app.toggleLike(track.id)
+            }
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { value in
+                        if abs(value.translation.width) > abs(value.translation.height) {
+                            artworkDragX = value.translation.width
+                        }
+                    }
+                    .onEnded { value in
+                        if abs(artworkDragX) > 72 {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            if artworkDragX < 0 { app.nextTrack() } else { app.previousTrack() }
+                        }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            artworkDragX = 0
+                        }
+                    }
+            )
+        }
+    }
+
+    private func unboxedVolumeBar() -> some View {
+        HStack(spacing: 10) {
+            Slider(
+                value: Binding(
+                    get: { Double(app.volume) },
+                    set: { v in
+                        let fv = Float(v)
+                        if fv > 0.01 { lastNonZeroVol = fv }
+                        app.setVolume(fv)
+                    }
+                ),
+                in: 0...1
+            )
+            .tint(.white)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if app.volume > 0.01 {
+                    lastNonZeroVol = app.volume
+                    app.setVolume(0)
+                } else {
+                    app.setVolume(max(0.5, lastNonZeroVol))
+                }
+            } label: {
+                Image(systemName: app.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(Color.white.opacity(0.80))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func footerPillStrip(accent: Color) -> some View {
+        let sleepLabel = app.sleepTimerRemainingSec.map { "Sleep \(($0 + 59) / 60)m" } ?? "Sleep"
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                footerPill(icon: "quote.bubble", label: "Lyrics", active: overlayPanel == .lyrics, accent: accent) {
+                    overlayPanel = overlayPanel == .lyrics ? .none : .lyrics
+                    if overlayPanel == .lyrics, app.lyricsDocument == nil, let t = app.currentTrack {
+                        app.loadLyrics(for: t)
+                    }
+                }
+                if app.hasSyncedLyrics {
+                    footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent) {
+                        spaceModeOpen = true
+                    }
+                }
+                footerPill(icon: "list.bullet", label: "Queue", active: overlayPanel == .queue, accent: accent) {
+                    overlayPanel = overlayPanel == .queue ? .none : .queue
+                }
+                footerPill(icon: "slider.vertical.3", label: app.eqEnabled ? "EQ On" : "EQ", active: app.eqEnabled, accent: accent) {
+                    activeSubSheet = .eq
+                }
+                footerPill(icon: "waveform.path.ecg", label: "Signal", active: false, accent: accent) {
+                    activeSubSheet = .signalPath
+                }
+                footerPill(icon: "speedometer", label: String(format: "%.2g×", app.playbackSpeed), active: abs(app.playbackSpeed - 1.0) > 0.01, accent: accent) {
+                    activeSubSheet = .speed
+                }
+                footerPill(icon: "airplayaudio", label: "Output", active: app.remoteState.connected, accent: accent) {
+                    activeSubSheet = .output
+                }
+                footerPill(icon: "moon.zzz.fill", label: sleepLabel, active: app.sleepTimerRemainingSec != nil, accent: accent) {
+                    activeSubSheet = .sleepTimer
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func footerPill(icon: String, label: String, active: Bool, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(active ? accent : .white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(active ? accent.opacity(0.20) : Color.white.opacity(0.08))
+            .overlay(Capsule().stroke(active ? accent.opacity(0.55) : Color.white.opacity(0.14), lineWidth: 0.75))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func spaceModeOverlay(track: Track, accent: Color) -> some View {
+        VStack(spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(track.artist)
+                        .font(.system(size: 13))
+                        .foregroundColor(Color.white.opacity(0.65))
+                }
+                Spacer()
+                Button("Exit Space") {
+                    spaceModeOpen = false
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.14))
+                .clipShape(Capsule())
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 56)
+
+            karaokeLyricsStage(track: track, accent: accent)
+            Spacer(minLength: 24)
         }
     }
 
     @ViewBuilder
     private func karaokeLyricsStage(track: Track, accent: Color) -> some View {
         if app.lyricsLoading {
-            VStack {
-                Spacer()
-                ProgressView().tint(accent)
-                Spacer()
-            }
+            VStack { Spacer(); ProgressView().tint(accent); Spacer() }
         } else if let doc = app.lyricsDocument, (!doc.lines.isEmpty || !doc.plainText.isEmpty) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -366,7 +657,7 @@ struct NowPlayingSheet: View {
                     Spacer()
                     Text("Tap line to seek")
                         .font(.system(size: 11))
-                        .foregroundColor(Color(red: 0.48, green: 0.50, blue: 0.58))
+                        .foregroundColor(Color.white.opacity(0.48))
                 }
                 .padding(.horizontal, 22)
 
@@ -388,7 +679,7 @@ struct NowPlayingSheet: View {
                         }
                         .onChange(of: app.activeLyricLineIndex) { newIdx in
                             if let idx = newIdx {
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85)) {
                                     proxy.scrollTo(idx, anchor: .center)
                                 }
                             }
@@ -408,15 +699,10 @@ struct NowPlayingSheet: View {
                 Spacer()
                 Image(systemName: "quote.bubble")
                     .font(.system(size: 40))
-                    .foregroundColor(Color(red: 0.48, green: 0.50, blue: 0.58))
+                    .foregroundColor(.gray)
                 Text("No lyrics cached yet")
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(.white)
-                Text("Opt-in online lookup checks BetterLyrics TTML, LyricsPlus & LRCLIB and caches locally in Rust SQLite.")
-                    .font(.system(size: 13))
-                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 30)
                 Button {
                     app.loadLyrics(for: track, forceNetwork: true)
                 } label: {
@@ -441,51 +727,54 @@ struct NowPlayingSheet: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
                 Spacer()
-                Button("Clear Queue") { app.clearQueue() }
+                EditButton()
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(accent)
+                Button("Clear") { app.clearQueue() }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.red)
             }
             .padding(.horizontal, 22)
 
-            ScrollView(showsIndicators: false) {
-                LazyVStack(spacing: 6) {
-                    ForEach(Array(app.queue.enumerated()), id: \.offset) { idx, item in
-                        let isCur = idx == app.currentIndex
-                        HStack(spacing: 10) {
-                            TrackArtworkView(
-                                urlString: item.artworkUri,
-                                size: 40,
-                                cornerRadius: 9,
-                                accent: accent,
-                                seed: "\(item.artist):\(item.album)"
-                            )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title)
-                                    .foregroundColor(isCur ? accent : .white)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .lineLimit(1)
-                                Text(item.artist)
-                                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                                    .font(.system(size: 12))
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Button { app.removeFromQueue(idx) } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(.gray)
-                                    .padding(6)
-                            }
-                            .buttonStyle(.plain)
+            List {
+                ForEach(Array(app.queue.enumerated()), id: \.element.id) { idx, item in
+                    let isCur = idx == app.currentIndex
+                    HStack(spacing: 10) {
+                        TrackArtworkView(
+                            urlString: item.artworkUri,
+                            size: 40,
+                            cornerRadius: 9,
+                            accent: accent,
+                            seed: "\(item.artist):\(item.album)"
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .foregroundColor(isCur ? accent : .white)
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                            Text(item.artist)
+                                .foregroundColor(Color.white.opacity(0.62))
+                                .font(.system(size: 12))
+                                .lineLimit(1)
                         }
-                        .padding(10)
-                        .obsidianCard(cornerRadius: 14, highlight: isCur ? accent : nil, fill: app.accentTheme.cardColor)
-                        .onTapGesture { app.jumpToQueueIndex(idx) }
+                        Spacer()
+                    }
+                    .listRowBackground(isCur ? accent.opacity(0.14) : Color.clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { app.jumpToQueueIndex(idx) }
+                }
+                .onDelete { offsets in
+                    for idx in offsets.sorted(by: >) {
+                        app.removeFromQueue(idx)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+                .onMove { from, to in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    app.moveQueueItem(from: from, to: to)
+                }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
         }
     }
 
@@ -511,59 +800,75 @@ struct NowPlayingSheet: View {
                     }
                 }
             )
-            .tint(accent)
+            .tint(.white)
 
             HStack {
                 Text(formatTimeMs(Int64(currentFrac * Double(dur))))
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                    .foregroundColor(Color.white.opacity(0.68))
                 Spacer()
-                Text(formatTimeMs(app.durationMs))
+                Text("-\(formatTimeMs(max(0, app.durationMs - Int64(currentFrac * Double(dur)))))")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                    .foregroundColor(Color.white.opacity(0.68))
             }
 
             HStack {
-                Button { app.toggleShuffle() } label: {
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    app.toggleShuffle()
+                } label: {
                     VStack(spacing: 3) {
                         Image(systemName: "shuffle")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(app.shuffleEnabled ? accent : Color(red: 0.58, green: 0.60, blue: 0.68))
+                            .foregroundColor(app.shuffleEnabled ? accent : Color.white.opacity(0.65))
                         Circle()
                             .fill(app.shuffleEnabled ? accent : Color.clear)
                             .frame(width: 4, height: 4)
                     }
                 }
                 Spacer()
-                Button { app.previousTrack() } label: {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    app.previousTrack()
+                } label: {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 26))
                         .foregroundColor(.white)
                 }
                 Spacer()
-                Button { app.togglePlayPause() } label: {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    app.togglePlayPause()
+                } label: {
                     ZStack {
-                        Circle()
+                        RoundedRectangle(cornerRadius: app.isPlaying ? 32 : 20, style: .continuous)
                             .fill(accent)
-                            .frame(width: 66, height: 66)
-                            .shadow(color: accent.opacity(0.35), radius: 12)
+                            .frame(width: app.isPlaying ? 104 : 84, height: 58)
+                            .shadow(color: accent.opacity(0.35), radius: 14)
                         Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 28, weight: .bold))
+                            .font(.system(size: 26, weight: .bold))
                             .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
                     }
                 }
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.78), value: app.isPlaying)
                 Spacer()
-                Button { app.nextTrack() } label: {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    app.nextTrack()
+                } label: {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 26))
                         .foregroundColor(.white)
                 }
                 Spacer()
-                Button { app.cycleRepeat() } label: {
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    app.cycleRepeat()
+                } label: {
                     VStack(spacing: 3) {
                         Image(systemName: app.repeatMode == .one ? "repeat.1" : "repeat")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(app.repeatMode != .off ? accent : Color(red: 0.58, green: 0.60, blue: 0.68))
+                            .foregroundColor(app.repeatMode != .off ? accent : Color.white.opacity(0.65))
                         Circle()
                             .fill(app.repeatMode != .off ? accent : Color.clear)
                             .frame(width: 4, height: 4)
@@ -575,45 +880,115 @@ struct NowPlayingSheet: View {
     }
 
     @ViewBuilder
-    private func bottomQuickActionBar(accent: Color) -> some View {
-        let sleepLabel = app.sleepTimerRemainingSec.map { "\(($0 + 59) / 60)m" } ?? "Sleep"
-        let deviceLabel = app.remoteState.connected ? String(app.remoteState.deviceName.prefix(10)) : "This iPhone"
+    private func moreOptionsSheet(accent: Color) -> some View {
+        NavigationView {
+            List {
+                Section {
+                    Button {
+                        activeSubSheet = .output
+                    } label: {
+                        Label("Cast & Audio Output · \(activeDeviceLabel)", systemImage: "airplayaudio")
+                    }
+                    Button {
+                        activeSubSheet = .signalPath
+                    } label: {
+                        Label("Signal Path Telemetry", systemImage: "waveform.path.ecg")
+                    }
+                    Button {
+                        activeSubSheet = .eq
+                    } label: {
+                        Label("10-Band Graphic EQ", systemImage: "slider.vertical.3")
+                    }
+                }
 
-        HStack(spacing: 8) {
-            quickPill(icon: "slider.vertical.3", label: app.eqEnabled ? "EQ On" : "EQ", active: app.eqEnabled, accent: accent) {
-                activeSubSheet = .eq
+                Section("Appearance") {
+                    ForEach(PlayerArtworkStyle.allCases) { style in
+                        Button {
+                            app.setArtworkStyle(style)
+                            activeSubSheet = nil
+                        } label: {
+                            HStack {
+                                Text(style.label)
+                                Spacer()
+                                if app.artworkStyle == style {
+                                    Image(systemName: "checkmark").foregroundColor(accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let track = app.currentTrack {
+                    Section("Playback") {
+                        Button {
+                            app.playSmartShuffled(app.tracks, source: "Radio: \(track.title)")
+                            activeSubSheet = nil
+                        } label: {
+                            Label("Start Local Radio", systemImage: "dot.radiowaves.left.and.right")
+                        }
+                        Button {
+                            app.addToQueue(track)
+                            activeSubSheet = nil
+                        } label: {
+                            Label("Add to Queue", systemImage: "text.append")
+                        }
+                    }
+                }
             }
-            quickPill(icon: "speedometer", label: String(format: "%.2g×", app.playbackSpeed), active: abs(app.playbackSpeed - 1.0) > 0.01, accent: accent) {
-                activeSubSheet = .speed
-            }
-            quickPill(icon: "moon.zzz.fill", label: sleepLabel, active: app.sleepTimerRemainingSec != nil, accent: accent) {
-                activeSubSheet = .sleepTimer
-            }
-            quickPill(icon: "hifispeaker.2.fill", label: deviceLabel, active: app.remoteState.connected, accent: accent) {
-                onOpenDevices()
-            }
+            .navigationTitle("More Options")
+            .navigationBarTitleDisplayMode(.inline)
         }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium, .large])
     }
 
     @ViewBuilder
-    private func quickPill(icon: String, label: String, active: Bool, accent: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
+    private func outputAndCastSheet(accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Audio Output & Cast")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(.white)
+
+            HStack {
+                Image(systemName: activeDeviceIcon)
+                    .font(.system(size: 18))
+                    .foregroundColor(accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(activeDeviceLabel)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(app.remoteState.connected ? "Lokal Link v2 Remote Active" : "iOS CoreAudio Route")
+                        .font(.system(size: 12))
+                        .foregroundColor(.gray)
+                }
+                Spacer()
+                AirPlayRoutePickerView()
+                    .frame(width: 36, height: 36)
             }
-            .foregroundColor(active ? accent : .white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .padding(.horizontal, 6)
-            .background(active ? accent.opacity(0.16) : Color.white.opacity(0.06))
-            .overlay(Capsule().stroke(active ? accent.opacity(0.45) : Color.white.opacity(0.10), lineWidth: 1))
-            .clipShape(Capsule())
+            .padding(14)
+            .obsidianCard(cornerRadius: 16, fill: app.accentTheme.cardColor)
+
+            Button {
+                activeSubSheet = nil
+                onCollapse()
+                onOpenDevices()
+            } label: {
+                Label("Open Devices & Lokal Link", systemImage: "hifispeaker.2.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(accent)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
         }
-        .buttonStyle(.plain)
+        .padding(20)
+        .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .presentationDetents([.height(260)])
     }
 
     @ViewBuilder
@@ -777,10 +1152,7 @@ struct NowPlayingSheet: View {
     @ViewBuilder
     private func sleepTimerSheet(accent: Color) -> some View {
         let timerOptions: [(label: String, mins: Int?)] = [
-            ("Off", nil),
-            ("15m", 15),
-            ("30m", 30),
-            ("60m", 60)
+            ("Off", nil), ("15m", 15), ("30m", 30), ("60m", 60)
         ]
         VStack(alignment: .leading, spacing: 12) {
             Text("Sleep Timer")
