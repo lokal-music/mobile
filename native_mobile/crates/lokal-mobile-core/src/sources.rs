@@ -9,13 +9,22 @@ use uuid::Uuid;
 
 use crate::accounts::{base64_encode, hmac_sha256_hex, md5_hex, percent_encode};
 use crate::db::{HttpAddonRecord, LibraryDb, NetworkServerRecord, TrackInput};
+use crate::morneye;
+use crate::morneye_crypto;
 
 const KOUZU_HOST: &str = "data.kouzu.in";
 const MONOCHROME_HOST: &str = "apiv2.monochrome.st";
 const MONOCHROME_BASE: &str = "/default";
 const SOUNDCLOUD_API_HOST: &str = "api-v2.soundcloud.com";
 const YTM_SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA==";
-const RADIO_BROWSER_BASE: &str = "https://de1.api.radio-browser.info/json/stations/search";
+const YTM_DEFAULT_CLIENT_VERSION: &str = "1.20250901.03.00";
+const RADIO_MIN_LOSSY_KBPS: u32 = 256;
+const RADIO_BROWSER_MIRRORS: &[&str] = &[
+    "https://de1.api.radio-browser.info/json/stations/search",
+    "https://nl1.api.radio-browser.info/json/stations/search",
+    "https://at1.api.radio-browser.info/json/stations/search",
+];
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 static SC_CLIENT_ID_CACHE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
@@ -28,7 +37,101 @@ fn agent() -> ureq::Agent {
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(20))
         .timeout_write(Duration::from_secs(10))
+        .user_agent(BROWSER_UA)
         .build()
+}
+
+fn sha1_hex(data: &[u8]) -> String {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xEFCD_AB89;
+    let mut h2: u32 = 0x98BA_DCFE;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xC3D2_E1F0;
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+    format!("{h0:08x}{h1:08x}{h2:08x}{h3:08x}{h4:08x}")
+}
+
+fn hex_decode(input: &str) -> Option<Vec<u8>> {
+    let s = input.trim();
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn url_host_lower(url: &str) -> Option<String> {
+    let after = url.split_once("://")?.1;
+    let authority = after.split('/').next().unwrap_or(after);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or(host_port).trim().to_ascii_lowercase();
+    if host.is_empty() { None } else { Some(host) }
+}
+
+/// Parse sample_rate_hz and bit_depth from the first 42+ bytes of a FLAC stream (`fLaC` + STREAMINFO).
+pub fn parse_flac_streaminfo(bytes: &[u8]) -> Option<(u32, u8)> {
+    if bytes.len() < 26 || &bytes[0..4] != b"fLaC" {
+        return None;
+    }
+    let block_type = bytes[4] & 0x7F;
+    if block_type != 0 {
+        return None;
+    }
+    // STREAMINFO starts at offset 8: min_block(2), max_block(2), min_frame(3), max_frame(3),
+    // then 8 packed bytes (offset 18..26): sample_rate(20b), channels-1(3b), bps-1(5b), total_samples(36b).
+    let sr = ((bytes[18] as u32) << 12) | ((bytes[19] as u32) << 4) | ((bytes[20] as u32) >> 4);
+    let bps = ((((bytes[20] & 0x01) as u8) << 4) | ((bytes[21] >> 4) & 0x0F)) + 1;
+    if sr == 0 || sr > 768_000 || bps < 8 || bps > 32 {
+        return None;
+    }
+    Some((sr, bps))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,8 +171,12 @@ pub struct RadioStation {
     pub codec: String,
     pub bitrate_kbps: u32,
     pub country: String,
+    #[serde(default)]
+    pub country_code: String,
     pub tags: String,
     pub favicon: Option<String>,
+    #[serde(default)]
+    pub is_lossless: bool,
 }
 
 const DEFAULT_PRIORITY: &[&str] = &["kouzu", "monochrome", "soundcloud", "ytm"];
@@ -169,8 +276,10 @@ pub fn kouzu_check_usage(db: &LibraryDb) -> Result<Value, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Kouzu API key is not configured.".to_string())?;
     let resp = agent()
-        .get(&format!("https://{KOUZU_HOST}/api/v1/usage"))
+        .get(&format!("https://{KOUZU_HOST}/api/v1/user/usage"))
+        .set("X-API-Key", &key)
         .set("Authorization", &format!("Bearer {key}"))
+        .set("Accept", "application/json")
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(401 | 403, _) => {
@@ -183,40 +292,303 @@ pub fn kouzu_check_usage(db: &LibraryDb) -> Result<Value, String> {
         .map_err(|e| format!("Invalid Kouzu usage JSON: {e}"))
 }
 
+fn kouzu_ytm_search_fallback(key: &str, query: &str, limit: usize) -> Result<Vec<OnlineTrack>, String> {
+    let url = format!(
+        "https://{KOUZU_HOST}/api/v1/ytm/search?q={}&limit={}",
+        percent_encode(query.trim()),
+        limit.clamp(1, 30)
+    );
+    let root: Value = agent()
+        .get(&url)
+        .set("X-API-Key", key)
+        .set("Authorization", &format!("Bearer {key}"))
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Kouzu search fallback failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Invalid Kouzu search JSON: {e}"))?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    collect_ytm_items(&root, limit.clamp(1, 30), &mut seen, &mut out, 0);
+    if !out.is_empty() {
+        return Ok(out);
+    }
+    let rows = root
+        .get("results")
+        .or_else(|| root.get("tracks"))
+        .or_else(|| root.get("data"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for item in rows.into_iter().take(limit.clamp(1, 30)) {
+        let vid = item
+            .get("videoId")
+            .or_else(|| item.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if vid.is_empty() || title.is_empty() || !seen.insert(vid.clone()) {
+            continue;
+        }
+        let artist = item
+            .get("artist")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown Artist")
+            .to_string();
+        let album = item
+            .get("album")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let dur_ms = item
+            .get("durationMs")
+            .or_else(|| item.get("duration_ms"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let artwork = item
+            .get("artworkUrl")
+            .or_else(|| item.get("thumbnail"))
+            .and_then(|v| v.as_str())
+            .filter(|s| s.starts_with("https://"))
+            .map(|s| s.to_string());
+        out.push(OnlineTrack {
+            id: vid.clone(),
+            title,
+            artist,
+            album,
+            duration_ms: dur_ms,
+            artwork_url: artwork,
+            stream_url: format!("https://music.youtube.com/watch?v={vid}"),
+            headers: HashMap::new(),
+            source_id: "kouzu".to_string(),
+            source_name: "Kouzu".to_string(),
+            codec: "FLAC".to_string(),
+            quality: "LOSSLESS".to_string(),
+            needs_stream_resolve: true,
+        });
+    }
+    Ok(out)
+}
+
 pub fn kouzu_search(db: &LibraryDb, query: &str, limit: usize) -> Result<Vec<OnlineTrack>, String> {
     let key = db
         .get_setting("kouzu_api_key")?
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Kouzu (Muzo Data) requires an API key in Online Sources.".to_string())?;
-    let ytm_hits = ytm_guest_search(query, limit)?;
+    let ytm_hits = match ytm_guest_search(query, limit) {
+        Ok(list) if !list.is_empty() => list,
+        _ => kouzu_ytm_search_fallback(&key, query, limit)?,
+    };
     let ids: Vec<String> = ytm_hits.iter().map(|t| t.id.clone()).take(20).collect();
     if !ids.is_empty() {
         let joined = ids.join(",");
+        let key_clone = key.clone();
         let _ = std::thread::spawn(move || {
             let _ = agent()
                 .get(&format!("https://{KOUZU_HOST}/api/v1/stream/add?id={joined}"))
+                .set("X-API-Key", &key_clone)
+                .set("Authorization", &format!("Bearer {key_clone}"))
                 .call();
         });
     }
-    let mut headers = HashMap::new();
-    headers.insert("Authorization".to_string(), format!("Bearer {key}"));
     Ok(ytm_hits
         .into_iter()
         .map(|mut t| {
             let vid = t.id.clone();
             t.stream_url = format!(
-                "https://{KOUZU_HOST}/api/v1/stream/lossless?id={}",
+                "https://{KOUZU_HOST}/api/v1/stream?id={}",
                 percent_encode(&vid)
             );
-            t.headers = headers.clone();
+            t.headers = HashMap::new();
             t.source_id = "kouzu".to_string();
             t.source_name = "Kouzu".to_string();
             t.codec = "FLAC".to_string();
             t.quality = "LOSSLESS".to_string();
-            t.needs_stream_resolve = false;
+            t.needs_stream_resolve = true;
             t
         })
         .collect())
+}
+
+fn probe_audio_head(
+    url: &str,
+    headers: &HashMap<String, String>,
+    attach_host: Option<&str>,
+) -> Result<(String, Option<u32>, Option<u8>), String> {
+    let mut req = agent()
+        .get(url)
+        .set("Range", "bytes=0-63")
+        .set("Accept", "audio/flac, audio/*, */*");
+    let target_host = url_host_lower(url);
+    let allow_auth = match (attach_host, target_host.as_deref()) {
+        (Some(expected), Some(actual)) => actual == expected || actual.ends_with(&format!(".{expected}")),
+        _ => true,
+    };
+    if allow_auth {
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+    }
+    let resp = req.call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+        other => other.to_string(),
+    })?;
+    let final_url = resp.get_url().to_string();
+    let mut buf = [0u8; 64];
+    let mut reader = resp.into_reader();
+    let mut read_total = 0usize;
+    while read_total < buf.len() {
+        match std::io::Read::read(&mut reader, &mut buf[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => read_total += n,
+            Err(_) => break,
+        }
+    }
+    if read_total == 0 {
+        return Err("Empty audio response".to_string());
+    }
+    let prefix = String::from_utf8_lossy(&buf[..read_total.min(48)]).trim_start().to_ascii_lowercase();
+    if prefix.starts_with("<!doctype html") || prefix.starts_with("<html") || prefix.starts_with("<?xml") {
+        return Err("Server returned HTML/XML instead of audio".to_string());
+    }
+    let (sr, bps) = parse_flac_streaminfo(&buf[..read_total])
+        .map(|(s, b)| (Some(s), Some(b)))
+        .unwrap_or((None, None));
+    Ok((final_url, sr, bps))
+}
+
+pub fn kouzu_resolve_stream(db: &LibraryDb, video_id: &str, prefer_saver: bool) -> Result<Value, String> {
+    let key = db
+        .get_setting("kouzu_api_key")?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Kouzu API key is not configured.".to_string())?;
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Err("Missing video ID for Kouzu stream.".to_string());
+    }
+    let meta_url = format!("https://{KOUZU_HOST}/api/v1/stream?id={}", percent_encode(vid));
+    let resp = agent()
+        .get(&meta_url)
+        .set("X-API-Key", &key)
+        .set("Authorization", &format!("Bearer {key}"))
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(401 | 403, _) => {
+                "Your Kouzu API key was rejected. Update it in Online Sources.".to_string()
+            }
+            ureq::Error::Status(429, _) => {
+                "Your Kouzu daily stream quota has been reached.".to_string()
+            }
+            ureq::Error::Status(404, _) => {
+                let vid_owned = vid.to_string();
+                let key_owned = key.clone();
+                let _ = std::thread::spawn(move || {
+                    let _ = agent()
+                        .get(&format!("https://{KOUZU_HOST}/api/v1/stream/add?id={}", percent_encode(&vid_owned)))
+                        .set("X-API-Key", &key_owned)
+                        .set("Authorization", &format!("Bearer {key_owned}"))
+                        .call();
+                });
+                "This track is not cached on Kouzu yet — queued for caching. Try again in a moment.".to_string()
+            }
+            ureq::Error::Status(code, _) => format!("Kouzu stream lookup failed (HTTP {code})."),
+            other => format!("Could not reach Kouzu: {other}"),
+        })?;
+    let body: Value = resp
+        .into_json()
+        .map_err(|e| format!("Invalid Kouzu stream JSON: {e}"))?;
+
+    let mut lossless_urls: Vec<String> = Vec::new();
+    let mut m4a_urls: Vec<String> = Vec::new();
+    let push_urls = |out: &mut Vec<String>, single: Option<&Value>, list: Option<&Value>| {
+        if let Some(u) = single.and_then(|v| v.as_str()).filter(|s| s.starts_with("https://")) {
+            out.push(u.to_string());
+        }
+        if let Some(arr) = list.and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(u) = item.as_str().filter(|s| s.starts_with("https://")) {
+                    let s = u.to_string();
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+    };
+    let avail_lossless = body.pointer("/available/lossless").and_then(|v| v.as_bool()).unwrap_or(true);
+    let avail_m4a = body.pointer("/available/m4a").and_then(|v| v.as_bool()).unwrap_or(true);
+    if avail_lossless {
+        push_urls(&mut lossless_urls, body.get("losslessUrl"), body.get("losslessUrls"));
+    }
+    if avail_m4a {
+        push_urls(&mut m4a_urls, body.get("m4aUrl"), body.get("m4aUrls"));
+    }
+    if lossless_urls.is_empty() && !prefer_saver {
+        let vid_owned = vid.to_string();
+        let key_owned = key.clone();
+        let _ = std::thread::spawn(move || {
+            let _ = agent()
+                .get(&format!("https://{KOUZU_HOST}/api/v1/stream/add?id={}", percent_encode(&vid_owned)))
+                .set("X-API-Key", &key_owned)
+                .set("Authorization", &format!("Bearer {key_owned}"))
+                .call();
+        });
+    }
+
+    let mut auth_headers = HashMap::new();
+    auth_headers.insert("X-API-Key".to_string(), key.clone());
+    auth_headers.insert("Authorization".to_string(), format!("Bearer {key}"));
+
+    let ordered: Vec<(String, bool)> = if prefer_saver {
+        m4a_urls.into_iter().map(|u| (u, false))
+            .chain(lossless_urls.into_iter().map(|u| (u, true)))
+            .collect()
+    } else {
+        lossless_urls.into_iter().map(|u| (u, true))
+            .chain(m4a_urls.into_iter().map(|u| (u, false)))
+            .collect()
+    };
+
+    if ordered.is_empty() {
+        return Err("Kouzu has no cached stream for this track yet — queued for caching.".to_string());
+    }
+
+    let mut last_err = String::from("No reachable Kouzu stream mirror.");
+    for (candidate, is_lossless) in ordered {
+        match probe_audio_head(&candidate, &auth_headers, Some(KOUZU_HOST)) {
+            Ok((final_url, sr, bps)) => {
+                let final_is_kouzu = url_host_lower(&final_url)
+                    .map(|h| h == KOUZU_HOST || h.ends_with(&format!(".{KOUZU_HOST}")))
+                    .unwrap_or(false);
+                let out_headers = if final_is_kouzu { auth_headers.clone() } else { HashMap::new() };
+                let codec = if is_lossless { "FLAC" } else { "AAC" };
+                let quality = if is_lossless {
+                    if sr.unwrap_or(0) > 48_000 || bps.unwrap_or(0) > 16 { "HI-RES" } else { "LOSSLESS" }
+                } else {
+                    "HIGH"
+                };
+                return Ok(json!({
+                    "stream_url": final_url,
+                    "headers": out_headers,
+                    "codec": codec,
+                    "quality": quality,
+                    "bitrate_kbps": if is_lossless { 1411 } else { 256 },
+                    "sample_rate_hz": sr,
+                    "bit_depth": bps
+                }));
+            }
+            Err(e) => { last_err = e; }
+        }
+    }
+    Err(format!("Kouzu stream unavailable: {last_err}"))
 }
 
 // --- Monochrome ---
@@ -332,27 +704,90 @@ pub fn monochrome_search(query: &str, limit: usize) -> Result<Vec<OnlineTrack>, 
             source_name: "Monochrome".to_string(),
             codec: "FLAC".to_string(),
             quality: "LOSSLESS".to_string(),
-            needs_stream_resolve: false,
+            needs_stream_resolve: true,
         });
     }
     Ok(out)
 }
 
+pub fn monochrome_resolve_stream(track_id: &str) -> Result<Value, String> {
+    let id = track_id.trim();
+    if id.is_empty() {
+        return Err("Missing Monochrome track ID.".to_string());
+    }
+    let url = format!("https://{MONOCHROME_HOST}{MONOCHROME_BASE}/track/{id}");
+    match probe_audio_head(&url, &HashMap::new(), None) {
+        Ok((final_url, sr, bps)) => Ok(json!({
+            "stream_url": final_url,
+            "headers": HashMap::<String, String>::new(),
+            "codec": "FLAC",
+            "quality": if sr.unwrap_or(0) > 48_000 || bps.unwrap_or(0) > 16 { "HI-RES" } else { "LOSSLESS" },
+            "sample_rate_hz": sr,
+            "bit_depth": bps
+        })),
+        Err(msg) if msg.contains("HTTP 401") => Err(
+            "Monochrome now requires Cloudflare Turnstile verification on monochrome.st and blocks third-party streaming and downloads."
+                .to_string(),
+        ),
+        Err(msg) => Err(format!("Monochrome stream unavailable: {msg}")),
+    }
+}
+
 // --- SoundCloud ---
 
 pub fn soundcloud_extract_client_id(content: &str) -> Option<String> {
-    for needle in ["client_id:\"", "\"client_id\":\"", "clientId:\""] {
-        let mut start = 0;
-        while let Some(pos) = content[start..].find(needle) {
-            let val_start = start + pos + needle.len();
-            if val_start + 32 <= content.len() {
-                let candidate = &content[val_start..val_start + 32];
-                if candidate.chars().all(|c| c.is_ascii_alphanumeric()) {
-                    return Some(candidate.to_string());
+    let is_id_byte = |b: u8| b.is_ascii_alphanumeric();
+    let bytes = content.as_bytes();
+    for key in ["client_id", "clientId"] {
+        let mut idx = 0;
+        while let Some(pos) = content[idx..].find(key) {
+            let mut p = idx + pos + key.len();
+            // skip optional closing quote and whitespace
+            while p < bytes.len() && (bytes[p] == b'"' || bytes[p] == b'\'' || bytes[p].is_ascii_whitespace()) {
+                p += 1;
+            }
+            if p < bytes.len() && bytes[p] == b':' {
+                p += 1;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p < bytes.len() && (bytes[p] == b'"' || bytes[p] == b'\'') {
+                    let quote = bytes[p];
+                    p += 1;
+                    let start = p;
+                    while p < bytes.len() && bytes[p] != quote {
+                        p += 1;
+                    }
+                    let len = p - start;
+                    if len == 32 && bytes[start..p].iter().all(|&b| is_id_byte(b)) {
+                        return Some(content[start..p].to_string());
+                    }
                 }
             }
-            start = val_start;
+            idx = idx + pos + key.len();
         }
+    }
+    // Hydration fallback: apiClient ... "id":"<32 alnum>"
+    let mut idx = 0;
+    while let Some(pos) = content[idx..].find("apiClient") {
+        let slice_start = idx + pos;
+        let slice_end = (slice_start + 800).min(content.len());
+        let window = &content[slice_start..slice_end];
+        if let Some(id_pos) = window.find("\"id\"") {
+            let mut p = slice_start + id_pos + 4;
+            while p < bytes.len() && (bytes[p] == b':' || bytes[p].is_ascii_whitespace()) {
+                p += 1;
+            }
+            if p < bytes.len() && bytes[p] == b'"' {
+                p += 1;
+                if p + 32 <= bytes.len() && bytes[p..p + 32].iter().all(|&b| is_id_byte(b)) {
+                    if p + 32 == bytes.len() || bytes[p + 32] == b'"' {
+                        return Some(content[p..p + 32].to_string());
+                    }
+                }
+            }
+        }
+        idx = slice_start + 9;
     }
     None
 }
@@ -399,7 +834,7 @@ fn soundcloud_client_id(fresh: bool) -> Result<String, String> {
         }
         idx = s + prefix.len();
     }
-    for asset in assets.into_iter().rev().take(12) {
+    for asset in assets.into_iter().rev().take(15) {
         if let Ok(resp) = agent().get(&asset).set("Range", "bytes=0-65535").call()
             && let Ok(js) = resp.into_string()
             && let Some(id) = soundcloud_extract_client_id(&js)
@@ -530,24 +965,546 @@ pub fn soundcloud_search(query: &str, limit: usize) -> Result<Vec<OnlineTrack>, 
     Err(last_err)
 }
 
+pub fn soundcloud_transcoding_rank(trans: &Value, allow_ogg_hls: bool) -> Option<(u8, bool, String, u32)> {
+    let url = trans.get("url").and_then(|v| v.as_str())?;
+    if !url.starts_with("https://api-v2.soundcloud.com/") && !url.starts_with("https://api.soundcloud.com/") {
+        return None;
+    }
+    if trans.get("snipped").and_then(|v| v.as_bool()) == Some(true) || url.contains("/preview/") {
+        return None;
+    }
+    let protocol = trans.pointer("/format/protocol").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    if protocol.starts_with("encrypted") || protocol.contains("ctr") || protocol.contains("cbc") {
+        return None;
+    }
+    let mime = trans.pointer("/format/mime_type").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    let preset = trans.get("preset").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    if mime.contains("mpegurl") && !protocol.contains("hls") {
+        return None;
+    }
+    let is_hls = protocol == "hls";
+    let is_ogg_opus = mime.contains("ogg") || mime.contains("opus") || mime.contains("vorbis") || preset.contains("opus");
+    if is_hls && is_ogg_opus && !allow_ogg_hls {
+        return None;
+    }
+    if protocol == "progressive" {
+        let codec = if mime.contains("mpeg") { "MP3" } else { "AAC" };
+        let br = if preset.contains("mp3_1") { 128 } else { 128 };
+        return Some((0, false, codec.to_string(), br));
+    }
+    if is_hls {
+        if preset.contains("aac_160") {
+            return Some((1, true, "AAC".to_string(), 160));
+        }
+        if mime.contains("mp4") || mime.contains("aac") || preset.contains("aac") {
+            return Some((2, true, "AAC".to_string(), 160));
+        }
+        if mime.contains("mpeg") || preset.contains("mp3") {
+            return Some((3, true, "MP3".to_string(), 128));
+        }
+        if is_ogg_opus {
+            return Some((4, true, "OPUS".to_string(), 64));
+        }
+        return Some((5, true, "AAC".to_string(), 128));
+    }
+    None
+}
+
+pub fn soundcloud_resolve_track(
+    track_id: &str,
+    transcoding_url_hint: Option<&str>,
+    allow_ogg_hls: bool,
+) -> Result<Value, String> {
+    let tid = track_id.trim();
+    if tid.is_empty() || !tid.chars().all(|c| c.is_ascii_digit()) {
+        if let Some(hint) = transcoding_url_hint {
+            let stream = soundcloud_resolve_stream(hint)?;
+            let is_hls = stream.contains(".m3u8");
+            return Ok(json!({
+                "stream_url": stream,
+                "codec": if is_hls { "AAC" } else { "MP3" },
+                "quality": "STANDARD",
+                "bitrate_kbps": 128,
+                "is_hls": is_hls,
+                "is_preview": false
+            }));
+        }
+        return Err("Invalid SoundCloud track ID.".to_string());
+    }
+
+    let mut last_err = String::from("SoundCloud track resolve failed.");
+    for attempt in 0..2 {
+        let cid = soundcloud_client_id(attempt == 1)?;
+        let track_url = format!(
+            "https://{SOUNDCLOUD_API_HOST}/tracks/{tid}?client_id={}",
+            percent_encode(&cid)
+        );
+        let track_val: Value = match agent().get(&track_url).set("Accept", "application/json").call() {
+            Ok(r) => r.into_json().map_err(|e| format!("Invalid SoundCloud track JSON: {e}"))?,
+            Err(ureq::Error::Status(401 | 403, _)) => {
+                *sc_cache().lock() = None;
+                last_err = "SoundCloud refused client key.".to_string();
+                continue;
+            }
+            Err(e) => return Err(format!("SoundCloud track lookup failed: {e}")),
+        };
+        let auth = track_val
+            .get("track_authorization")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let mut candidates: Vec<(u8, bool, String, u32, String)> = track_val
+            .pointer("/media/transcodings")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        let (rank, is_hls, codec, br) = soundcloud_transcoding_rank(t, allow_ogg_hls)?;
+                        let u = t.get("url")?.as_str()?.to_string();
+                        Some((rank, is_hls, codec, br, u))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        candidates.sort_by_key(|c| c.0);
+        if let Some((_, is_hls, codec, br, trans_url)) = candidates.into_iter().next() {
+            let sep = if trans_url.contains('?') { '&' } else { '?' };
+            let mut full = format!("{trans_url}{sep}client_id={}", percent_encode(&cid));
+            if !auth.is_empty() {
+                full.push_str("&track_authorization=");
+                full.push_str(&percent_encode(&auth));
+            }
+            match agent().get(&full).set("Accept", "application/json").call() {
+                Ok(r) => {
+                    let val: Value = r.into_json().map_err(|e| format!("Invalid SoundCloud resolve JSON: {e}"))?;
+                    if let Some(stream) = val.get("url").and_then(|v| v.as_str()).filter(|s| s.starts_with("https://")) {
+                        return Ok(json!({
+                            "stream_url": stream,
+                            "codec": codec,
+                            "quality": if br >= 160 { "HIGH" } else { "STANDARD" },
+                            "bitrate_kbps": br,
+                            "is_hls": is_hls || stream.contains(".m3u8"),
+                            "is_preview": false
+                        }));
+                    }
+                    last_err = "SoundCloud did not return a playable URL.".to_string();
+                }
+                Err(ureq::Error::Status(401 | 403, _)) => {
+                    *sc_cache().lock() = None;
+                    last_err = "SoundCloud refused transcoding authorization.".to_string();
+                    continue;
+                }
+                Err(e) => last_err = format!("SoundCloud stream resolve failed: {e}"),
+            }
+        } else {
+            last_err = "No compatible SoundCloud stream format available.".to_string();
+            break;
+        }
+    }
+    Err(last_err)
+}
+
 pub fn soundcloud_resolve_stream(transcoding_url: &str) -> Result<String, String> {
-    if !transcoding_url.starts_with("https://api-v2.soundcloud.com/") {
+    if !transcoding_url.starts_with("https://api-v2.soundcloud.com/")
+        && !transcoding_url.starts_with("https://api.soundcloud.com/")
+    {
         return Err("Invalid SoundCloud transcoding URL.".to_string());
     }
-    let cid = soundcloud_client_id(false)?;
-    let sep = if transcoding_url.contains('?') { '&' } else { '?' };
-    let url = format!("{transcoding_url}{sep}client_id={}", percent_encode(&cid));
-    let val: Value = agent()
-        .get(&url)
-        .call()
-        .map_err(|e| format!("SoundCloud stream resolve failed: {e}"))?
-        .into_json()
-        .map_err(|e| format!("Invalid SoundCloud resolve JSON: {e}"))?;
-    val.get("url")
-        .and_then(|v| v.as_str())
-        .filter(|s| s.starts_with("https://"))
-        .map(|s| s.to_string())
-        .ok_or_else(|| "SoundCloud did not return a playable URL.".to_string())
+    let mut last_err = String::from("SoundCloud stream resolve failed.");
+    for attempt in 0..2 {
+        let cid = soundcloud_client_id(attempt == 1)?;
+        let sep = if transcoding_url.contains('?') { '&' } else { '?' };
+        let url = format!("{transcoding_url}{sep}client_id={}", percent_encode(&cid));
+        match agent().get(&url).set("Accept", "application/json").call() {
+            Ok(resp) => {
+                let val: Value = resp
+                    .into_json()
+                    .map_err(|e| format!("Invalid SoundCloud resolve JSON: {e}"))?;
+                return val
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| s.starts_with("https://"))
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| "SoundCloud did not return a playable URL.".to_string());
+            }
+            Err(ureq::Error::Status(401 | 403, _)) => {
+                *sc_cache().lock() = None;
+                last_err = "SoundCloud refused the client key.".to_string();
+            }
+            Err(e) => return Err(format!("SoundCloud stream resolve failed: {e}")),
+        }
+    }
+    Err(last_err)
+}
+
+// --- YouTube Music Session & Stream Resolver ---
+
+fn parse_cookie_map(cookies_json: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let trimmed = cookies_json.trim();
+    if trimmed.is_empty() {
+        return map;
+    }
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                if !k.trim().is_empty() && !s.is_empty() {
+                    map.insert(k.trim().to_string(), s.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+fn build_sapisidhash(cookies: &HashMap<String, String>) -> Option<String> {
+    let ts = Utc::now().timestamp();
+    let origin = "https://music.youtube.com";
+    let mut parts = Vec::new();
+    if let Some(val) = cookies.get("SAPISID").or_else(|| cookies.get("__Secure-3PAPISID")).or_else(|| cookies.get("__Secure-1PAPISID")) {
+        parts.push(format!("SAPISIDHASH {ts}_{}", sha1_hex(format!("{ts} {val} {origin}").as_bytes())));
+    }
+    if let Some(val) = cookies.get("__Secure-1PAPISID") {
+        parts.push(format!("SAPISID1PHASH {ts}_{}", sha1_hex(format!("{ts} {val} {origin}").as_bytes())));
+    }
+    if let Some(val) = cookies.get("__Secure-3PAPISID") {
+        parts.push(format!("SAPISID3PHASH {ts}_{}", sha1_hex(format!("{ts} {val} {origin}").as_bytes())));
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" ")) }
+}
+
+pub fn ytm_get_session(db: &LibraryDb) -> Result<Value, String> {
+    let cookies_json = db.get_setting("ytm_cookies_json")?.unwrap_or_default();
+    let visitor_data = db.get_setting("ytm_visitor_data")?.unwrap_or_default();
+    let client_version = db.get_setting("ytm_client_version")?.unwrap_or_default();
+    let mut map = parse_cookie_map(&cookies_json);
+    if !map.contains_key("SAPISID") {
+        if let Some(fb) = map.get("__Secure-3PAPISID").or_else(|| map.get("__Secure-1PAPISID")).cloned() {
+            map.insert("SAPISID".to_string(), fb);
+        }
+    }
+    let cookie_header = map
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Ok(json!({
+        "connected": !map.is_empty(),
+        "cookies_json": cookies_json,
+        "cookie_header": cookie_header,
+        "visitor_data": visitor_data,
+        "client_version": if client_version.is_empty() { YTM_DEFAULT_CLIENT_VERSION } else { &client_version }
+    }))
+}
+
+fn decode_query_map(query: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            out.insert(k.to_string(), percent_decode(v));
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(val) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn solve_youtube_challenges(
+    player_js: &str,
+    sigs: &[String],
+    ns: &[String],
+) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    let bootstrap = include_str!("../../../../assets/youtube/sandbox.js");
+    let code = format!(
+        "{}\nObject.assign(globalThis,lib);\n{}\nregisterExtension({{solve: input => jsc(input)}});",
+        include_str!("../../../../assets/youtube/yt.solver.lib.min.js"),
+        include_str!("../../../../assets/youtube/yt.solver.core.min.js")
+    );
+    let host: morneye::Host = std::sync::Arc::new(|_, _| Box::pin(async { "null".to_string() }));
+    let engine = morneye::Engine::start(code, bootstrap.into(), r#"{"heapMb":256}"#.into(), host)?;
+    let mut requests = Vec::new();
+    if !sigs.is_empty() {
+        requests.push(json!({ "type": "sig", "challenges": sigs }));
+    }
+    if !ns.is_empty() {
+        requests.push(json!({ "type": "n", "challenges": ns }));
+    }
+    let input = json!([{
+        "type": "player",
+        "player": player_js,
+        "requests": requests
+    }]);
+    let raw = futures::executor::block_on(engine.invoke("solve".into(), input.to_string(), 15_000))?;
+    engine.close();
+    let parsed: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let mut sig_map = HashMap::new();
+    let mut n_map = HashMap::new();
+    if let Some(resps) = parsed.get("responses").and_then(|v| v.as_array()) {
+        let mut r_idx = 0;
+        if !sigs.is_empty() {
+            if let Some(data) = resps.get(r_idx).and_then(|r| r.get("data")).and_then(|d| d.as_object()) {
+                for (k, v) in data {
+                    if let Some(s) = v.as_str() {
+                        sig_map.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            r_idx += 1;
+        }
+        if !ns.is_empty() {
+            if let Some(data) = resps.get(r_idx).and_then(|r| r.get("data")).and_then(|d| d.as_object()) {
+                for (k, v) in data {
+                    if let Some(s) = v.as_str() {
+                        n_map.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok((sig_map, n_map))
+}
+
+fn fetch_yt_player_js_url(video_id: &str) -> Option<String> {
+    let url = format!("https://music.youtube.com/embed/{video_id}");
+    let html = agent().get(&url).call().ok()?.into_string().ok()?;
+    let marker = "/s/player/";
+    let start = html.find(marker)?;
+    let rest = &html[start..];
+    let end = rest.find(".js")? + 3;
+    let path = &rest[..end];
+    if path.contains('"') || path.contains('\'') {
+        return None;
+    }
+    Some(format!("https://www.youtube.com{path}"))
+}
+
+fn extract_n_param(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some(val) = pair.strip_prefix("n=") {
+            return Some(percent_decode(val));
+        }
+    }
+    None
+}
+
+fn replace_query_param(url: &str, key: &str, value: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return format!("{url}?{key}={}", percent_encode(value));
+    };
+    let mut found = false;
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|p| {
+            if let Some((k, _)) = p.split_once('=') {
+                if k == key {
+                    found = true;
+                    return format!("{key}={}", percent_encode(value));
+                }
+            }
+            p.to_string()
+        })
+        .collect();
+    if found {
+        format!("{base}?{}", parts.join("&"))
+    } else {
+        format!("{base}?{}&{key}={}", parts.join("&"), percent_encode(value))
+    }
+}
+
+pub fn ytm_resolve_stream(db: &LibraryDb, video_id: &str, prefer_mp4_only: bool) -> Result<Value, String> {
+    let vid = video_id.trim();
+    if vid.len() != 11 || !vid.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err("Invalid YouTube video ID.".to_string());
+    }
+    let cookies_json = db.get_setting("ytm_cookies_json").ok().flatten().unwrap_or_default();
+    let visitor_data = db.get_setting("ytm_visitor_data").ok().flatten().unwrap_or_default();
+    let saved_client_ver = db.get_setting("ytm_client_version").ok().flatten().unwrap_or_default();
+    let web_ver = if saved_client_ver.is_empty() { YTM_DEFAULT_CLIENT_VERSION } else { &saved_client_ver };
+    let cookies = parse_cookie_map(&cookies_json);
+
+    let clients: Vec<(&str, &str, &str, &str, bool)> = vec![
+        ("ANDROID_VR", "28", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip", false),
+        ("IOS", "5", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", false),
+        ("ANDROID", "3", "20.10.38", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip", false),
+        ("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "85", "2.0", "Mozilla/5.0 (SmartHub; SMART-TV; U; Linux/SmartTV) AppleWebKit/538.1", false),
+        ("WEB_REMIX", "67", web_ver, BROWSER_UA, !cookies.is_empty()),
+    ];
+
+    let mut player_js_cache: Option<String> = None;
+    let mut last_err = String::from("No playable YouTube audio stream found.");
+
+    for (client_name, client_id, client_ver, ua, use_auth) in clients {
+        let mut client_obj = json!({
+            "clientName": client_name,
+            "clientVersion": client_ver,
+            "hl": "en",
+            "gl": "US"
+        });
+        if client_name == "ANDROID_VR" {
+            client_obj["osName"] = json!("Android");
+            client_obj["osVersion"] = json!("12");
+            client_obj["deviceMake"] = json!("Oculus");
+            client_obj["deviceModel"] = json!("Quest 3");
+        } else if client_name == "IOS" {
+            client_obj["deviceMake"] = json!("Apple");
+            client_obj["deviceModel"] = json!("iPhone16,2");
+            client_obj["osName"] = json!("iPhone");
+            client_obj["osVersion"] = json!("18.3.2.22D82");
+        }
+        if !visitor_data.is_empty() {
+            client_obj["visitorData"] = json!(visitor_data);
+        }
+        let body = json!({
+            "context": { "client": client_obj },
+            "videoId": vid,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let endpoint = if client_name == "WEB_REMIX" {
+            "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+        } else {
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+        };
+        let mut req = agent()
+            .post(endpoint)
+            .set("User-Agent", ua)
+            .set("X-YouTube-Client-Name", client_id)
+            .set("X-YouTube-Client-Version", client_ver)
+            .set("Origin", if client_name == "WEB_REMIX" { "https://music.youtube.com" } else { "https://www.youtube.com" });
+        if !visitor_data.is_empty() {
+            req = req.set("X-Goog-Visitor-Id", &visitor_data);
+        }
+        if use_auth {
+            let cookie_str = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+            req = req.set("Cookie", &cookie_str);
+            if let Some(auth) = build_sapisidhash(&cookies) {
+                req = req.set("Authorization", &auth);
+            }
+        }
+        let resp_json: Value = match req.send_json(body) {
+            Ok(r) => match r.into_json() {
+                Ok(v) => v,
+                Err(e) => { last_err = e.to_string(); continue; }
+            },
+            Err(e) => { last_err = e.to_string(); continue; }
+        };
+        let status = resp_json.pointer("/playabilityStatus/status").and_then(|v| v.as_str()).unwrap_or("");
+        if status != "OK" {
+            let reason = resp_json.pointer("/playabilityStatus/reason").and_then(|v| v.as_str()).unwrap_or(status);
+            last_err = format!("{client_name}: {reason}");
+            continue;
+        }
+        let formats = match resp_json.pointer("/streamingData/adaptiveFormats").and_then(|v| v.as_array()) {
+            Some(a) => a,
+            None => continue,
+        };
+        let mut audio_formats: Vec<&Value> = formats
+            .iter()
+            .filter(|f| {
+                let mime = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                if !mime.starts_with("audio/") { return false; }
+                if prefer_mp4_only && !mime.starts_with("audio/mp4") { return false; }
+                f.get("url").is_some() || f.get("signatureCipher").is_some() || f.get("cipher").is_some()
+            })
+            .collect();
+        audio_formats.sort_by(|a, b| {
+            let a_mp4 = a.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").starts_with("audio/mp4");
+            let b_mp4 = b.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").starts_with("audio/mp4");
+            let a_br = a.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+            let b_br = b.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+            if prefer_mp4_only {
+                b_br.cmp(&a_br)
+            } else {
+                b_br.cmp(&a_br).then_with(|| b_mp4.cmp(&a_mp4))
+            }
+        });
+
+        for fmt in audio_formats.into_iter().take(3) {
+            let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("audio/mp4").to_string();
+            let bitrate_bps = fmt.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(128_000);
+            let content_length = fmt.get("contentLength").and_then(|v| v.as_str()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            let (mut stream_url, sig_s, sig_sp) = if let Some(u) = fmt.get("url").and_then(|v| v.as_str()) {
+                (u.to_string(), None, None)
+            } else if let Some(cipher) = fmt.get("signatureCipher").or_else(|| fmt.get("cipher")).and_then(|v| v.as_str()) {
+                let map = decode_query_map(cipher);
+                let Some(base_u) = map.get("url").cloned() else { continue };
+                let s = map.get("s").cloned();
+                let sp = map.get("sp").cloned().unwrap_or_else(|| "signature".to_string());
+                (base_u, s, Some(sp))
+            } else {
+                continue;
+            };
+
+            let n_val = extract_n_param(&stream_url);
+            if sig_s.is_some() || n_val.is_some() {
+                if player_js_cache.is_none() {
+                    if let Some(js_url) = fetch_yt_player_js_url(vid) {
+                        player_js_cache = agent().get(&js_url).call().ok().and_then(|r| r.into_string().ok());
+                    }
+                }
+                if let Some(ref player_js) = player_js_cache {
+                    let sigs: Vec<String> = sig_s.iter().cloned().collect();
+                    let ns: Vec<String> = n_val.iter().cloned().collect();
+                    if let Ok((sig_map, n_map)) = solve_youtube_challenges(player_js, &sigs, &ns) {
+                        if let (Some(orig_s), Some(sp)) = (&sig_s, &sig_sp) {
+                            if let Some(dec) = sig_map.get(orig_s) {
+                                stream_url = replace_query_param(&stream_url, sp, dec);
+                            }
+                        }
+                        if let Some(orig_n) = &n_val {
+                            if let Some(dec) = n_map.get(orig_n) {
+                                stream_url = replace_query_param(&stream_url, "n", dec);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut out_headers = HashMap::new();
+            out_headers.insert("User-Agent".to_string(), ua.to_string());
+            if client_name == "WEB_REMIX" {
+                out_headers.insert("Origin".to_string(), "https://music.youtube.com".to_string());
+                out_headers.insert("Referer".to_string(), "https://music.youtube.com/".to_string());
+            } else if client_name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
+                out_headers.insert("Origin".to_string(), "https://www.youtube.com".to_string());
+                out_headers.insert("Referer".to_string(), "https://www.youtube.com/".to_string());
+            }
+            if probe_audio_head(&stream_url, &out_headers, None).is_ok() {
+                let codec = if mime.starts_with("audio/mp4") { "AAC" } else { "OPUS" };
+                return Ok(json!({
+                    "stream_url": stream_url,
+                    "headers": out_headers,
+                    "codec": codec,
+                    "bitrate_kbps": (bitrate_bps / 1000).max(64),
+                    "content_length": content_length,
+                    "client_name": client_name
+                }));
+            }
+        }
+    }
+    Err(last_err)
 }
 
 // --- YouTube Music Guest Catalogue ---
@@ -561,7 +1518,7 @@ pub fn ytm_guest_search(query: &str, limit: usize) -> Result<Vec<OnlineTrack>, S
         "context": {
             "client": {
                 "clientName": "WEB_REMIX",
-                "clientVersion": "1.20250101.01.00",
+                "clientVersion": YTM_DEFAULT_CLIENT_VERSION,
                 "hl": "en",
                 "gl": "US"
             }
@@ -573,7 +1530,7 @@ pub fn ytm_guest_search(query: &str, limit: usize) -> Result<Vec<OnlineTrack>, S
         .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
         .set("Origin", "https://music.youtube.com")
         .set("X-YouTube-Client-Name", "67")
-        .set("X-YouTube-Client-Version", "1.20250101.01.00")
+        .set("X-YouTube-Client-Version", YTM_DEFAULT_CLIENT_VERSION)
         .send_json(payload)
         .map_err(|e| format!("YouTube Music catalogue error: {e}"))?;
     let root: Value = resp
@@ -705,19 +1662,34 @@ fn parse_mm_ss(s: &str) -> Option<i64> {
 
 // --- HTTP Music Add-ons (HTTPS manifest.json protocol) ---
 
-fn sign_addon_headers(signing_key: &str, method: &str, path: &str) -> Vec<(String, String)> {
-    if signing_key.is_empty() {
-        return vec![];
+fn extract_addon_token_from_url(url: &str) -> String {
+    let path = url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or("");
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    for pair in segs.windows(2) {
+        if pair[0] == "a" && !pair[1].is_empty() {
+            return pair[1].to_string();
+        }
     }
-    let ts = Utc::now().timestamp().to_string();
-    let sig = hmac_sha256_hex(
-        signing_key.as_bytes(),
-        format!("{method}\n{path}\n{ts}").as_bytes(),
-    );
-    vec![
-        ("X-Timestamp".to_string(), ts),
-        ("X-Signature".to_string(), sig),
-    ]
+    String::new()
+}
+
+pub fn sign_addon_headers(signing_key: &str, token: &str, method: &str, full_path: &str) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    if !signing_key.is_empty() {
+        let ts = Utc::now().timestamp().to_string();
+        let canonical = format!("{ts}\n{}\n{full_path}\n{token}", method.to_ascii_uppercase());
+        let sig = hmac_sha256_hex(signing_key.as_bytes(), canonical.as_bytes());
+        headers.push(("X-LW-TS".to_string(), ts));
+        headers.push(("X-LW-Sign".to_string(), sig));
+        headers.push(("X-LW-Intent".to_string(), "lokal-stream".to_string()));
+    }
+    if !token.is_empty() {
+        headers.push(("Authorization".to_string(), format!("Bearer {token}")));
+    }
+    headers
 }
 
 pub fn http_addon_add(
@@ -739,8 +1711,9 @@ pub fn http_addon_add(
         .split_once("://")
         .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
         .unwrap_or("/manifest.json");
+    let token = extract_addon_token_from_url(&manifest_url);
     let mut req = agent().get(&manifest_url).set("Accept", "application/json");
-    for (k, v) in sign_addon_headers(signing_key.trim(), "GET", path_part) {
+    for (k, v) in sign_addon_headers(signing_key.trim(), &token, "GET", path_part) {
         req = req.set(&k, &v);
     }
     let resp = req
@@ -781,24 +1754,33 @@ pub fn http_addons_search(
     let addons = db.list_http_addons()?;
     let mut out = Vec::new();
     for addon in addons.into_iter().filter(|a| a.enabled) {
-        let search_path = format!("/search?q={}&limit={}", percent_encode(text), limit.clamp(1, 25));
-        let url = format!("{}{search_path}", addon.endpoint.trim_end_matches('/'));
+        let endpoint = addon.endpoint.trim_end_matches('/');
+        let base_path = endpoint
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+            .unwrap_or("");
+        let search_path_no_q = format!("{base_path}/search");
+        let url = format!("{endpoint}/search?q={}&limit={}", percent_encode(text), limit.clamp(1, 25));
+        let token = extract_addon_token_from_url(endpoint);
         let mut req = agent().get(&url).set("Accept", "application/json");
-        for (k, v) in sign_addon_headers(&addon.signing_key, "GET", "/search") {
+        for (k, v) in sign_addon_headers(&addon.signing_key, &token, "GET", &search_path_no_q) {
             req = req.set(&k, &v);
         }
         let Ok(resp) = req.call() else { continue };
         let Ok(val) = resp.into_json::<Value>() else { continue };
         let items = val
             .get("tracks")
+            .or_else(|| val.pointer("/data/tracks"))
             .or_else(|| val.get("results"))
             .or_else(|| val.get("items"))
+            .or_else(|| val.get("data"))
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
         for item in items.into_iter().take(limit) {
-            let id = match item.get("id").and_then(|v| v.as_str()) {
-                Some(s) if !s.is_empty() => s.to_string(),
+            let id = match item.get("id") {
+                Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+                Some(Value::Number(n)) => n.to_string(),
                 _ => continue,
             };
             let title = match item.get("title").and_then(|v| v.as_str()) {
@@ -807,11 +1789,13 @@ pub fn http_addons_search(
             };
             let artist = item
                 .get("artist")
+                .or_else(|| item.get("artistName"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("Unknown Artist")
                 .to_string();
             let album = item
                 .get("album")
+                .or_else(|| item.get("albumTitle"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
@@ -827,23 +1811,21 @@ pub fn http_addons_search(
                 });
             let artwork = item
                 .get("artwork")
+                .or_else(|| item.get("artworkURL"))
+                .or_else(|| item.get("artworkUrl"))
+                .or_else(|| item.get("albumArtworkURL"))
                 .or_else(|| item.get("cover"))
                 .and_then(|v| v.as_str())
                 .filter(|s| s.starts_with("https://"))
                 .map(|s| s.to_string());
             let stream_url = item
                 .get("streamUrl")
+                .or_else(|| item.get("streamURL"))
                 .or_else(|| item.get("stream_url"))
                 .and_then(|v| v.as_str())
                 .filter(|s| s.starts_with("https://"))
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}/stream/{}",
-                        addon.endpoint.trim_end_matches('/'),
-                        percent_encode(&id)
-                    )
-                });
+                .unwrap_or_else(|| format!("{endpoint}/stream/{}", percent_encode(&id)));
             out.push(OnlineTrack {
                 id,
                 title,
@@ -865,11 +1847,129 @@ pub fn http_addons_search(
                     .and_then(|v| v.as_str())
                     .unwrap_or("LOSSLESS")
                     .to_string(),
-                needs_stream_resolve: false,
+                needs_stream_resolve: true,
             });
         }
     }
     Ok(out)
+}
+
+pub fn http_addon_resolve_stream(
+    db: &LibraryDb,
+    addon_id: &str,
+    track_id: &str,
+    cache_dir: Option<&str>,
+) -> Result<Value, String> {
+    let clean_id = addon_id.strip_prefix("http:").unwrap_or(addon_id);
+    let addon = db
+        .list_http_addons()?
+        .into_iter()
+        .find(|a| a.id == clean_id)
+        .ok_or_else(|| "HTTP add-on not found.".to_string())?;
+    let endpoint = addon.endpoint.trim_end_matches('/');
+    let base_path = endpoint
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or("");
+    let encoded_tid = percent_encode(track_id.trim());
+    let full_path = format!("{base_path}/stream/{encoded_tid}");
+    let url = format!("{endpoint}/stream/{encoded_tid}");
+    let token = extract_addon_token_from_url(endpoint);
+    let mut req = agent().get(&url).set("Accept", "application/json");
+    for (k, v) in sign_addon_headers(&addon.signing_key, &token, "GET", &full_path) {
+        req = req.set(&k, &v);
+    }
+    let root: Value = req
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("{} stream lookup failed (HTTP {code}).", addon.label),
+            other => format!("Could not reach {}: {other}", addon.label),
+        })?
+        .into_json()
+        .map_err(|e| format!("Invalid {} stream JSON: {e}", addon.label))?;
+    let obj = root
+        .get("stream")
+        .or_else(|| root.get("data"))
+        .unwrap_or(&root);
+
+    // Hybrid-v1 CENC decrypted local assembly
+    if let Some(hybrid) = obj.get("hybrid") {
+        let dir = cache_dir
+            .filter(|d| !d.trim().is_empty())
+            .ok_or_else(|| "Cache directory required for hybrid CENC stream.".to_string())?;
+        let cdn_url = hybrid.get("cdnUrl").and_then(|v| v.as_str()).filter(|s| s.starts_with("https://"))
+            .ok_or_else(|| "Hybrid stream missing cdnUrl.".to_string())?;
+        let key_hex = hybrid.get("key").and_then(|v| v.as_str())
+            .ok_or_else(|| "Hybrid stream missing key.".to_string())?;
+        let key_bytes = hex_decode(key_hex).ok_or_else(|| "Hybrid stream has invalid hex key.".to_string())?;
+        let init_range = hybrid.get("initRange").and_then(|v| v.as_str()).unwrap_or("");
+        let mut out_bytes = Vec::new();
+        let fetch_range = |r: &str| -> Result<Vec<u8>, String> {
+            let resp = agent().get(cdn_url).set("Range", &format!("bytes={r}")).call()
+                .map_err(|e| format!("Hybrid segment fetch failed: {e}"))?;
+            let mut b = Vec::new();
+            std::io::Read::read_to_end(&mut resp.into_reader(), &mut b).map_err(|e| e.to_string())?;
+            Ok(b)
+        };
+        if !init_range.is_empty() {
+            out_bytes.extend_from_slice(&fetch_range(init_range)?);
+        }
+        let iv_const = hybrid.get("constantIv").and_then(|v| v.as_str()).and_then(hex_decode);
+        if let Some(ranges) = hybrid.get("ranges").and_then(|v| v.as_array()) {
+            for (idx, seg) in ranges.iter().enumerate() {
+                if let Some(r_str) = seg.as_str() {
+                    let raw = fetch_range(r_str)?;
+                    let mut iv = iv_const.clone().unwrap_or_else(|| {
+                        let mut v = vec![0u8; 16];
+                        v[8..16].copy_from_slice(&(idx as u64).to_be_bytes());
+                        v
+                    });
+                    if iv.len() < 16 {
+                        iv.resize(16, 0);
+                    }
+                    let dec = morneye_crypto::transform(&raw, "aes", "ctr", &key_bytes, &iv[..16], false, true)?;
+                    out_bytes.extend_from_slice(&dec);
+                }
+            }
+        }
+        let _ = std::fs::create_dir_all(dir);
+        let out_path = format!("{}/addon_{}_{}.m4a", dir.trim_end_matches('/'), clean_id, track_id.trim());
+        std::fs::write(&out_path, &out_bytes).map_err(|e| format!("Failed writing decrypted stream: {e}"))?;
+        return Ok(json!({
+            "stream_url": format!("file://{out_path}"),
+            "headers": HashMap::<String, String>::new(),
+            "codec": obj.get("codec").and_then(|v| v.as_str()).unwrap_or("AAC"),
+            "quality": obj.get("quality").and_then(|v| v.as_str()).unwrap_or("HIGH"),
+            "is_dash": false,
+            "is_hls": false
+        }));
+    }
+
+    // Direct URL or DASH MPD
+    let direct_url = ["url", "directUrl", "streamUrl", "streamURL", "downloadUrl", "mediaUrl"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(|v| v.as_str()).filter(|s| s.starts_with("https://") || s.starts_with("http://")));
+    if let Some(u) = direct_url {
+        let is_dash = u.contains(".mpd") || obj.get("manifestXml").is_some();
+        let is_hls = u.contains(".m3u8");
+        let mut out_headers = HashMap::new();
+        if let Some(hmap) = obj.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in hmap {
+                if let Some(s) = v.as_str() {
+                    out_headers.insert(k.clone(), s.to_string());
+                }
+            }
+        }
+        return Ok(json!({
+            "stream_url": u,
+            "headers": out_headers,
+            "codec": obj.get("codec").and_then(|v| v.as_str()).unwrap_or("FLAC"),
+            "quality": obj.get("quality").and_then(|v| v.as_str()).unwrap_or("LOSSLESS"),
+            "is_dash": is_dash,
+            "is_hls": is_hls
+        }));
+    }
+    Err(format!("{} did not return a playable stream URL.", addon.label))
 }
 
 // --- Unified Online Search ---
@@ -1377,77 +2477,185 @@ fn extract_xml_hrefs(xml: &str) -> Vec<String> {
     out
 }
 
-// --- Internet Radio ---
+// --- Internet Radio (1:1 Flutter RadioBrowser) ---
+
+fn is_lossless_radio_codec(codec: &str) -> bool {
+    matches!(codec.trim().to_ascii_uppercase().as_str(), "FLAC" | "ALAC" | "WAV" | "PCM")
+}
+
+fn fetch_radio_mirror(query_string: &str) -> Result<Vec<Value>, String> {
+    let mut last_err = String::from("All Radio Browser mirrors failed.");
+    for mirror in RADIO_BROWSER_MIRRORS {
+        let url = format!("{mirror}?{query_string}");
+        match agent()
+            .get(&url)
+            .set("Accept", "application/json")
+            .set("User-Agent", "Lokal-Stations/1.0")
+            .call()
+        {
+            Ok(resp) => match resp.into_json::<Vec<Value>>() {
+                Ok(arr) => return Ok(arr),
+                Err(e) => last_err = format!("Invalid radio JSON: {e}"),
+            },
+            Err(e) => last_err = format!("Radio mirror error: {e}"),
+        }
+    }
+    Err(last_err)
+}
+
+fn parse_radio_station(s: &Value) -> Option<RadioStation> {
+    let check_ok = match s.get("lastcheckok") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_u64() != Some(0),
+        Some(Value::String(str_v)) => str_v != "0" && !str_v.eq_ignore_ascii_case("false"),
+        _ => true,
+    };
+    if !check_ok {
+        return None;
+    }
+    let name = s.get("name").and_then(|v| v.as_str())?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let stream = s
+        .get("url_resolved")
+        .or_else(|| s.get("url"))
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_string();
+    if !stream.starts_with("http://") && !stream.starts_with("https://") {
+        return None;
+    }
+    let uuid = s.get("stationuuid").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if uuid.is_empty() {
+        return None;
+    }
+    let codec = s.get("codec").and_then(|v| v.as_str()).unwrap_or("MP3").trim().to_ascii_uppercase();
+    let bitrate_kbps = s.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let is_lossless = is_lossless_radio_codec(&codec);
+    if !is_lossless && bitrate_kbps < RADIO_MIN_LOSSY_KBPS {
+        return None;
+    }
+    let country_code = s.get("countrycode").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_uppercase();
+    Some(RadioStation {
+        id: format!("rb:{uuid}"),
+        name: name.to_string(),
+        url: stream,
+        codec: if codec.is_empty() { "MP3".to_string() } else { codec },
+        bitrate_kbps,
+        country: s.get("country").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        country_code,
+        tags: s.get("tags").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        favicon: s
+            .get("favicon")
+            .and_then(|v| v.as_str())
+            .filter(|f| f.starts_with("https://"))
+            .map(|f| f.to_string()),
+        is_lossless,
+    })
+}
+
+pub fn merge_and_sort_radio_stations(raw: Vec<RadioStation>, lossless_only: bool) -> Vec<RadioStation> {
+    let mut seen_id = HashSet::new();
+    let mut seen_url = HashSet::new();
+    let mut seen_key = HashSet::new();
+    let mut out = Vec::new();
+    for st in raw {
+        if lossless_only && !st.is_lossless {
+            continue;
+        }
+        let norm_url = st.url.to_ascii_lowercase();
+        let norm_title: String = st.name.to_ascii_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let key = format!("{}:{norm_title}", st.country_code);
+        if !seen_id.insert(st.id.clone()) || !seen_url.insert(norm_url) || (!norm_title.is_empty() && !seen_key.insert(key)) {
+            continue;
+        }
+        out.push(st);
+    }
+    out.sort_by(|a, b| {
+        b.is_lossless
+            .cmp(&a.is_lossless)
+            .then_with(|| b.bitrate_kbps.cmp(&a.bitrate_kbps))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    out
+}
+
+pub fn radio_search_filtered(
+    query: &str,
+    country_code: &str,
+    tag: &str,
+    offset: usize,
+    limit: usize,
+    lossless_only: bool,
+) -> Result<Vec<RadioStation>, String> {
+    let safe_limit = limit.clamp(1, 80);
+    let safe_offset = offset.min(20_000);
+    let mut params = vec![
+        "hidebroken=true".to_string(),
+        "order=clickcount".to_string(),
+        "reverse=true".to_string(),
+        format!("offset={safe_offset}"),
+    ];
+    let q = query.trim();
+    if !q.is_empty() {
+        let clipped: String = q.chars().take(80).collect();
+        params.push(format!("name={}", percent_encode(&clipped)));
+    }
+    let cc = country_code.trim().to_ascii_uppercase();
+    if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()) {
+        params.push(format!("countrycode={cc}"));
+    }
+    let t = tag.trim();
+    if !t.is_empty() {
+        params.push(format!("tag={}", percent_encode(t)));
+    }
+
+    let mut primary_params = params.clone();
+    primary_params.push(format!("limit={safe_limit}"));
+    primary_params.push(if lossless_only {
+        "codec=FLAC".to_string()
+    } else {
+        format!("bitrateMin={RADIO_MIN_LOSSY_KBPS}")
+    });
+    let mut collected: Vec<RadioStation> = fetch_radio_mirror(&primary_params.join("&"))?
+        .iter()
+        .filter_map(parse_radio_station)
+        .collect();
+
+    if safe_offset == 0 && !lossless_only {
+        let mut flac_params = params;
+        flac_params.push("limit=25".to_string());
+        flac_params.push("codec=FLAC".to_string());
+        if let Ok(extra) = fetch_radio_mirror(&flac_params.join("&")) {
+            collected.extend(extra.iter().filter_map(parse_radio_station));
+        }
+    }
+    Ok(merge_and_sort_radio_stations(collected, lossless_only))
+}
 
 pub fn radio_search(query: &str, limit: usize) -> Result<Vec<RadioStation>, String> {
-    let q = query.trim();
-    let url = if q.is_empty() {
-        format!(
-            "{RADIO_BROWSER_BASE}?hidebroken=true&bitrateMin=128&order=clickcount&reverse=true&limit={}",
-            limit.clamp(1, 50)
-        )
+    radio_search_filtered(query, "", "", 0, limit, false)
+}
+
+pub fn radio_favorites_list(db: &LibraryDb) -> Result<Vec<RadioStation>, String> {
+    let raw = db.get_setting("radio_favorites_v1")?.unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub fn radio_favorite_toggle(db: &LibraryDb, station: RadioStation) -> Result<Vec<RadioStation>, String> {
+    let mut favs = radio_favorites_list(db)?;
+    if let Some(pos) = favs.iter().position(|s| s.id == station.id || s.url == station.url) {
+        favs.remove(pos);
     } else {
-        format!(
-            "{RADIO_BROWSER_BASE}?name={}&hidebroken=true&bitrateMin=128&order=votes&reverse=true&limit={}",
-            percent_encode(q),
-            limit.clamp(1, 50)
-        )
-    };
-    let arr: Vec<Value> = agent()
-        .get(&url)
-        .set("User-Agent", "LokalNative/3.1")
-        .call()
-        .map_err(|e| format!("Radio search failed: {e}"))?
-        .into_json()
-        .map_err(|e| format!("Invalid radio JSON: {e}"))?;
-    Ok(arr
-        .into_iter()
-        .filter_map(|s| {
-            let stream = s
-                .get("url_resolved")
-                .or_else(|| s.get("url"))
-                .and_then(|v| v.as_str())?
-                .to_string();
-            if !stream.starts_with("http://") && !stream.starts_with("https://") {
-                return None;
-            }
-            Some(RadioStation {
-                id: s
-                    .get("stationuuid")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&stream)
-                    .to_string(),
-                name: s
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Radio Station")
-                    .trim()
-                    .to_string(),
-                url: stream,
-                codec: s
-                    .get("codec")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("MP3")
-                    .to_string(),
-                bitrate_kbps: s.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                country: s
-                    .get("country")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                tags: s
-                    .get("tags")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                favicon: s
-                    .get("favicon")
-                    .and_then(|v| v.as_str())
-                    .filter(|f| f.starts_with("https://"))
-                    .map(|f| f.to_string()),
-            })
-        })
-        .collect())
+        favs.insert(0, station);
+    }
+    let json_str = serde_json::to_string(&favs).map_err(|e| e.to_string())?;
+    db.set_setting("radio_favorites_v1", &json_str)?;
+    Ok(favs)
 }
 
 #[cfg(test)]
@@ -1515,5 +2723,70 @@ mod tests {
         assert_eq!(db.list_network_servers().unwrap().len(), 1);
         db.delete_network_server(&srv.id).unwrap();
         assert!(db.list_network_servers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn soundcloud_extended_client_id_and_ranking() {
+        let js = r#"window.__sc_hydration=[{"hydratable":"apiClient","data":{"id":"abcdef0123456789abcdef0123456789"}}];"#;
+        assert_eq!(
+            soundcloud_extract_client_id(js).as_deref(),
+            Some("abcdef0123456789abcdef0123456789")
+        );
+        let opus_hls = json!({
+            "url": "https://api-v2.soundcloud.com/media/1/stream/hls",
+            "format": { "protocol": "hls", "mime_type": "audio/ogg; codecs=\"opus\"" },
+            "preset": "opus_0_0"
+        });
+        assert!(soundcloud_transcoding_rank(&opus_hls, false).is_none());
+        assert!(soundcloud_transcoding_rank(&opus_hls, true).is_some());
+        let aac_hls = json!({
+            "url": "https://api.soundcloud.com/media/1/stream/hls",
+            "format": { "protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"" },
+            "preset": "aac_160k"
+        });
+        assert_eq!(soundcloud_transcoding_rank(&aac_hls, false).unwrap().0, 1);
+    }
+
+    #[test]
+    fn http_addon_signing_uses_lokal_headers() {
+        let headers = sign_addon_headers("secret", "tok123", "GET", "/a/tok123/search");
+        assert!(headers.iter().any(|(k, _)| k == "X-LW-TS"));
+        assert!(headers.iter().any(|(k, _)| k == "X-LW-Sign"));
+        assert!(headers.iter().any(|(k, v)| k == "X-LW-Intent" && v == "lokal-stream"));
+        assert!(headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer tok123"));
+        assert_eq!(extract_addon_token_from_url("https://host.tld/a/myTok/manifest.json"), "myTok");
+    }
+
+    #[test]
+    fn flac_streaminfo_parser_reads_sample_rate_and_depth() {
+        let mut buf = [0u8; 42];
+        buf[0..4].copy_from_slice(b"fLaC");
+        buf[4] = 0x80; // last metadata block, type 0 = STREAMINFO
+        // 96000 Hz = 0x17700 -> bytes 18..20: 0x17, 0x70, (0x0 << 4)
+        // bps = 24 -> bps-1 = 23 = 0b10111 -> bit0 in byte20 (1), upper4 in byte21 (0x7 << 4)
+        buf[18] = 0x17;
+        buf[19] = 0x70;
+        buf[20] = 0x01;
+        buf[21] = 0x70;
+        assert_eq!(parse_flac_streaminfo(&buf), Some((96_000, 24)));
+    }
+
+    #[test]
+    fn radio_merge_dedupes_and_sorts_lossless_first() {
+        let mk = |id: &str, name: &str, url: &str, br: u32, ll: bool| RadioStation {
+            id: id.into(), name: name.into(), url: url.into(), codec: if ll { "FLAC" } else { "MP3" }.into(),
+            bitrate_kbps: br, country: "US".into(), country_code: "US".into(), tags: "".into(), favicon: None, is_lossless: ll,
+        };
+        let list = merge_and_sort_radio_stations(
+            vec![
+                mk("rb:1", "Pop FM", "https://a.example/1", 320, false),
+                mk("rb:2", "Pop FM", "https://b.example/2", 256, false),
+                mk("rb:3", "Jazz FLAC", "https://c.example/3", 1000, true),
+            ],
+            false,
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "rb:3");
+        assert_eq!(list[1].id, "rb:1");
     }
 }

@@ -854,7 +854,7 @@ struct SourcesAndAccountsView: View {
 
 // MARK: - iOS 16+ WKWebView YouTube Music Sign-In Sheet
 
-private struct YouTubeMusicWebViewSheet: View {
+struct YouTubeMusicWebViewSheet: View {
     let accent: Color
     let onCaptured: (String, String?, String?, String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -869,6 +869,13 @@ private struct YouTubeMusicWebViewSheet: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
+                Text("If Google cannot use your passkey here, choose \"Try another way\" to use your password.")
+                    .font(.system(size: 11))
+                    .foregroundColor(Color.white.opacity(0.68))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.06))
                 if let text = statusText {
                     Text(text)
                         .font(.system(size: 12))
@@ -883,19 +890,35 @@ private struct YouTubeMusicWebViewSheet: View {
                         if onMusicPage { statusText = nil }
                     }
                 )
+                HStack(spacing: 12) {
+                    Text(onMusicPage ? "Choose your profile, then confirm." : "Sign in with Google to continue.")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.white.opacity(0.70))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        captureSession()
+                    } label: {
+                        Text(capturing ? "Saving…" : "Use this account")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(onMusicPage && !capturing ? accent : Color.gray.opacity(0.45))
+                            .clipShape(Capsule())
+                    }
+                    .disabled(!onMusicPage || capturing)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.92))
             }
             .navigationTitle("YouTube Music Sign In")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(capturing ? "Saving…" : "Confirm") {
-                        captureSession()
-                    }
-                    .disabled(!onMusicPage || capturing)
-                    .foregroundColor(accent)
                 }
             }
         }
@@ -923,7 +946,7 @@ private struct YouTubeMusicWebViewSheet: View {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   (obj["loggedIn"] as? Bool) == true else {
                 capturing = false
-                statusText = "Sign in to YouTube Music completely, then tap Confirm."
+                statusText = "Sign in to YouTube Music completely, then tap Use this account."
                 return
             }
             let visitor = obj["visitorData"] as? String
@@ -933,11 +956,14 @@ private struct YouTubeMusicWebViewSheet: View {
                 for c in cookies where c.domain.contains("youtube") || c.domain.contains("google") {
                     map[c.name] = c.value
                 }
-                guard !map.isEmpty,
+                let hasSigning = !(map["SAPISID"] ?? "").isEmpty ||
+                    !(map["__Secure-3PAPISID"] ?? "").isEmpty ||
+                    !(map["__Secure-1PAPISID"] ?? "").isEmpty
+                guard hasSigning,
                       let encoded = try? JSONSerialization.data(withJSONObject: map),
                       let cookiesJson = String(data: encoded, encoding: .utf8) else {
                     capturing = false
-                    statusText = "No YouTube Music session cookies found yet."
+                    statusText = "Session is still missing Google signing cookies. Wait a second and retry."
                     return
                 }
                 onCaptured(cookiesJson, visitor, clientVer, "YouTube Music Account")

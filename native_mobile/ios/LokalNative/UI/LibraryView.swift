@@ -38,11 +38,13 @@ struct LibraryView: View {
     // Full-screen playlist state (nil = list, "__liked__" = Liked Songs, else playlist ID)
     @State private var activePlaylistId: String? = nil
     @State private var activePlaylistTracks: [Track] = []
+    @State private var genreSearchQuery = ""
+    @State private var openGenre: GenreGroup? = nil
     @State private var showRenameAlert = false
     @State private var renameText = ""
     @State private var showDeleteConfirm = false
 
-    private let tabs = ["Songs", "Albums", "Artists", "Playlists", "Folders"]
+    private let tabs = ["Songs", "Albums", "Artists", "Genres", "Playlists", "Folders"]
     private let albumGridColumns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     private func norm(_ s: String) -> String {
@@ -306,6 +308,8 @@ struct LibraryView: View {
                     case 2:
                         artistsTab(accent: accent, cardFill: cardFill)
                     case 3:
+                        genresTab(accent: accent)
+                    case 4:
                         playlistsTab(accent: accent, cardFill: cardFill)
                     default:
                         foldersTab(accent: accent, cardFill: cardFill)
@@ -324,8 +328,16 @@ struct LibraryView: View {
                 .transition(.move(edge: .trailing))
                 .zIndex(20)
             }
+
+            // In-place Genre Song Browser
+            if let g = openGenre {
+                genreDetailView(group: g, accent: accent)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(21)
+            }
         }
         .animation(.easeInOut(duration: 0.24), value: activePlaylistId)
+        .animation(.easeInOut(duration: 0.24), value: openGenre?.id)
         .sheet(isPresented: $showImporter) {
             AudioDocumentPicker { urls in app.importAudioFiles(urls) }
         }
@@ -363,6 +375,167 @@ struct LibraryView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    @ViewBuilder
+    private func genresTab(accent: Color) -> some View {
+        let summary = GenreTaxonomy.summarize(app.tracks)
+        let q = genreSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normQ = q.isEmpty ? nil : GenreTaxonomy.normalizeGenreName(q)
+        let baseGroups = summary.genres.filter { g in
+            q.isEmpty ||
+                g.name.localizedCaseInsensitiveContains(q) ||
+                (normQ != nil && g.name.caseInsensitiveCompare(normQ!) == .orderedSame)
+        }
+        let includeNoGenre = !summary.noGenre.isEmpty && (q.isEmpty || "no genre".localizedCaseInsensitiveContains(q))
+        let visibleGroups = includeNoGenre ? (baseGroups + [GenreGroup(name: "No genre", tracks: summary.noGenre, isUnclassified: true)]) : baseGroups
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                TextField("Search genres or subgenres…", text: $genreSearchQuery)
+                    .foregroundColor(.white)
+                    .font(.system(size: 14))
+                    .autocorrectionDisabled()
+                if !genreSearchQuery.isEmpty {
+                    Button { genreSearchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(.gray)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+            .padding(.horizontal, 20)
+
+            Text("\(summary.genres.count) genres")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(.gray)
+                .padding(.horizontal, 22)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
+                ForEach(visibleGroups) { group in
+                    let tone = GenreTaxonomy.toneFor(group.name)
+                    Button {
+                        openGenre = group
+                    } label: {
+                        ZStack(alignment: .topLeading) {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: tone.highlight, location: 0.0),
+                                    .init(color: tone.base, location: 0.45),
+                                    .init(color: tone.base, location: 1.0)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            Rectangle()
+                                .fill(Color.white.opacity(0.21))
+                                .frame(height: 1)
+                                .padding(.horizontal, 1)
+                                .padding(.top, 1)
+                            Image(systemName: tone.symbol)
+                                .font(.system(size: 92, weight: .bold))
+                                .foregroundColor(Color.white.opacity(0.19))
+                                .rotationEffect(.radians(-0.18))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                .offset(x: 18, y: 20)
+                            VStack(alignment: .leading) {
+                                Text(group.name)
+                                    .font(.system(size: 22, weight: .heavy))
+                                    .italic(tone.italic)
+                                    .foregroundColor(.white)
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                Text(group.tracks.count == 1 ? "1 song" : "\(group.tracks.count) songs")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.white.opacity(0.13))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                            .padding(EdgeInsets(top: 16, leading: 16, bottom: 14, trailing: 12))
+                        }
+                        .frame(height: 166)
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 165)
+        }
+        .padding(.top, 8)
+    }
+
+    @ViewBuilder
+    private func genreDetailView(group: GenreGroup, accent: Color) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                LokalGlassCircleButton(systemName: "chevron.left", iconSize: 16) {
+                    openGenre = nil
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.name)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text(group.tracks.count == 1 ? "1 song" : "\(group.tracks.count) songs")
+                        .font(.system(size: 12))
+                        .foregroundColor(.gray)
+                }
+                Spacer()
+                Button {
+                    app.playSmartShuffled(group.tracks, source: group.name)
+                } label: {
+                    Image(systemName: "shuffle").foregroundColor(accent)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    app.playQueue(group.tracks, startIndex: 0, source: group.name)
+                } label: {
+                    Text("Play")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            ScrollView(showsIndicators: false) {
+                LazyVStack(spacing: 4) {
+                    ForEach(Array(group.tracks.enumerated()), id: \.offset) { idx, track in
+                        HStack(spacing: 12) {
+                            TrackArtworkView(urlString: track.artworkUri, size: 46, cornerRadius: 10, accent: accent, seed: "\(track.artist):\(track.album)")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title).font(.system(size: 14, weight: .semibold)).foregroundColor(app.currentTrack?.id == track.id ? accent : .white).lineLimit(1)
+                                Text(track.artist).font(.system(size: 12)).foregroundColor(.gray).lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            app.playQueue(group.tracks, startIndex: idx, source: group.name)
+                        }
+                    }
+                }
+                .padding(.bottom, 165)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(app.accentTheme.backgroundColor.ignoresSafeArea())
     }
 
     @ViewBuilder

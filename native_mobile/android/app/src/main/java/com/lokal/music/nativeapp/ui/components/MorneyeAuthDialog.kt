@@ -180,6 +180,7 @@ fun YouTubeMusicSignInDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 24.dp)
+                .imePadding()
                 .clip(RoundedCornerShape(topStart = LokalRadius.Xl, topEnd = LokalRadius.Xl))
                 .background(palette.obsidianBg)
         ) {
@@ -190,12 +191,51 @@ fun YouTubeMusicSignInDialog(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("Sign in to YouTube Music", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Text(
-                        if (onMusicPage) "Profile loaded. Tap Confirm to save your session." else "Sign in with Google, then tap Confirm.",
-                        fontSize = LokalType.Caption,
-                        color = palette.textSecondary
-                    )
+                    Text("Your session is stored securely on this device.", fontSize = LokalType.Caption, color = palette.textSecondary)
                 }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, "Close", tint = palette.textSecondary)
+                }
+            }
+            errorText?.let {
+                Text(it, color = palette.danger, fontSize = LokalType.Small, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize().weight(1f),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                onMusicPage = false
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                onMusicPage = url?.startsWith("https://music.youtube.com") == true
+                                if (onMusicPage) errorText = null
+                            }
+                        }
+                        webViewRef = this
+                        loadUrl(loginUrl)
+                    }
+                }
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surfaceCard)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    if (onMusicPage) "Choose your profile, then confirm." else "Sign in with Google to continue.",
+                    fontSize = LokalType.Small,
+                    color = palette.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
                 Button(
                     enabled = onMusicPage && !capturing,
                     onClick = {
@@ -208,9 +248,10 @@ fun YouTubeMusicSignInDialog(
                                 val obj = JSONObject(unquoted)
                                 if (!obj.optBoolean("loggedIn")) {
                                     capturing = false
-                                    errorText = "YouTube Music has not confirmed a signed-in profile yet."
+                                    errorText = "YouTube Music has not confirmed a signed-in profile yet. Finish choosing your account, then retry."
                                     return@evaluateJavascript
                                 }
+                                CookieManager.getInstance().flush()
                                 val cookieStr = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
                                 if (cookieStr.isBlank()) {
                                     capturing = false
@@ -221,6 +262,14 @@ fun YouTubeMusicSignInDialog(
                                 cookieStr.split(";").forEach { part ->
                                     val kv = part.trim().split("=", limit = 2)
                                     if (kv.size == 2 && kv[0].isNotBlank()) cookiesJson.put(kv[0].trim(), kv[1].trim())
+                                }
+                                val hasSigning = cookiesJson.optString("SAPISID").isNotBlank() ||
+                                    cookiesJson.optString("__Secure-3PAPISID").isNotBlank() ||
+                                    cookiesJson.optString("__Secure-1PAPISID").isNotBlank()
+                                if (!hasSigning) {
+                                    capturing = false
+                                    errorText = "Session is still missing Google signing cookies. Wait a second and tap again."
+                                    return@evaluateJavascript
                                 }
                                 onCaptured(
                                     CapturedYtmSession(
@@ -239,33 +288,9 @@ fun YouTubeMusicSignInDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                     shape = RoundedCornerShape(50)
                 ) {
-                    Text(if (capturing) "Saving…" else "Confirm", fontWeight = FontWeight.SemiBold)
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, "Close", tint = palette.textSecondary)
+                    Text(if (capturing) "Saving…" else "Use this account", fontWeight = FontWeight.SemiBold)
                 }
             }
-            errorText?.let {
-                Text(it, color = palette.danger, fontSize = LokalType.Small, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
-            }
-            AndroidView(
-                modifier = Modifier.fillMaxSize().weight(1f),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                onMusicPage = url?.startsWith("https://music.youtube.com") == true
-                                if (onMusicPage) errorText = null
-                            }
-                        }
-                        webViewRef = this
-                        loadUrl(loginUrl)
-                    }
-                }
-            )
         }
     }
 }

@@ -9,11 +9,25 @@ struct HomeView: View {
     @State private var homeMode: Int = 0 // 0 = Local, 1 = Discovery
     @State private var selectedSource: String = "ListenBrainz"
     @State private var showCustomizeSheet = false
-    private let discoverySources = ["ListenBrainz", "YouTube", "Spotify", "Last.fm", "Releases"]
+    @State private var showInlineYtmSheet = false
+    @State private var showInlineSpotifySheet = false
+    @State private var showInlineLbSheet = false
+    @State private var spCookieDraft = ""
+    @State private var lbTokenDraft = ""
+    @State private var radioMode: Int = 0 // 0=Explore, 1=Favorites, 2=Lossless
+    @State private var radioQuery: String = ""
+    private let discoverySources = ["ListenBrainz", "YouTube", "Spotify", "Last.fm", "Radio"]
+    private let radioCountries: [(String, String)] = [
+        ("", "Worldwide"), ("FR", "France"), ("US", "USA"), ("GB", "UK"),
+        ("DE", "Germany"), ("CA", "Canada"), ("NL", "Netherlands"), ("JP", "Japan")
+    ]
+    private let radioTags: [(String, String)] = [
+        ("", "All"), ("jazz", "Jazz"), ("electronic", "Electronic"), ("rock", "Rock"),
+        ("classical", "Classical"), ("hip hop", "Hip-Hop"), ("ambient", "Ambient"), ("pop", "Pop")
+    ]
     private let shelfOptions: [(id: String, label: String)] = [
         ("mixes", "Mixes for You"),
         ("albums", "Recommended Albums"),
-        ("artists", "Artists to Follow"),
         ("radio", "Lossless Radio")
     ]
 
@@ -222,10 +236,14 @@ struct HomeView: View {
                     }
                 }
 
-                // Ordered & customizable Home / Discovery shelves (persisted in SQLite)
-                ForEach(orderedShelfOptions, id: \.id) { shelf in
-                    if !app.hiddenDiscoveryShelves.contains(shelf.id) {
-                        discoveryShelfView(id: shelf.id, accent: accent, cardFill: cardFill)
+                // Ordered Local shelves OR provider-specific Discovery tab content (NO "All", NO "Followed Artists")
+                if homeMode == 1 {
+                    discoveryTabContent(accent: accent, cardFill: cardFill)
+                } else {
+                    ForEach(orderedShelfOptions, id: \.id) { shelf in
+                        if !app.hiddenDiscoveryShelves.contains(shelf.id) {
+                            discoveryShelfView(id: shelf.id, accent: accent, cardFill: cardFill)
+                        }
                     }
                 }
             }
@@ -282,6 +300,365 @@ struct HomeView: View {
             }
             .preferredColorScheme(.dark)
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showInlineYtmSheet) {
+            YouTubeMusicWebViewSheet(accent: accent) { cookiesJson, visitor, clientVer, user in
+                showInlineYtmSheet = false
+                app.saveYtmSession(cookiesJson: cookiesJson, visitorData: visitor, clientVersion: clientVer, username: user) { _ in }
+            }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showInlineSpotifySheet) {
+            NavigationView {
+                Form {
+                    Section(header: Text("Spotify Cookie"), footer: Text("Paste your sp_dc cookie to enable Mixed for You & playlist sync.")) {
+                        SecureField("sp_dc cookie", text: $spCookieDraft)
+                    }
+                }
+                .navigationTitle("Connect Spotify")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showInlineSpotifySheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Connect") {
+                            let c = spCookieDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !c.isEmpty {
+                                app.saveSpotifySession(cookie: c, username: nil) { _ in
+                                    spCookieDraft = ""
+                                    showInlineSpotifySheet = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showInlineLbSheet) {
+            NavigationView {
+                Form {
+                    Section(header: Text("ListenBrainz Token"), footer: Text("Paste your user token from listenbrainz.org/settings.")) {
+                        TextField("User token", text: $lbTokenDraft)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                }
+                .navigationTitle("Connect ListenBrainz")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showInlineLbSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Connect") {
+                            let tok = lbTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !tok.isEmpty {
+                                app.connectListenBrainz(token: tok) { _ in
+                                    lbTokenDraft = ""
+                                    showInlineLbSheet = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    @ViewBuilder
+    private func discoveryTabContent(accent: Color, cardFill: Color) -> some View {
+        switch selectedSource {
+        case "ListenBrainz":
+            if !app.accountsStatus.listenbrainzConnected {
+                discoverySetupCard(
+                    symbol: "safari.fill",
+                    title: "Connect ListenBrainz",
+                    subtitle: "Add your ListenBrainz token to unlock Daily & Weekly Jams and personalized stats.",
+                    primaryLabel: "Add Token",
+                    accent: accent,
+                    cardFill: cardFill,
+                    onPrimary: { showInlineLbSheet = true },
+                    secondaryLabel: "Settings",
+                    onSecondary: onOpenSettings
+                )
+            } else {
+                Text("ListenBrainz · Connected (\(app.accountsStatus.listenbrainzUsername))")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+                ForEach(app.smartMixes) { mix in
+                    editorialMixCard(mix: mix, accent: accent, cardFill: cardFill)
+                }
+            }
+        case "YouTube":
+            if !app.accountsStatus.ytmConnected {
+                discoverySetupCard(
+                    symbol: "play.circle.fill",
+                    title: "Sign in to YouTube Music",
+                    subtitle: "Sign in directly with Google to see your mixes, picks, and music video matches.",
+                    primaryLabel: "Sign in",
+                    accent: accent,
+                    cardFill: cardFill,
+                    onPrimary: { showInlineYtmSheet = true },
+                    secondaryLabel: "Settings",
+                    onSecondary: onOpenSettings
+                )
+            } else {
+                Text("YouTube Music · Signed in")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+            }
+        case "Spotify":
+            if !app.accountsStatus.spotifyConnected {
+                discoverySetupCard(
+                    symbol: "music.note.list",
+                    title: "Connect Spotify",
+                    subtitle: "Paste your Spotify sp_dc cookie to enable Mixed for You & playlist sync.",
+                    primaryLabel: "Enter cookie",
+                    accent: accent,
+                    cardFill: cardFill,
+                    onPrimary: { showInlineSpotifySheet = true },
+                    secondaryLabel: "Settings",
+                    onSecondary: onOpenSettings
+                )
+            } else {
+                Text("Spotify · Connected (\(app.accountsStatus.spotifyUsername))")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+            }
+        case "Last.fm":
+            if !app.accountsStatus.lastfmConnected {
+                discoverySetupCard(
+                    symbol: "waveform",
+                    title: "Connect Last.fm",
+                    subtitle: "Link Last.fm in Settings → Accounts to unlock scrobble recommendations.",
+                    primaryLabel: "Open Settings",
+                    accent: accent,
+                    cardFill: cardFill,
+                    onPrimary: onOpenSettings,
+                    secondaryLabel: "ListenBrainz",
+                    onSecondary: { selectedSource = "ListenBrainz" }
+                )
+            } else {
+                Text("Last.fm · Connected (\(app.accountsStatus.lastfmUsername))")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+            }
+        default: // "Radio"
+            onlineRadioSection(accent: accent, cardFill: cardFill)
+        }
+    }
+
+    @ViewBuilder
+    private func discoverySetupCard(
+        symbol: String,
+        title: String,
+        subtitle: String,
+        primaryLabel: String,
+        accent: Color,
+        cardFill: Color,
+        onPrimary: @escaping () -> Void,
+        secondaryLabel: String? = nil,
+        onSecondary: (() -> Void)? = nil
+    ) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundColor(accent)
+            Text(title)
+                .font(.system(size: 19, weight: .bold))
+                .foregroundColor(.white)
+            Text(subtitle)
+                .font(.system(size: 13))
+                .foregroundColor(Color.white.opacity(0.68))
+                .multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                Button(action: onPrimary) {
+                    Text(primaryLabel)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                if let sLabel = secondaryLabel, let sAct = onSecondary {
+                    Button(action: sAct) {
+                        Text(sLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(20)
+        .obsidianCard(cornerRadius: 22, fill: cardFill)
+    }
+
+    @ViewBuilder
+    private func onlineRadioSection(accent: Color, cardFill: Color) -> some View {
+        let stations: [RadioStation] = {
+            if radioMode == 1 {
+                let q = radioQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                return app.radioFavorites.filter { st in
+                    (q.isEmpty || st.name.localizedCaseInsensitiveContains(q) || st.tags.localizedCaseInsensitiveContains(q)) &&
+                    (app.radioCountryCode.isEmpty || st.countryCode.caseInsensitiveCompare(app.radioCountryCode) == .orderedSame) &&
+                    (app.radioTag.isEmpty || st.tags.localizedCaseInsensitiveContains(app.radioTag))
+                }
+            }
+            return app.radioStations
+        }()
+
+        VStack(alignment: .leading, spacing: 12) {
+            if let cur = app.currentTrack, cur.id.hasPrefix("radio:") {
+                HStack(spacing: 12) {
+                    TrackArtworkView(urlString: cur.artworkUri, size: 42, cornerRadius: 10, accent: accent, seed: cur.title)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ON AIR").font(.system(size: 9, weight: .heavy, design: .monospaced)).foregroundColor(accent)
+                        Text(cur.title).font(.system(size: 14, weight: .bold)).foregroundColor(.white).lineLimit(1)
+                        Text("\(cur.codec.uppercased()) · \(cur.qualityTier)").font(.system(size: 11)).foregroundColor(.gray)
+                    }
+                    Spacer()
+                    Button { app.togglePlayPause() } label: {
+                        Image(systemName: app.isPlaying ? "pause.fill" : "play.fill").foregroundColor(accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(12)
+                .obsidianCard(cornerRadius: 16, fill: cardFill)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                TextField("Search stations worldwide", text: $radioQuery)
+                    .foregroundColor(.white)
+                    .font(.system(size: 14))
+                    .onSubmit {
+                        app.searchRadio(query: radioQuery, losslessOnly: radioMode == 2, append: false)
+                    }
+                if !radioQuery.isEmpty {
+                    Button { radioQuery = ""; app.searchRadio(query: "", losslessOnly: radioMode == 2, append: false) } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(.gray)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+
+            HStack(spacing: 8) {
+                ForEach([(0, "Explore"), (1, "Favorites (\(app.radioFavorites.count))"), (2, "Lossless")], id: \.0) { idx, label in
+                    Button {
+                        radioMode = idx
+                        if idx != 1 {
+                            app.searchRadio(query: radioQuery, losslessOnly: idx == 2, append: false)
+                        }
+                    } label: {
+                        Text(label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(radioMode == idx ? .black : .white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(radioMode == idx ? accent : Color.white.opacity(0.10))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(radioCountries, id: \.0) { code, label in
+                        Button {
+                            app.searchRadio(query: radioQuery, countryCode: code, losslessOnly: radioMode == 2, append: false)
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(app.radioCountryCode == code ? .black : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(app.radioCountryCode == code ? accent : Color.white.opacity(0.08))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(radioTags, id: \.0) { tagId, label in
+                        Button {
+                            app.searchRadio(query: radioQuery, tag: tagId, losslessOnly: radioMode == 2, append: false)
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(app.radioTag == tagId ? .black : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(app.radioTag == tagId ? accent : Color.white.opacity(0.08))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if app.radioLoading && stations.isEmpty {
+                ProgressView().tint(accent).frame(maxWidth: .infinity).padding(24)
+            } else if stations.isEmpty {
+                Text(radioMode == 1 ? "No favorite stations yet." : "No 256+ kbps / lossless stations matched.")
+                    .font(.system(size: 13))
+                    .foregroundColor(.gray)
+                    .padding(.vertical, 18)
+            } else {
+                ForEach(stations) { st in
+                    let isFav = app.radioFavorites.contains(where: { $0.id == st.id || $0.url == st.url })
+                    let isActive = app.currentTrack?.id == "radio:\(st.id)"
+                    HStack(spacing: 12) {
+                        TrackArtworkView(urlString: st.favicon, size: 42, cornerRadius: 10, accent: accent, seed: st.name)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(st.name).font(.system(size: 14, weight: .semibold)).foregroundColor(isActive ? accent : .white).lineLimit(1)
+                            Text(st.isLossless ? "LOSSLESS · \(st.codec)" : "\(st.codec) · \(st.bitrateKbps) kbps")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(st.isLossless ? .cyan : .gray)
+                        }
+                        Spacer()
+                        Button { app.toggleRadioFavorite(st) } label: {
+                            Image(systemName: isFav ? "heart.fill" : "heart")
+                                .foregroundColor(isFav ? accent : .gray)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .obsidianCard(cornerRadius: 14, fill: cardFill)
+                    .onTapGesture { app.playRadioStation(st) }
+                }
+                if radioMode != 1 && app.radioHasMore {
+                    Button {
+                        app.searchRadio(query: radioQuery, losslessOnly: radioMode == 2, append: true)
+                    } label: {
+                        Text(app.radioLoading ? "Loading…" : "Show more stations")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .onAppear {
+            if app.radioStations.isEmpty {
+                app.searchRadio(query: "", losslessOnly: false, append: false)
+            }
         }
     }
 

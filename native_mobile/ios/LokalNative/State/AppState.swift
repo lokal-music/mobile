@@ -91,8 +91,9 @@ final class AppState: ObservableObject {
 
     // Discovery feed customization
     @Published var hiddenDiscoveryShelves: Set<String> = []
-    @Published var discoveryShelfOrder: [String] = ["mixes", "albums", "artists", "radio"]
-    @Published var enabledDiscoveryProviders: Set<String> = ["listenbrainz", "youtube", "spotify", "lastfm"]
+    @Published var discoveryShelfOrder: [String] = ["mixes", "albums", "radio"]
+    @Published var enabledDiscoveryProviders: Set<String> = ["listenbrainz", "youtube", "spotify", "lastfm", "radio"]
+    @Published var playbackError: String? = nil
 
     // Theme & Settings
     @Published var accentTheme: AccentTheme = .acidLime
@@ -104,6 +105,11 @@ final class AppState: ObservableObject {
     @Published var httpAddons: [HttpAddon] = []
     @Published var networkServers: [NetworkServer] = []
     @Published var radioStations: [RadioStation] = []
+    @Published var radioFavorites: [RadioStation] = []
+    @Published var radioCountryCode: String = ""
+    @Published var radioTag: String = ""
+    @Published var radioLosslessOnly: Bool = false
+    @Published var radioHasMore: Bool = false
     @Published var radioLoading: Bool = false
     @Published var onlineSearchResults: [OnlineTrack] = []
     @Published var onlineSearchErrors: [String: String] = [:]
@@ -132,6 +138,8 @@ final class AppState: ObservableObject {
     private var discoveryTimer: Timer?
     private var sleepTimer: Timer?
     private var unshuffledQueue: [Track] = []
+    private var hasDeferredRestoredTrack: Bool = false
+    private var lastPersistDate: Date = .distantPast
     private var deviceId: String = UUID().uuidString
 
     init() {
@@ -146,11 +154,20 @@ final class AppState: ObservableObject {
 
         engine.onPositionUpdate = { [weak self] posMs, durMs, playing in
             guard let self else { return }
+            if self.hasDeferredRestoredTrack { return }
             self.positionMs = posMs
             self.positionAnchorDate = Date()
             if durMs > 0 { self.durationMs = durMs }
             self.isPlaying = playing
             self.activeLyricLineIndex = self.computeActiveLine(posMs: posMs)
+            if playing && Date().timeIntervalSince(self.lastPersistDate) >= 5.0 {
+                self.persistLastPlayed()
+            }
+        }
+        engine.onPlaybackError = { [weak self] msg in
+            guard let self else { return }
+            self.isPlaying = false
+            self.playbackError = msg
         }
         engine.onTrackEnded = { [weak self] in
             self?.handleTrackEnded()
@@ -197,7 +214,9 @@ final class AppState: ObservableObject {
             let summary = core.dispatchDecode(op: "recap_summary", payload: ["top_limit": 5], as: RecapSummary.self) ?? .empty
             let savedProfile = Self.getSettingSync("profile_name").flatMap { $0.isEmpty ? nil : $0 } ?? "Listener"
             let savedFollowed = Set((Self.getSettingSync("followed_artists") ?? "").components(separatedBy: "||").filter { !$0.isEmpty })
-            let defaultShelfOrder = ["mixes", "albums", "artists", "radio"]
+            let defaultShelfOrder = ["mixes", "albums", "radio"]
+            let radioFavs = core.dispatchDecode(op: "radio_favorites_list", as: [RadioStation].self) ?? []
+            let savedSnapshotRaw = Self.getSettingSync("last_played_snapshot_v1") ?? ""
             let savedShelfOrder: [String] = {
                 let raw = (Self.getSettingSync("discovery_shelf_order") ?? "")
                     .components(separatedBy: ",")
@@ -244,11 +263,13 @@ final class AppState: ObservableObject {
                 self.profileName = savedProfile
                 self.followedArtists = savedFollowed
                 self.discoveryShelfOrder = savedShelfOrder
+                self.radioFavorites = radioFavs
                 self.savedOnlineAlbums = savedAlbums
                 self.accountsStatus = accStatus
                 self.onlineSourceConfig = srcCfg
                 self.httpAddons = addonsList
                 self.networkServers = serversList
+                self.restoreLastPlayedSnapshot(raw: savedSnapshotRaw, libraryTracks: allTracks)
                 if linkAuto && !self.linkDiscoveryRunning {
                     self.toggleLinkDiscovery()
                 }
@@ -451,6 +472,7 @@ final class AppState: ObservableObject {
         source: String
     ) {
         guard !items.isEmpty else { return }
+        hasDeferredRestoredTrack = false
         let idx = max(0, min(startIndex, items.count - 1))
         let track = items[idx]
         queue = items
@@ -547,6 +569,7 @@ final class AppState: ObservableObject {
     }
 
     func clearQueue() {
+        hasDeferredRestoredTrack = false
         engine.pause()
         unshuffledQueue = []
         queue = []
@@ -555,6 +578,92 @@ final class AppState: ObservableObject {
         isPlaying = false
         positionMs = 0
         durationMs = 0
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "last_played_snapshot_v1", "value": ""])
+        }
+    }
+
+    func persistLastPlayed() {
+        guard let track = currentTrack, !track.id.hasPrefix("radio:") else { return }
+        lastPersistDate = Date()
+        var trackDict: [String: Any] = [
+            "id": track.id,
+            "title": track.title,
+            "artist": track.artist,
+            "album": track.album,
+            "durationMs": track.durationMs,
+            "uri": track.uri,
+            "codec": track.codec,
+            "qualityTier": track.qualityTier,
+            "isRemoteStream": track.isRemoteStream
+        ]
+        if let art = track.artworkUri { trackDict["artworkUri"] = art }
+        let snap: [String: Any] = [
+            "trackId": track.id,
+            "positionMs": max(0, positionMs),
+            "currentIndex": max(0, currentIndex),
+            "source": playingFrom,
+            "queueIds": Array(queue.prefix(200).map(\.id)),
+            "trackJson": trackDict
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: snap),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "last_played_snapshot_v1", "value": jsonStr])
+        }
+    }
+
+    private func restoreLastPlayedSnapshot(raw: String, libraryTracks: [Track]) {
+        guard currentTrack == nil,
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let trackId = obj["trackId"] as? String, !trackId.isEmpty else { return }
+        let byId = Dictionary(libraryTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let qIds = obj["queueIds"] as? [String] ?? []
+        let restoredQ = qIds.compactMap { byId[$0] }
+        let restoredTrack: Track? = byId[trackId] ?? {
+            guard let tj = obj["trackJson"] as? [String: Any],
+                  let tid = tj["id"] as? String,
+                  let uri = tj["uri"] as? String else { return nil }
+            return Track(
+                id: tid,
+                title: tj["title"] as? String ?? "Unknown",
+                artist: tj["artist"] as? String ?? "",
+                album: tj["album"] as? String ?? "",
+                genre: "",
+                durationMs: (tj["durationMs"] as? NSNumber)?.int64Value ?? 0,
+                uri: uri,
+                artworkUri: tj["artworkUri"] as? String,
+                codec: tj["codec"] as? String ?? "audio",
+                sampleRateHz: nil,
+                bitDepth: nil,
+                bitrateKbps: nil,
+                qualityTier: tj["qualityTier"] as? String ?? "Local",
+                liked: false,
+                playCount: 0,
+                lastPlayedAt: nil,
+                addedAt: 0,
+                isRemoteStream: tj["isRemoteStream"] as? Bool ?? false,
+                httpHeaders: [:]
+            )
+        }()
+        guard let track = restoredTrack else { return }
+        let finalQ = restoredQ.isEmpty ? [track] : restoredQ
+        let storedIdx = (obj["currentIndex"] as? NSNumber)?.intValue ?? 0
+        let finalIdx = (finalQ.indices.contains(storedIdx) && finalQ[storedIdx].id == track.id)
+            ? storedIdx
+            : (finalQ.firstIndex(where: { $0.id == track.id }) ?? 0)
+        let savedPos = max(0, (obj["positionMs"] as? NSNumber)?.int64Value ?? 0)
+        let source = (obj["source"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Library"
+        hasDeferredRestoredTrack = true
+        queue = finalQ
+        currentIndex = finalIdx
+        currentTrack = track
+        positionMs = savedPos
+        durationMs = track.durationMs
+        playingFrom = source
+        isPlaying = false
     }
 
     func togglePlayPause() {
@@ -567,9 +676,14 @@ final class AppState: ObservableObject {
             }
             return
         }
+        if hasDeferredRestoredTrack && !queue.isEmpty {
+            applyQueue(queue, startIndex: max(0, currentIndex), startPositionMs: positionMs, autoPlay: true, source: playingFrom)
+            return
+        }
         if isPlaying {
             engine.pause()
             isPlaying = false
+            persistLastPlayed()
         } else {
             engine.play()
             isPlaying = true
@@ -622,7 +736,12 @@ final class AppState: ObservableObject {
             }
             return
         }
+        if hasDeferredRestoredTrack {
+            persistLastPlayed()
+            return
+        }
         engine.seek(to: clamped)
+        persistLastPlayed()
     }
 
     func toggleShuffle() {
@@ -1519,12 +1638,14 @@ final class AppState: ObservableObject {
             let res = self.core.dispatchRaw(op: "kouzu_check_usage")
             DispatchQueue.main.async {
                 if res.ok, let dict = res.data as? [String: Any] {
-                    let used = dict["used"] ?? dict["requests_used"] ?? dict["count"]
-                    let limit = dict["limit"] ?? dict["quota"] ?? dict["max"]
+                    let used = dict["usageToday"] ?? dict["used"] ?? dict["requests_used"] ?? dict["count"]
+                    let limit = dict["dailyLimit"] ?? dict["streamLimit"] ?? dict["limit"] ?? dict["quota"] ?? dict["max"]
+                    let remaining = dict["remainingToday"]
                     if let u = used, let l = limit {
-                        completion(.success("Usage: \(u) / \(l)"))
+                        let rem = remaining.map { " (\($0) left)" } ?? ""
+                        completion(.success("Today: \(u) / \(l)\(rem)"))
                     } else if let u = used {
-                        completion(.success("Usage: \(u)"))
+                        completion(.success("Today: \(u)"))
                     } else {
                         completion(.success("API key valid"))
                     }
@@ -1638,14 +1759,59 @@ final class AppState: ObservableObject {
         }
     }
 
-    func searchRadio(query: String) {
+    func searchRadio(query: String, countryCode: String? = nil, tag: String? = nil, losslessOnly: Bool? = nil, append: Bool = false) {
+        let cc = countryCode ?? radioCountryCode
+        let tg = tag ?? radioTag
+        let ll = losslessOnly ?? radioLosslessOnly
+        let offset = append ? radioStations.count : 0
+        radioCountryCode = cc
+        radioTag = tg
+        radioLosslessOnly = ll
         radioLoading = true
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let stations = self.core.dispatchDecode(op: "radio_search", payload: ["query": query, "limit": 25], as: [RadioStation].self) ?? []
+            let payload: [String: Any] = [
+                "query": query,
+                "limit": 60,
+                "offset": offset,
+                "country_code": cc,
+                "tag": tg,
+                "lossless_only": ll
+            ]
+            let fetched = self.core.dispatchDecode(op: "radio_search", payload: payload, as: [RadioStation].self) ?? []
             DispatchQueue.main.async {
-                self.radioStations = stations
+                if append {
+                    let seen = Set(self.radioStations.map(\.id))
+                    self.radioStations.append(contentsOf: fetched.filter { !seen.contains($0.id) })
+                } else {
+                    self.radioStations = fetched
+                }
+                self.radioHasMore = fetched.count >= 30
                 self.radioLoading = false
+            }
+        }
+    }
+
+    func toggleRadioFavorite(_ station: RadioStation) {
+        let payload: [String: Any] = [
+            "station": [
+                "id": station.id,
+                "name": station.name,
+                "url": station.url,
+                "codec": station.codec,
+                "bitrate_kbps": station.bitrateKbps,
+                "country": station.country,
+                "country_code": station.countryCode,
+                "tags": station.tags,
+                "favicon": station.favicon ?? NSNull(),
+                "is_lossless": station.isLossless
+            ]
+        ]
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let updated = self.core.dispatchDecode(op: "radio_favorite_toggle", payload: payload, as: [RadioStation].self) ?? self.radioFavorites
+            DispatchQueue.main.async {
+                self.radioFavorites = updated
             }
         }
     }
@@ -1678,19 +1844,88 @@ final class AppState: ObservableObject {
         bgQueue.async { [weak self] in
             guard let self else { return }
             var finalUrl = online.streamUrl
-            if online.needsStreamResolve {
+            var finalHeaders = online.headers
+            var finalCodec = online.codec.isEmpty ? "audio" : online.codec
+            var finalQuality = online.quality.isEmpty ? "Stream" : online.quality
+            var finalSr: Int? = nil
+            var finalBd: Int? = nil
+            var finalBr: Int? = nil
+
+            func fail(_ msg: String) {
+                DispatchQueue.main.async {
+                    self.playbackError = msg
+                    onError(msg)
+                }
+            }
+
+            if online.sourceId == "ytm" {
+                let res = self.core.dispatchRaw(op: "ytm_resolve_stream", payload: ["video_id": online.id, "prefer_mp4_only": true])
+                guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else {
+                    fail(res.error ?? "Could not resolve YouTube audio stream")
+                    return
+                }
+                finalUrl = u
+                if let h = dict["headers"] as? [String: String] { finalHeaders = h }
+                if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+                finalBr = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+                finalQuality = "HIGH"
+            } else if online.sourceId == "soundcloud" {
+                let res = self.core.dispatchRaw(op: "soundcloud_resolve_track", payload: ["track_id": online.id, "transcoding_url": online.streamUrl, "allow_ogg_hls": false])
+                guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else {
+                    fail(res.error ?? "Could not resolve SoundCloud stream")
+                    return
+                }
+                finalUrl = u
+                if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+                if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+                finalBr = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+            } else if online.sourceId == "kouzu" {
+                let res = self.core.dispatchRaw(op: "kouzu_resolve_stream", payload: ["video_id": online.id, "prefer_saver": false])
+                guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else {
+                    fail(res.error ?? "Could not resolve Kouzu stream")
+                    return
+                }
+                finalUrl = u
+                if let h = dict["headers"] as? [String: String] { finalHeaders = h }
+                if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+                if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+                finalBr = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+                finalSr = (dict["sample_rate_hz"] as? NSNumber)?.intValue
+                finalBd = (dict["bit_depth"] as? NSNumber)?.intValue
+            } else if online.sourceId == "monochrome" {
+                let res = self.core.dispatchRaw(op: "monochrome_resolve_stream", payload: ["track_id": online.id])
+                guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else {
+                    fail(res.error ?? "Monochrome stream unavailable")
+                    return
+                }
+                finalUrl = u
+                if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+                if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+                finalSr = (dict["sample_rate_hz"] as? NSNumber)?.intValue
+                finalBd = (dict["bit_depth"] as? NSNumber)?.intValue
+            } else if online.sourceId.hasPrefix("http:") {
+                let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("addon_streams").path
+                let res = self.core.dispatchRaw(op: "http_addon_resolve_stream", payload: ["addon_id": online.sourceId, "track_id": online.id, "cache_dir": cacheDir])
+                guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else {
+                    fail(res.error ?? "Could not resolve HTTP add-on stream")
+                    return
+                }
+                finalUrl = u
+                if let h = dict["headers"] as? [String: String] { finalHeaders = h }
+                if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+                if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+            } else if online.needsStreamResolve {
                 let res = self.core.dispatchRaw(op: "soundcloud_resolve_stream", payload: ["transcoding_url": online.streamUrl])
                 if res.ok, let resolved = (res.data as? [String: Any])?["stream_url"] as? String, !resolved.isEmpty {
                     finalUrl = resolved
                 } else {
-                    DispatchQueue.main.async {
-                        onError(res.error ?? "Could not resolve SoundCloud stream URL")
-                    }
+                    fail(res.error ?? "Could not resolve stream URL")
                     return
                 }
             }
+
             guard !finalUrl.isEmpty else {
-                DispatchQueue.main.async { onError("No playable stream URL") }
+                fail("No playable stream URL")
                 return
             }
             let track = Track(
@@ -1702,17 +1937,17 @@ final class AppState: ObservableObject {
                 durationMs: online.durationMs,
                 uri: finalUrl,
                 artworkUri: online.artworkUrl,
-                codec: online.codec.isEmpty ? "audio" : online.codec,
-                sampleRateHz: nil,
-                bitDepth: nil,
-                bitrateKbps: nil,
-                qualityTier: online.quality.isEmpty ? "Stream" : online.quality,
+                codec: finalCodec,
+                sampleRateHz: finalSr,
+                bitDepth: finalBd,
+                bitrateKbps: finalBr,
+                qualityTier: finalQuality,
                 liked: false,
                 playCount: 0,
                 lastPlayedAt: nil,
                 addedAt: 0,
-                isRemoteStream: true,
-                httpHeaders: online.headers
+                isRemoteStream: !finalUrl.hasPrefix("file://"),
+                httpHeaders: finalHeaders
             )
             DispatchQueue.main.async {
                 self.playQueue([track], startIndex: 0, source: online.sourceName, keepShuffleOrder: true)

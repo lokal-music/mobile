@@ -129,7 +129,7 @@ struct SearchView: View {
                             .foregroundColor(.gray)
                     } else {
                         LazyVStack(spacing: 8) {
-                            ForEach(app.onlineSearchResults, id: \.id) { item in
+                            ForEach(app.onlineSearchResults, id: \.selfId) { item in
                                 HStack(spacing: 12) {
                                     TrackArtworkView(
                                         urlString: item.artworkUrl,

@@ -8,6 +8,7 @@ import WebKit
 /// Play/Pause · Next · Queue, `2pt` progress bar inset `24pt`, swipe-to-skip & drag-up-to-open.
 struct MiniPlayerBar: View {
     @EnvironmentObject var app: AppState
+    var collapseProgress: CGFloat = 0
     var onOpenTap: () -> Void = {}
     var onOpenQueue: () -> Void = {}
     var onOpenDrag: (CGFloat) -> Void = { _ in }
@@ -34,11 +35,15 @@ struct MiniPlayerBar: View {
                     endPoint: .trailing
                 )
 
-                HStack(spacing: 10) {
+                let t = max(0, min(1, collapseProgress))
+                let artSize = 40 - 9 * t
+                let nextReveal = max(0, min(1, 1 - (t / 0.56)))
+                let queueReveal = max(0, min(1, 1 - ((t - 0.18) / 0.70)))
+                HStack(spacing: 10 - 2 * t) {
                     TrackArtworkView(
                         urlString: track.artworkUri,
-                        size: 40,
-                        cornerRadius: 20,
+                        size: artSize,
+                        cornerRadius: artSize / 2,
                         accent: accent,
                         seed: "\(track.artist):\(track.album)"
                     )
@@ -76,37 +81,45 @@ struct MiniPlayerBar: View {
                         app.togglePlayPause()
                     } label: {
                         Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 21, weight: .bold))
+                            .font(.system(size: 21 - 4 * t, weight: .bold))
                             .foregroundColor(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 34 - 4 * t, height: 34 - 4 * t)
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        app.nextTrack()
-                    } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 32, height: 34)
+                    if nextReveal > 0.02 {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            app.nextTrack()
+                        } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 32 * nextReveal, height: 34)
+                                .opacity(Double(nextReveal))
+                        }
+                        .buttonStyle(.plain)
+                        .allowsHitTesting(nextReveal >= 0.85)
                     }
-                    .buttonStyle(.plain)
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onOpenQueue()
-                    } label: {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 32, height: 34)
+                    if queueReveal > 0.02 {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onOpenQueue()
+                        } label: {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 32 * queueReveal, height: 34)
+                                .opacity(Double(queueReveal))
+                        }
+                        .buttonStyle(.plain)
+                        .allowsHitTesting(queueReveal >= 0.85)
                     }
-                    .buttonStyle(.plain)
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 4)
-                .padding(.vertical, 4)
+                .padding(.leading, 12 - 3 * t)
+                .padding(.trailing, 4 - 2 * t)
+                .padding(.vertical, 4 * (1 - t))
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {

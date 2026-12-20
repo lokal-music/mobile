@@ -114,17 +114,18 @@ fun ResponsiveTrackArtwork(
             .build()
     }
     val painter = rememberAsyncImagePainter(model = request)
+    val isSuccess = painter.state is AsyncImagePainter.State.Success
     var lastGoodPainter by remember { mutableStateOf<Painter?>(null) }
+    LaunchedEffect(artworkUri) {
+        if (artworkUri.isNullOrBlank()) {
+            lastGoodPainter = null
+        }
+    }
     LaunchedEffect(painter.state) {
         val st = painter.state
         if (st is AsyncImagePainter.State.Success) {
             lastGoodPainter = st.painter
         }
-    }
-    val activePainter = when {
-        painter.state is AsyncImagePainter.State.Success -> painter
-        request != null && painter.state is AsyncImagePainter.State.Loading && lastGoodPainter != null -> lastGoodPainter
-        else -> null
     }
 
     Box(
@@ -142,18 +143,30 @@ fun ResponsiveTrackArtwork(
             .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.14f), shape) else m },
         contentAlignment = Alignment.Center
     ) {
-        if (activePainter == null) {
+        if (!isSuccess && lastGoodPainter == null) {
             Icon(
                 imageVector = Icons.Default.Album,
                 contentDescription = null,
                 tint = Color.White.copy(alpha = 0.55f),
                 modifier = Modifier.fillMaxSize(0.34f)
             )
-        } else {
+        }
+        // Keep previous cover visible while the new URI loads (prevents blank flash on track change).
+        if (request != null && !isSuccess && lastGoodPainter != null) {
             Image(
-                painter = activePainter,
+                painter = lastGoodPainter!!,
                 contentDescription = null,
                 contentScale = contentScale,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        // Always compose the Coil Image so AsyncImagePainter receives layout constraints and triggers loading!
+        if (request != null) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = contentScale,
+                alpha = if (isSuccess) 1f else 0f,
                 modifier = Modifier.fillMaxSize()
             )
         }

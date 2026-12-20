@@ -36,9 +36,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.abs
+import kotlin.math.sign
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -191,13 +201,59 @@ private fun LokalNativeRoot(controller: PlayerController) {
 
     val hazeState = rememberHazeState()
     val reducedMotion = LocalReducedMotion.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Persist last-played track & position on background/stop (1:1 Flutter cold-start restoration)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                controller.persistLastPlayed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Surface real online/local playback errors instead of silent failure
+    LaunchedEffect(state.playbackError) {
+        val msg = state.playbackError ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        controller.clearPlaybackError()
+    }
+
+    // 1:1 Flutter DockScrollHysteresis (24dp threshold, active user drag only, resets on reverse/tab switch)
+    var dockCollapsed by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val densityScale = density.density
+    val collapseThresholdPx = with(density) { 24.dp.toPx() }
+    val dockScrollConnection = remember(collapseThresholdPx) {
+        object : NestedScrollConnection {
+            var pending = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
+                    // available.y < 0 means finger moves UP (scrolling down into content -> collapse)
+                    val delta = -available.y
+                    val requested = delta > 0f
+                    if (requested == dockCollapsed) {
+                        pending = 0f
+                    } else {
+                        if (pending != 0f && sign(pending) != sign(delta)) pending = 0f
+                        pending += delta
+                        if (abs(pending) >= collapseThresholdPx) {
+                            pending = 0f
+                            dockCollapsed = requested
+                        }
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     // One 0..1 value drives the full player: 0 = sunk into the mini player, 1 = open.
     // Dragging UP on the mini player and dragging DOWN on the full player both move this same value.
     val sheetProgress = remember { Animatable(0f) }
     val sheetScope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val densityScale = density.density
     val minTravelPx = with(density) { 200.dp.toPx() }
     var rootHeightPx by remember { mutableFloatStateOf(0f) }
     var miniPlayerTopPx by remember { mutableFloatStateOf(0f) }
@@ -249,6 +305,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .nestedScroll(dockScrollConnection)
                     // Everything the glass dock / mini player floats over.
                     .hazeSource(hazeState)
             ) {
@@ -310,7 +367,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 onToggleFollowArtist = { controller.toggleFollowArtist(it) },
                                 onUpdateFlowConfig = { controller.updateFlowConfig(it) },
                                 onSaveFlowPlaylist = { name, tracks -> controller.saveTracksAsPlaylist(name, tracks) },
-                                onRefreshHome = { controller.refreshHomeMixes() }
+                                onRefreshHome = { controller.refreshHomeMixes() },
+                                controller = controller
                             )
 
                             PrimaryTab.LIBRARY -> LibraryScreen(
@@ -385,8 +443,11 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 onSelectTab = {
                     settingsOpen = false
                     detailStack = emptyList()
+                    dockCollapsed = false
                     currentTab = it
                 },
+                dockCollapsed = dockCollapsed,
+                onExpandDock = { dockCollapsed = false },
                 onTogglePlayPause = { controller.togglePlayPause() },
                 onNext = { controller.nextTrack() },
                 onPrevious = { controller.previousTrack() },

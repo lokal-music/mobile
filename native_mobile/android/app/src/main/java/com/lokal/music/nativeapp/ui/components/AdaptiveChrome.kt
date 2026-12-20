@@ -3,6 +3,8 @@ package com.lokal.music.nativeapp.ui.components
 import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -18,7 +20,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -32,8 +36,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.lerp as lerpDp
+import androidx.compose.ui.util.lerp
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.sin
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -139,6 +156,17 @@ private fun Modifier.konnektedDockGlass(
         )
 }
 
+private val DockEaseInOutCubic = CubicBezierEasing(0.42f, 0.0f, 0.58f, 1.0f)
+private val DockEaseOutCubic = CubicBezierEasing(0.33f, 1.0f, 0.68f, 1.0f)
+
+private fun dockSelectedIconLeftSquash(t: Float): Float {
+    if (t <= 0.16f || t >= 0.82f) return 1.0f
+    val phase = (t - 0.16f) / 0.66f
+    val wave = sin(PI * phase).toFloat()
+    val pulse = wave * wave
+    return 1.0f - 0.24f * pulse * pulse
+}
+
 @Composable
 fun MobileGlassDock(
     activeTab: PrimaryTab,
@@ -154,14 +182,30 @@ fun MobileGlassDock(
     onOpenQueue: () -> Unit = onOpenFullPlayer,
     hazeState: HazeState? = null,
     sheetProgress: Float = 0f,
+    dockCollapsed: Boolean = false,
+    onExpandDock: () -> Unit = {},
     onMiniPlayerTopChanged: (Float) -> Unit = {},
     onOpenDrag: (Float) -> Unit = {},
     onOpenDragEnd: (Float) -> Unit = {}
 ) {
     val palette = LocalLokalPalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val isUltra = palette.renderingBudget == RenderingBudget.ULTRA
     val isPerf = palette.renderingBudget == RenderingBudget.PERFORMANCE
     val miniAlpha = (1f - sheetProgress * 3.5f).coerceIn(0f, 1f)
+    val hasMini = state.currentTrack != null
+    val wantsCollapse = dockCollapsed && hasMini && sheetProgress < 0.05f
+
+    // 1:1 Flutter KonnektedDock 250ms easeInOutCubic collapse controller (collapse-only squash)
+    val collapseAnim = remember { Animatable(0f) }
+    var isCollapsing by remember { mutableStateOf(false) }
+    LaunchedEffect(wantsCollapse) {
+        val target = if (wantsCollapse) 1f else 0f
+        isCollapsing = target > collapseAnim.value
+        collapseAnim.animateTo(target, tween(durationMillis = 250, easing = DockEaseInOutCubic))
+    }
+    val t = collapseAnim.value
 
     val mainTabs = remember {
         listOf(
@@ -171,25 +215,68 @@ fun MobileGlassDock(
         )
     }
     val selectedTabIdx = mainTabs.indexOfFirst { !settingsOpen && it.first == activeTab }
+    val lastValidIdx = remember { mutableIntStateOf(0) }
+    if (selectedTabIdx >= 0) lastValidIdx.intValue = selectedTabIdx
+
+    // 1:1 Flutter _TabCapsule drag-to-switch state (continuous lens position, zero jump-back)
+    val selectionPos = remember { Animatable(lastValidIdx.intValue.toFloat()) }
+    var dragX by remember { mutableStateOf<Float?>(null) }
+    var dragIdx by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(selectedTabIdx) {
+        if (selectedTabIdx >= 0 && dragX == null) {
+            selectionPos.animateTo(selectedTabIdx.toFloat(), tween(durationMillis = 160, easing = DockEaseOutCubic))
+        }
+    }
     val indicatorAlpha by animateFloatAsState(
-        targetValue = if (selectedTabIdx >= 0) 1f else 0f,
+        targetValue = if (selectedTabIdx >= 0 || dragX != null) 1f else 0f,
         animationSpec = tween(durationMillis = 200),
         label = "dockIndicatorAlpha"
     )
-    val lastValidIdx = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    if (selectedTabIdx >= 0) lastValidIdx.intValue = selectedTabIdx
+    val lensScale by animateFloatAsState(
+        targetValue = if (dragX != null) 1.08f else 1.0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "dockLensScale"
+    )
 
-    Column(
+    val barHeight = 58.dp
+    val miniHeight = 58.dp
+    val collapsedHeight = 48.dp
+    val gap = 8.dp
+    val inlineInset = 14.dp
+    val inlineSpacing = 14.dp
+    val topOffset = if (hasMini) miniHeight + gap else 0.dp
+    val containerHeight = lerpDp(topOffset + barHeight, collapsedHeight, t)
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp)
+            .widthIn(max = 560.dp)
+            .height(containerHeight)
     ) {
-        if (state.currentTrack != null) {
+        val totalW = maxWidth
+        val capsuleOpenW = (totalW - barHeight - gap).coerceAtLeast(120.dp)
+        val capsuleLeft = lerpDp(0.dp, inlineInset, t)
+        val capsuleTop = lerpDp(topOffset, 0.dp, t)
+        val capsuleW = lerpDp(capsuleOpenW, collapsedHeight, t)
+        val capsuleH = lerpDp(barHeight, collapsedHeight, t)
+
+        val searchLeft = lerpDp(totalW - barHeight, totalW - inlineInset - collapsedHeight, t)
+        val searchTop = lerpDp(topOffset, 0.dp, t)
+        val searchSize = lerpDp(barHeight, collapsedHeight, t)
+
+        val miniOpenW = totalW
+        val miniShutW = (totalW - (inlineInset + collapsedHeight + inlineSpacing) * 2).coerceAtLeast(80.dp)
+        val miniLeft = lerpDp(0.dp, inlineInset + collapsedHeight + inlineSpacing, t)
+        val miniW = lerpDp(miniOpenW, miniShutW, t)
+        val miniH = lerpDp(miniHeight, collapsedHeight, t)
+
+        // 1. Miniplayer Pill (morphs inline between the two 48dp circles when collapsed)
+        if (hasMini) {
             MobileFloatingMiniPlayer(
                 state = state,
+                collapseProgress = t,
                 onExpand = { if (sheetProgress < 0.2f) onOpenFullPlayer() },
                 onTogglePlayPause = onTogglePlayPause,
                 onNext = onNext,
@@ -199,7 +286,9 @@ fun MobileGlassDock(
                 onOpenDrag = onOpenDrag,
                 onOpenDragEnd = onOpenDragEnd,
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
+                    .offset(x = miniLeft, y = 0.dp)
+                    .width(miniW)
+                    .height(miniH)
                     .onGloballyPositioned { coords ->
                         onMiniPlayerTopChanged(coords.positionInRoot().y)
                     }
@@ -210,109 +299,205 @@ fun MobileGlassDock(
             )
         }
 
-        // `Home · Library · You` 58dp capsule + 8dp gap + separate 58x58dp circular Search button
-        Row(
+        // 2. Tabs Capsule (`Home · Library · You`) with Drag-to-Switch & Shared Active Icon Morph
+        val shownTabIdx = (dragIdx ?: lastValidIdx.intValue).coerceIn(0, mainTabs.lastIndex)
+        val latestOnSelectTab by rememberUpdatedState(onSelectTab)
+        val latestSelectedTab by rememberUpdatedState(activeTab)
+        Box(
             modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .offset(x = capsuleLeft, y = capsuleTop)
+                .width(capsuleW)
+                .height(capsuleH)
+                .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
+                .let { base ->
+                    if (t <= 0.5f) {
+                        base.pointerInput(capsuleOpenW) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val slopped = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                    change.consume()
+                                }
+                                if (slopped != null) {
+                                    val insetPx = 4.dp.toPx()
+                                    val capW = capsuleOpenW.toPx()
+                                    val slotPx = ((capW - insetPx * 2f) / 3f).coerceAtLeast(1f)
+                                    fun idxAt(x: Float) = ((x - insetPx) / slotPx).toInt().coerceIn(0, 2)
+
+                                    var curX = slopped.position.x.coerceIn(0f, capW)
+                                    var curIdx = idxAt(curX)
+                                    dragX = curX
+                                    dragIdx = curIdx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+                                    horizontalDrag(slopped.id) { change ->
+                                        change.consume()
+                                        curX = change.position.x.coerceIn(0f, capW)
+                                        val nextIdx = idxAt(curX)
+                                        if (nextIdx != curIdx) {
+                                            curIdx = nextIdx
+                                            dragIdx = nextIdx
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        dragX = curX
+                                    }
+
+                                    val finalPos = (((curX - insetPx) / slotPx) - 0.5f).coerceIn(0f, 2f)
+                                    val chosen = mainTabs[curIdx].first
+                                    dragX = null
+                                    dragIdx = null
+                                    scope.launch {
+                                        selectionPos.snapTo(finalPos)
+                                        if (chosen != latestSelectedTab) {
+                                            latestOnSelectTab(chosen)
+                                        }
+                                        selectionPos.animateTo(
+                                            mainTabs.indexOfFirst { it.first == chosen }.coerceAtLeast(0).toFloat(),
+                                            tween(durationMillis = 160, easing = DockEaseOutCubic)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        base.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onExpandDock
+                        )
+                    }
+                }
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(58.dp)
-                    .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
-                    .padding(4.dp)
-            ) {
-                val slotWidth = maxWidth / 3f
-                val indicatorOffset by animateDpAsState(
-                    targetValue = slotWidth * lastValidIdx.intValue,
-                    animationSpec = tween(durationMillis = 160, easing = LokalSpringEasing),
-                    label = "dockIndicatorOffset"
-                )
-                // Sliding 50dp capsule active indicator pill (14% accent tint)
+            val insetDp = 4.dp
+            val slotW = ((capsuleOpenW - insetDp * 2) / 3f).coerceAtLeast(1.dp)
+            val expandedAlpha = (1f - t * 1.45f).coerceIn(0f, 1f)
+
+            // Expanded tabs row + scrubbing pill lens
+            if (expandedAlpha > 0.01f) {
                 Box(
                     modifier = Modifier
-                        .offset(x = indicatorOffset)
-                        .width(slotWidth)
-                        .height(50.dp)
-                        .alpha(indicatorAlpha)
-                        .clip(CircleShape)
-                        .background(palette.accent.copy(alpha = 0.14f))
-                )
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
+                        .requiredWidth(capsuleOpenW)
+                        .fillMaxHeight()
+                        .padding(insetDp)
+                        .alpha(expandedAlpha)
                 ) {
-                    mainTabs.forEach { (tab, label, icon) ->
-                        val active = !settingsOpen && activeTab == tab
-                        val interaction = remember { MutableInteractionSource() }
-                        val textShadow = remember(palette.isLight) {
-                            Shadow(
-                                color = (if (palette.isLight) Color.White else Color.Black).copy(alpha = if (palette.isLight) 0.85f else 0.88f),
-                                offset = Offset.Zero,
-                                blurRadius = 4f
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                    onClick = { onSelectTab(tab) }
-                                ),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = if (active) palette.accent else palette.textPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = label,
-                                style = TextStyle(
-                                    fontSize = 11.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = if (active) palette.accent else palette.textPrimary,
-                                    shadow = textShadow
-                                ),
-                                maxLines = 1
-                            )
+                    val lensLeftDp = if (dragX != null) {
+                        val rawDp = with(androidx.compose.ui.platform.LocalDensity.current) { dragX!!.toDp() }
+                        (rawDp - slotW / 2 - insetDp).coerceIn(0.dp, capsuleOpenW - insetDp * 2 - slotW)
+                    } else {
+                        slotW * selectionPos.value.coerceIn(0f, 2f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .offset(x = lensLeftDp)
+                            .width(slotW)
+                            .height(50.dp)
+                            .graphicsLayer {
+                                scaleX = lensScale
+                                scaleY = lensScale
+                                alpha = indicatorAlpha
+                            }
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = if (dragX != null) 0.20f else 0.14f))
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        mainTabs.forEachIndexed { i, (tab, label, icon) ->
+                            val active = if (dragIdx != null) i == dragIdx else (!settingsOpen && activeTab == tab)
+                            val isShown = i == shownTabIdx
+                            val interaction = remember { MutableInteractionSource() }
+                            val textShadow = remember(palette.isLight) {
+                                Shadow(
+                                    color = (if (palette.isLight) Color.White else Color.Black).copy(alpha = if (palette.isLight) 0.85f else 0.88f),
+                                    offset = Offset.Zero,
+                                    blurRadius = 4f
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null,
+                                        enabled = t <= 0.5f,
+                                        onClick = { onSelectTab(tab) }
+                                    ),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                if (isShown) {
+                                    Spacer(Modifier.size(22.dp))
+                                } else {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (active) palette.accent else palette.textPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = label,
+                                    style = TextStyle(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (active) palette.accent else palette.textPrimary,
+                                        shadow = textShadow
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Separate 58x58dp Circular Search Glass Button
-            val searchActive = !settingsOpen && activeTab == PrimaryTab.SEARCH
+            // Shared Active Tab Icon (travels from its slot center to circle center with collapse-only left squash)
+            val fromX = insetDp + slotW * (shownTabIdx + 0.5f)
+            val centreX = lerpDp(fromX, capsuleW * 0.5f, t)
+            val centreY = lerpDp(22.dp, 24.dp, t)
+            val squash = if (isCollapsing) dockSelectedIconLeftSquash(t) else 1.0f
+            val sharedActive = (!settingsOpen && activeTab == mainTabs[shownTabIdx].first) || dragIdx != null || t > 0.5f
+            Icon(
+                imageVector = mainTabs[shownTabIdx].third,
+                contentDescription = mainTabs[shownTabIdx].second,
+                tint = if (sharedActive) palette.accent else palette.textPrimary,
+                modifier = Modifier
+                    .offset(x = centreX - 11.dp, y = centreY - 11.dp)
+                    .size(22.dp)
+                    .graphicsLayer {
+                        scaleX = 1.08f * squash
+                        scaleY = 1.08f
+                    }
+            )
+        }
+
+        // 3. Separate Circular Search Glass Button (58dp -> 48dp)
+        val searchActive = !settingsOpen && activeTab == PrimaryTab.SEARCH
+        Box(
+            modifier = Modifier
+                .offset(x = searchLeft, y = searchTop)
+                .size(searchSize)
+                .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
+                .clickable { onSelectTab(PrimaryTab.SEARCH) },
+            contentAlignment = Alignment.Center
+        ) {
             Box(
                 modifier = Modifier
-                    .size(58.dp)
-                    .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
-                    .clickable { onSelectTab(PrimaryTab.SEARCH) },
+                    .fillMaxSize()
+                    .padding(4.dp)
+                    .clip(CircleShape)
+                    .background(if (searchActive) palette.accent.copy(alpha = 0.14f) else Color.Transparent),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(4.dp)
-                        .clip(CircleShape)
-                        .background(if (searchActive) palette.accent.copy(alpha = 0.14f) else Color.Transparent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = if (searchActive) palette.accent else palette.textPrimary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = if (searchActive) palette.accent else palette.textPrimary,
+                    modifier = Modifier.size(lerpDp(26.dp, 23.dp, t))
+                )
             }
         }
     }
@@ -326,6 +511,7 @@ fun MobileFloatingMiniPlayer(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    collapseProgress: Float = 0f,
     onPrevious: () -> Unit = {},
     onOpenQueue: () -> Unit = onExpand,
     hazeState: HazeState? = null,
@@ -335,6 +521,7 @@ fun MobileFloatingMiniPlayer(
     onOpenDragEnd: (Float) -> Unit = {}
 ) {
     val track = state.currentTrack ?: return
+    val t = collapseProgress.coerceIn(0f, 1f)
     val palette = LocalLokalPalette.current
     val isUltra = palette.renderingBudget == RenderingBudget.ULTRA
     val isPerf = palette.renderingBudget == RenderingBudget.PERFORMANCE
@@ -414,17 +601,23 @@ fun MobileFloatingMiniPlayer(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .padding(
+                    start = lerpDp(12.dp, 9.dp, t),
+                    end = lerpDp(4.dp, 2.dp, t),
+                    top = lerpDp(4.dp, 0.dp, t),
+                    bottom = lerpDp(4.dp, 0.dp, t)
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Circular 40dp cover art (1:1 Flutter KonnektedArtwork radius 21)
+            // Circular cover art (40dp -> 31dp on collapse)
+            val artSize = lerpDp(40.dp, 31.dp, t)
             TrackArtwork(
                 artworkUri = track.artworkUri,
-                size = 40.dp,
-                cornerRadius = 20.dp,
+                size = artSize,
+                cornerRadius = artSize / 2,
                 seed = "${track.artist}:${track.album}"
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(lerpDp(10.dp, 8.dp, t)))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.Center
@@ -481,30 +674,53 @@ fun MobileFloatingMiniPlayer(
                     }
                 }
             }
-            // Exact action order: Play/Pause (29dp), Next (24dp), Queue (22dp)
-            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(38.dp)) {
+            // Exact Flutter action morph: Play/Pause (29->24dp), Next (fades by t/0.56), Queue (fades by (t-0.18)/0.70)
+            val nextReveal = (1f - DockEaseInOutCubic.transform((t / 0.56f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            val queueReveal = (1f - DockEaseInOutCubic.transform(((t - 0.18f) / 0.70f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier.size(lerpDp(38.dp, 34.dp, t))
+            ) {
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Play/Pause",
                     tint = palette.textPrimary,
-                    modifier = Modifier.size(29.dp)
+                    modifier = Modifier.size(lerpDp(29.dp, 24.dp, t))
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = "Next",
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(24.dp)
-                )
+            if (nextReveal > 0.02f) {
+                IconButton(
+                    onClick = onNext,
+                    enabled = nextReveal >= 0.85f,
+                    modifier = Modifier
+                        .width(36.dp * nextReveal)
+                        .height(36.dp)
+                        .alpha(nextReveal)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Next",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
-            IconButton(onClick = onOpenQueue, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = "Queue",
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
+            if (queueReveal > 0.02f) {
+                IconButton(
+                    onClick = onOpenQueue,
+                    enabled = queueReveal >= 0.85f,
+                    modifier = Modifier
+                        .width(36.dp * queueReveal)
+                        .height(36.dp)
+                        .alpha(queueReveal)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = "Queue",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 

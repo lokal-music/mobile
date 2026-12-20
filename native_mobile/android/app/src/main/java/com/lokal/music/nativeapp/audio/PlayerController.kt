@@ -19,6 +19,8 @@ import android.provider.Settings
 import android.view.KeyEvent
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -124,8 +126,10 @@ data class LokalUiState(
     val enabledDiscoveryProviders: Set<String> = DiscoveryProviderId.configurable.map { it.id }.toSet(),
     val hiddenDiscoveryShelves: Set<String> = emptySet(),
     val discoveryShelfOrder: List<String> = DISCOVERY_SHELVES.map { it.id },
+    val discoverySelectedSource: String = DiscoveryProviderId.LISTENBRAINZ.id,
     val followedArtists: Set<String> = emptySet(),
     val flowConfig: FlowConfig = FlowConfig(),
+    val playbackError: String? = null,
 
     // Connected Accounts & YouTube Music / InnerTubeX Preferences
     val profileName: String = "Listener",
@@ -149,6 +153,11 @@ data class LokalUiState(
     val httpAddons: List<HttpAddon> = emptyList(),
     val networkServers: List<NetworkServer> = emptyList(),
     val radioStations: List<RadioStation> = emptyList(),
+    val radioFavorites: List<RadioStation> = emptyList(),
+    val radioCountryCode: String = "",
+    val radioTag: String = "",
+    val radioLosslessOnly: Boolean = false,
+    val radioHasMore: Boolean = false,
     val radioLoading: Boolean = false,
 
     // Lokal Link v2 (Morneye-style Multi-Device Discovery, Remote & Handoff)
@@ -202,6 +211,9 @@ class PlayerController(
     private var lastRecordedTrackId: String? = null
     private var unshuffledQueue: List<Track> = emptyList()
     private var isReshufflingCycle: Boolean = false
+    @Volatile
+    private var hasDeferredRestoredTrack: Boolean = false
+    private var lastPersistUptimeMs: Long = 0L
     private val deviceId: String = core.getSetting("device_id") ?: UUID.randomUUID().toString().also {
         core.setSetting("device_id", it)
     }
@@ -374,6 +386,10 @@ class PlayerController(
             val savedShelfOrderRaw = core.getSetting("discovery_shelf_order").orEmpty()
                 .split(",").map { it.trim() }.filter { it in defaultShelfIds }.distinct()
             val savedDiscoveryOrder = savedShelfOrderRaw + defaultShelfIds.filter { it !in savedShelfOrderRaw }
+            val savedSelectedSource = core.getSetting("discovery_selected_source")
+                ?.takeIf { id -> DiscoveryProviderId.entries.any { it.id == id } }
+                ?: DiscoveryProviderId.LISTENBRAINZ.id
+            val radioFavorites = core.radioFavoritesList()
             val savedFollowedArtists = core.getSetting("followed_artists").orEmpty()
                 .split("||").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val savedProfileName = core.getSetting("profile_name")?.takeIf { it.isNotBlank() } ?: "Listener"
@@ -430,7 +446,9 @@ class PlayerController(
                     enabledDiscoveryProviders = savedEnabledProviders,
                     hiddenDiscoveryShelves = savedHiddenDiscovery,
                     discoveryShelfOrder = savedDiscoveryOrder,
+                    discoverySelectedSource = savedSelectedSource,
                     followedArtists = savedFollowedArtists,
+                    radioFavorites = radioFavorites,
                     profileName = savedProfileName,
                     profileAvatarPath = savedProfileAvatar,
                     savedOnlineAlbums = savedOnlineAlbums,
@@ -464,6 +482,7 @@ class PlayerController(
                     recapSummary = recapSummary
                 )
             }
+            restoreLastPlayedSnapshot(tracks)
             if (linkAuto) {
                 withContext(Dispatchers.Main) { startLinkDiscovery() }
             }
@@ -493,6 +512,19 @@ class PlayerController(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val effective = isPlaying || isEffectivelyPlaying(player)
                 _state.update { it.copy(isPlaying = effective) }
+                if (!effective) {
+                    persistLastPlayed()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val detail = error.cause?.message ?: error.errorCodeName
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        playbackError = "Playback failed: $detail"
+                    )
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -552,6 +584,7 @@ class PlayerController(
         updateSignalPath(track)
         loadLyricsForTrack(track, forceNetwork = false)
         discoverMusicVideoForTrack(track, force = false)
+        persistLastPlayed()
         // Always notify Rust Smart Shuffle visit immediately (even for quick <3s skips).
         scope.launch(Dispatchers.IO) {
             core.recordShuffleVisit(track.id)
@@ -571,7 +604,7 @@ class PlayerController(
         scope.launch {
             while (isActive) {
                 val controller = mediaController
-                if (controller != null && _state.value.currentTrack != null) {
+                if (controller != null && _state.value.currentTrack != null && !hasDeferredRestoredTrack) {
                     val pos = controller.currentPosition.coerceAtLeast(0L)
                     val dur = controller.duration.takeIf { it > 0 } ?: _state.value.durationMs
                     val doc = _state.value.lyricsDocument
@@ -584,6 +617,10 @@ class PlayerController(
                             durationMs = dur,
                             activeLyricLineIndex = activeLine
                         )
+                    }
+                    if (_state.value.isPlaying && anchorNow - lastPersistUptimeMs >= 5_000L) {
+                        lastPersistUptimeMs = anchorNow
+                        persistLastPlayed()
                     }
                 }
                 delay(200L)
@@ -821,6 +858,7 @@ class PlayerController(
         autoPlay: Boolean,
         source: String
     ) {
+        hasDeferredRestoredTrack = false
         val safeIndex = startIndex.coerceIn(0, ordered.lastIndex)
         val mediaItems = ordered.map { trackToMediaItem(it) }
         val active = ordered[safeIndex]
@@ -964,8 +1002,10 @@ class PlayerController(
     }
 
     fun clearQueue() {
+        hasDeferredRestoredTrack = false
         mediaController?.clearMediaItems()
         unshuffledQueue = emptyList()
+        scope.launch(Dispatchers.IO) { core.setSetting("last_played_snapshot_v1", "") }
         _state.update {
             it.copy(
                 queue = emptyList(),
@@ -976,6 +1016,99 @@ class PlayerController(
                 durationMs = 0L
             )
         }
+    }
+
+    fun clearPlaybackError() {
+        _state.update { it.copy(playbackError = null) }
+    }
+
+    fun setDiscoverySelectedSource(sourceId: String) {
+        _state.update { it.copy(discoverySelectedSource = sourceId) }
+        scope.launch(Dispatchers.IO) { core.setSetting("discovery_selected_source", sourceId) }
+    }
+
+    fun persistLastPlayed() {
+        val st = _state.value
+        val track = st.currentTrack ?: return
+        if (track.id.startsWith("radio:")) return
+        lastPersistUptimeMs = SystemClock.uptimeMillis()
+        val snap = JSONObject()
+            .put("trackId", track.id)
+            .put("positionMs", st.positionMs.coerceAtLeast(0L))
+            .put("currentIndex", st.currentIndex.coerceAtLeast(0))
+            .put("source", st.playingFrom)
+            .put("queueIds", JSONArray().apply {
+                st.queue.take(200).forEach { put(it.id) }
+            })
+            .put(
+                "trackJson",
+                JSONObject()
+                    .put("id", track.id)
+                    .put("title", track.title)
+                    .put("artist", track.artist)
+                    .put("album", track.album)
+                    .put("durationMs", track.durationMs)
+                    .put("uri", track.uri)
+                    .put("artworkUri", track.artworkUri ?: JSONObject.NULL)
+                    .put("codec", track.codec)
+                    .put("qualityTier", track.qualityTier)
+                    .put("isRemoteStream", track.isRemoteStream)
+            )
+        val raw = snap.toString()
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("last_played_snapshot_v1", raw)
+        }
+    }
+
+    private fun restoreLastPlayedSnapshot(libraryTracks: List<Track>) {
+        if (_state.value.currentTrack != null) return
+        val raw = core.getSetting("last_played_snapshot_v1")?.trim().orEmpty()
+        if (raw.isEmpty()) return
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val trackId = obj.optString("trackId")
+        if (trackId.isBlank()) return
+        val byId = libraryTracks.associateBy { it.id }
+        val qArr = obj.optJSONArray("queueIds")
+        val restoredQueue = buildList {
+            if (qArr != null) {
+                for (i in 0 until qArr.length()) {
+                    byId[qArr.optString(i)]?.let { add(it) }
+                }
+            }
+        }
+        val track = byId[trackId] ?: obj.optJSONObject("trackJson")?.let { tj ->
+            Track(
+                id = tj.optString("id"),
+                title = tj.optString("title"),
+                artist = tj.optString("artist"),
+                album = tj.optString("album"),
+                durationMs = tj.optLong("durationMs", 0L),
+                uri = tj.optString("uri"),
+                artworkUri = if (tj.isNull("artworkUri")) null else tj.optString("artworkUri").takeIf { it.isNotBlank() },
+                codec = tj.optString("codec", "audio"),
+                qualityTier = tj.optString("qualityTier", "Local"),
+                isRemoteStream = tj.optBoolean("isRemoteStream", false)
+            )
+        } ?: return
+        val finalQueue = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(track)
+        val storedIdx = obj.optInt("currentIndex", 0)
+        val finalIdx = if (finalQueue.getOrNull(storedIdx)?.id == track.id) storedIdx
+        else finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val savedPos = obj.optLong("positionMs", 0L).coerceIn(0L, track.durationMs.coerceAtLeast(0L).let { if (it > 0) it else Long.MAX_VALUE })
+        val source = obj.optString("source").ifBlank { "Library" }
+        hasDeferredRestoredTrack = true
+        _state.update {
+            it.copy(
+                queue = finalQueue,
+                currentIndex = finalIdx,
+                currentTrack = track,
+                positionMs = savedPos,
+                durationMs = track.durationMs,
+                playingFrom = source,
+                isPlaying = false
+            )
+        }
+        updateSignalPath(track)
     }
 
     fun togglePlayPause() {
@@ -994,7 +1127,23 @@ class PlayerController(
             return
         }
         val c = mediaController ?: return
-        if (c.isPlaying) c.pause() else c.play()
+        if (hasDeferredRestoredTrack && c.mediaItemCount == 0 && _state.value.queue.isNotEmpty()) {
+            val st = _state.value
+            applyQueueToMediaController(
+                ordered = st.queue,
+                startIndex = st.currentIndex.coerceAtLeast(0),
+                startPositionMs = st.positionMs,
+                autoPlay = true,
+                source = st.playingFrom
+            )
+            return
+        }
+        if (c.isPlaying) {
+            c.pause()
+            persistLastPlayed()
+        } else {
+            c.play()
+        }
     }
 
     fun nextTrack() {
@@ -1054,8 +1203,14 @@ class PlayerController(
             }
             return
         }
+        if (hasDeferredRestoredTrack && (mediaController?.mediaItemCount ?: 0) == 0) {
+            _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
+            persistLastPlayed()
+            return
+        }
         mediaController?.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
+        persistLastPlayed()
     }
 
     fun toggleShuffle() {
@@ -2267,14 +2422,16 @@ class PlayerController(
     fun checkKouzuUsage(onDone: (Result<String>) -> Unit) {
         scope.launch(Dispatchers.IO) {
             val res = core.kouzuCheckUsage().map { json ->
-                val used = json.opt("used") ?: json.opt("requests_used") ?: json.opt("count")
-                val limit = json.opt("limit") ?: json.opt("quota") ?: json.opt("max")
+                val used = json.opt("usageToday") ?: json.opt("used") ?: json.opt("requests_used") ?: json.opt("count")
+                val limit = json.opt("dailyLimit") ?: json.opt("streamLimit") ?: json.opt("limit") ?: json.opt("quota") ?: json.opt("max")
+                val remaining = json.opt("remainingToday")
                 val tier = json.optString("plan").ifBlank { json.optString("tier") }
                 buildString {
                     if (tier.isNotBlank()) append("Plan: $tier · ")
-                    if (used != null && limit != null) append("Usage: $used / $limit")
-                    else if (used != null) append("Usage: $used")
-                    else append("Key valid (${json.toString().take(120)})")
+                    if (used != null && limit != null) append("Today: $used / $limit")
+                    else if (used != null) append("Today: $used")
+                    if (remaining != null) append(" ($remaining left)")
+                    if (isEmpty()) append("Key valid (${json.toString().take(120)})")
                 }
             }
             withContext(Dispatchers.Main) { onDone(res) }
@@ -2363,12 +2520,59 @@ class PlayerController(
         }
     }
 
-    fun searchRadio(query: String) {
-        _state.update { it.copy(radioLoading = true) }
+    fun searchRadio(
+        query: String,
+        countryCode: String = _state.value.radioCountryCode,
+        tag: String = _state.value.radioTag,
+        losslessOnly: Boolean = _state.value.radioLosslessOnly,
+        append: Boolean = false
+    ) {
+        val currentOffset = if (append) _state.value.radioStations.size else 0
+        _state.update {
+            it.copy(
+                radioLoading = true,
+                radioCountryCode = countryCode,
+                radioTag = tag,
+                radioLosslessOnly = losslessOnly
+            )
+        }
         scope.launch(Dispatchers.IO) {
-            val stations = try { core.radioSearch(query.trim(), 25) } catch (_: Throwable) { emptyList() }
+            val pageSize = 60
+            val fetched = try {
+                core.radioSearch(
+                    query = query.trim(),
+                    limit = pageSize,
+                    countryCode = countryCode,
+                    tag = tag,
+                    offset = currentOffset,
+                    losslessOnly = losslessOnly
+                )
+            } catch (_: Throwable) {
+                emptyList()
+            }
             withContext(Dispatchers.Main) {
-                _state.update { it.copy(radioStations = stations, radioLoading = false) }
+                _state.update { prev ->
+                    val merged = if (append) {
+                        val seen = prev.radioStations.map { it.id }.toHashSet()
+                        prev.radioStations + fetched.filter { seen.add(it.id) }
+                    } else {
+                        fetched
+                    }
+                    prev.copy(
+                        radioStations = merged,
+                        radioHasMore = fetched.size >= 30,
+                        radioLoading = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleRadioFavorite(station: RadioStation) {
+        scope.launch(Dispatchers.IO) {
+            val updated = core.radioFavoriteToggle(station)
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(radioFavorites = updated) }
             }
         }
     }
@@ -2378,20 +2582,132 @@ class PlayerController(
 
     fun playOnlineTrack(track: OnlineTrack, onError: (String) -> Unit = {}) {
         scope.launch(Dispatchers.IO) {
-            val finalUrl = if (track.needsStreamResolve) {
-                val resolved = core.soundcloudResolveStream(track.streamUrl)
-                if (resolved.isFailure || resolved.getOrNull().isNullOrBlank()) {
-                    withContext(Dispatchers.Main) {
-                        onError(resolved.exceptionOrNull()?.message ?: "Could not resolve SoundCloud stream URL")
-                    }
-                    return@launch
+            var finalUrl = track.streamUrl
+            var finalHeaders = track.headers
+            var finalCodec = track.codec.ifBlank { "audio" }
+            var finalQuality = track.quality.ifBlank { "Stream" }
+            var finalBitrate: Int? = null
+            var finalSampleRate: Int? = null
+            var finalBitDepth: Int? = null
+
+            fun fail(msg: String) {
+                scope.launch(Dispatchers.Main) {
+                    _state.update { it.copy(playbackError = msg) }
+                    onError(msg)
                 }
-                resolved.getOrNull()!!
-            } else {
-                track.streamUrl
             }
+
+            fun parseHeaders(obj: JSONObject?): Map<String, String> {
+                if (obj == null) return emptyMap()
+                val out = HashMap<String, String>()
+                obj.keys().forEach { k ->
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) out[k] = v
+                }
+                return out
+            }
+
+            when {
+                track.sourceId == "ytm" -> {
+                    val sess = core.ytmGetSession()
+                    val cookieHdr = sess.optString("cookie_header").takeIf { it.isNotBlank() }
+                    val vd = sess.optString("visitor_data").takeIf { it.isNotBlank() }
+                    val nativeAudio = NativeMusicVideoResolver.resolvePlayableAudio(context, track.id, cookieHdr, vd)
+                    if (nativeAudio != null) {
+                        finalUrl = nativeAudio.audioUrl
+                        finalHeaders = nativeAudio.headers
+                        finalCodec = nativeAudio.codec
+                        finalBitrate = nativeAudio.bitrateKbps
+                        finalQuality = "HIGH"
+                    } else {
+                        val rustRes = core.ytmResolveStream(track.id, preferMp4Only = false)
+                        val obj = rustRes.getOrNull()
+                        val u = obj?.optString("stream_url").orEmpty()
+                        if (rustRes.isFailure || u.isBlank()) {
+                            fail(rustRes.exceptionOrNull()?.message ?: "Could not resolve YouTube audio stream.")
+                            return@launch
+                        }
+                        finalUrl = u
+                        finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                        finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                        finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
+                    }
+                }
+
+                track.sourceId == "soundcloud" -> {
+                    val res = core.soundcloudResolveTrack(track.id, track.streamUrl, allowOggHls = true)
+                    val obj = res.getOrNull()
+                    val u = obj?.optString("stream_url").orEmpty()
+                    if (res.isFailure || u.isBlank()) {
+                        fail(res.exceptionOrNull()?.message ?: "Could not resolve SoundCloud stream.")
+                        return@launch
+                    }
+                    finalUrl = u
+                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                    finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
+                }
+
+                track.sourceId == "kouzu" -> {
+                    val res = core.kouzuResolveStream(track.id, preferSaver = _state.value.ecoDataMode)
+                    val obj = res.getOrNull()
+                    val u = obj?.optString("stream_url").orEmpty()
+                    if (res.isFailure || u.isBlank()) {
+                        fail(res.exceptionOrNull()?.message ?: "Could not resolve Kouzu stream.")
+                        return@launch
+                    }
+                    finalUrl = u
+                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                    finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
+                    finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
+                    finalBitDepth = obj?.optInt("bit_depth", 0)?.takeIf { it > 0 }
+                }
+
+                track.sourceId == "monochrome" -> {
+                    val res = core.monochromeResolveStream(track.id)
+                    val obj = res.getOrNull()
+                    val u = obj?.optString("stream_url").orEmpty()
+                    if (res.isFailure || u.isBlank()) {
+                        fail(res.exceptionOrNull()?.message ?: "Monochrome stream unavailable.")
+                        return@launch
+                    }
+                    finalUrl = u
+                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                    finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
+                    finalBitDepth = obj?.optInt("bit_depth", 0)?.takeIf { it > 0 }
+                }
+
+                track.sourceId.startsWith("http:") -> {
+                    val cacheDir = File(context.cacheDir, "addon_streams").apply { mkdirs() }.absolutePath
+                    val res = core.httpAddonResolveStream(track.sourceId, track.id, cacheDir)
+                    val obj = res.getOrNull()
+                    val u = obj?.optString("stream_url").orEmpty()
+                    if (res.isFailure || u.isBlank()) {
+                        fail(res.exceptionOrNull()?.message ?: "Could not resolve HTTP add-on stream.")
+                        return@launch
+                    }
+                    finalUrl = u
+                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                }
+
+                track.needsStreamResolve -> {
+                    val resolved = core.soundcloudResolveStream(track.streamUrl)
+                    val u = resolved.getOrNull().orEmpty()
+                    if (resolved.isFailure || u.isBlank()) {
+                        fail(resolved.exceptionOrNull()?.message ?: "Could not resolve stream URL.")
+                        return@launch
+                    }
+                    finalUrl = u
+                }
+            }
+
             if (finalUrl.isBlank()) {
-                withContext(Dispatchers.Main) { onError("No playable stream URL for this track") }
+                fail("No playable stream URL for this track.")
                 return@launch
             }
             val playable = Track(
@@ -2402,10 +2718,13 @@ class PlayerController(
                 durationMs = track.durationMs,
                 uri = finalUrl,
                 artworkUri = track.artworkUrl,
-                codec = track.codec.ifBlank { "audio" },
-                qualityTier = track.quality.ifBlank { "Stream" },
-                isRemoteStream = true,
-                httpHeaders = track.headers
+                codec = finalCodec,
+                sampleRateHz = finalSampleRate,
+                bitDepth = finalBitDepth,
+                bitrateKbps = finalBitrate,
+                qualityTier = finalQuality,
+                isRemoteStream = !finalUrl.startsWith("file://"),
+                httpHeaders = finalHeaders
             )
             withContext(Dispatchers.Main) {
                 playQueue(listOf(playable), startIndex = 0, source = track.sourceName, keepShuffleOrder = true)
@@ -2727,9 +3046,16 @@ class PlayerController(
                 track.artworkUri?.let { setArtworkUri(Uri.parse(it)) }
             }
             .build()
+        val uriLower = track.uri.lowercase()
+        val mimeHint = when {
+            uriLower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
+            uriLower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
         return MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(track.uri)
+            .apply { if (mimeHint != null) setMimeType(mimeHint) }
             .setMediaMetadata(metadata)
             .build()
     }

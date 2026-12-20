@@ -44,6 +44,14 @@ data class ResolvedNativeVideo(
     val height: Int?
 )
 
+data class ResolvedNativeAudio(
+    val videoId: String,
+    val audioUrl: String,
+    val headers: Map<String, String>,
+    val codec: String,
+    val bitrateKbps: Int
+)
+
 /**
  * Self-contained Android native InnerTubeX music-video resolver for `MergingMediaSource`.
  * Walks non-PoToken clients, validates both adaptive `googlevideo.com` legs via byte-range
@@ -279,6 +287,82 @@ object NativeMusicVideoResolver {
                         videoUrl = videoUrl,
                         headers = stream.headers,
                         height = stream.videoHeight
+                    )
+                }
+                excludeProfile(videoId, stream.profileId)
+            }
+            null
+        }
+    }
+
+    suspend fun resolvePlayableAudio(
+        context: Context,
+        videoId: String,
+        cookieHeader: String? = null,
+        visitorData: String? = null,
+        maxAttempts: Int = 3
+    ): ResolvedNativeAudio? = withContext(Dispatchers.IO) {
+        if (!Regex("^[A-Za-z0-9_-]{11}$").matches(videoId)) return@withContext null
+        resolveMutex.withLock {
+            val (tube, ext) = try {
+                ensureInit(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@withLock null
+            }
+
+            val loc = Locale.getDefault()
+            tube.locale = YouTubeLocale(
+                gl = loc.country.ifBlank { "US" },
+                hl = loc.language.ifBlank { "en" }
+            )
+            if (!cookieHeader.isNullOrBlank()) {
+                runCatching { tube.cookie = cookieHeader }
+            }
+            if (!visitorData.isNullOrBlank()) {
+                runCatching { tube.visitorData = visitorData }
+            }
+
+            repeat(maxAttempts.coerceIn(1, 3)) {
+                val stream = try {
+                    ext.extract(
+                        videoId = videoId,
+                        hints = ContentHints(
+                            wantVideo = false
+                        ).withStreamCapabilities(
+                            allowHls = false,
+                            allowSabr = false,
+                            allowBoundedRange = true
+                        ),
+                        excludedClients = excludedFor(videoId),
+                        audioQuality = AudioQuality.AUTO,
+                        clientPlaybackNonce = generateClientPlaybackNonce()
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    return@withLock null
+                } ?: return@withLock null
+
+                if (stream.sabrBootstrap != null || !isPlayableMediaUrl(stream.audioUrl)) {
+                    excludeProfile(videoId, stream.profileId)
+                    return@repeat
+                }
+                if (probeLeg(stream.audioUrl, stream.headers)) {
+                    val mime = stream.mimeType.orEmpty().lowercase()
+                    val codec = when {
+                        mime.contains("opus") || mime.contains("webm") -> "OPUS"
+                        mime.contains("flac") -> "FLAC"
+                        else -> "AAC"
+                    }
+                    val kbps = ((stream.bitrate ?: 0) / 1000).coerceAtLeast(64)
+                    return@withLock ResolvedNativeAudio(
+                        videoId = videoId,
+                        audioUrl = stream.audioUrl,
+                        headers = stream.headers,
+                        codec = codec,
+                        bitrateKbps = kbps
                     )
                 }
                 excludeProfile(videoId, stream.profileId)

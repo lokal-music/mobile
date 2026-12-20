@@ -43,12 +43,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.lokal.music.nativeapp.R
 import com.lokal.music.nativeapp.audio.LokalUiState
+import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AppleCoverFlow
 import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.LokalHomeModePill
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.components.TrackRow
+import com.lokal.music.nativeapp.ui.components.YouTubeMusicSignInDialog
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.lokalSurface
@@ -67,7 +72,18 @@ private enum class LocalShelfTab(val label: String) {
  * smart mixes under a provider label (core.smartMixes() knows nothing about those services).
  * Hidden until each shelf is fed by its own provider data, so the UI does not claim otherwise.
  */
-private const val PROVIDER_SHELVES_HAVE_REAL_DATA = false
+private val RADIO_COUNTRIES = listOf(
+    "" to "Worldwide", "FR" to "France", "US" to "USA", "GB" to "UK",
+    "DE" to "Germany", "CA" to "Canada", "NL" to "Netherlands", "IT" to "Italy",
+    "ES" to "Spain", "JP" to "Japan", "AU" to "Australia", "BR" to "Brazil",
+    "BE" to "Belgium", "CH" to "Switzerland"
+)
+
+private val RADIO_TAGS = listOf(
+    "" to "All", "jazz" to "Jazz", "electronic" to "Electronic", "rock" to "Rock",
+    "classical" to "Classical", "hip hop" to "Hip-Hop", "ambient" to "Ambient",
+    "soul" to "Soul", "pop" to "Pop", "world" to "World"
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -90,14 +106,27 @@ fun HomeScreen(
     onToggleFollowArtist: (String) -> Unit,
     onUpdateFlowConfig: (FlowConfig) -> Unit,
     onSaveFlowPlaylist: (String, List<Track>) -> Unit,
-    onRefreshHome: () -> Unit = {}
+    onRefreshHome: () -> Unit = {},
+    controller: PlayerController? = null
 ) {
+    val context = LocalContext.current
     val palette = LocalLokalPalette.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var localShelf by remember { mutableStateOf(LocalShelfTab.MIXES) }
-    var selectedProvider by remember { mutableStateOf(DiscoveryProviderId.ALL) }
+    var selectedProvider by remember(state.discoverySelectedSource) {
+        mutableStateOf(
+            DiscoveryProviderId.entries.firstOrNull { it.id == state.discoverySelectedSource }
+                ?: DiscoveryProviderId.LISTENBRAINZ
+        )
+    }
     var customizeOpen by remember { mutableStateOf(false) }
+    var showInlineYtmDialog by remember { mutableStateOf(false) }
+    var showInlineSpotifyDialog by remember { mutableStateOf(false) }
+    var showInlineLbDialog by remember { mutableStateOf(false) }
+    var radioMode by remember { mutableIntStateOf(0) } // 0=Explore, 1=Favorites, 2=Lossless
+    var radioQuery by remember { mutableStateOf("") }
+    var radioLoadedOnce by remember { mutableStateOf(false) }
     var flowSeedNonce by remember { mutableIntStateOf(0) }
     var discoveryRefreshNonce by remember { mutableIntStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -155,6 +184,20 @@ fun HomeScreen(
                 Triple(artist, list.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri, list)
             }
             .sortedByDescending { it.third.size }
+    }
+
+    LaunchedEffect(homeMode, selectedProvider, radioMode, radioQuery, state.radioCountryCode, state.radioTag) {
+        if (homeMode == HomeMode.DISCOVERY && selectedProvider == DiscoveryProviderId.RADIO && radioMode != 1) {
+            if (radioLoadedOnce) delay(320L)
+            radioLoadedOnce = true
+            controller?.searchRadio(
+                query = radioQuery,
+                countryCode = state.radioCountryCode,
+                tag = state.radioTag,
+                losslessOnly = (radioMode == 2),
+                append = false
+            )
+        }
     }
 
     val homeListContent: @Composable () -> Unit = {
@@ -452,7 +495,7 @@ fun HomeScreen(
                         .padding(horizontal = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Centered thin frosted-glass Discovery source capsule (long-press a source to customize feed)
+                    // Exact 5 Discovery chips (NO "All Sources", NO "Followed Artists"; long-press to customize)
                     Box(
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center
@@ -467,28 +510,20 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            DiscoverySourceChip(
-                                label = DiscoveryProviderId.ALL.label,
-                                active = selectedProvider == DiscoveryProviderId.ALL,
-                                onClick = { selectedProvider = DiscoveryProviderId.ALL },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    customizeOpen = true
-                                }
-                            )
-                            DiscoveryProviderId.configurable
-                                .filter { it.id in state.enabledDiscoveryProviders }
-                                .forEach { provider ->
-                                    DiscoverySourceChip(
-                                        label = provider.label,
-                                        active = selectedProvider == provider,
-                                        onClick = { selectedProvider = provider },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            customizeOpen = true
-                                        }
-                                    )
-                                }
+                            DiscoveryProviderId.configurable.forEach { provider ->
+                                DiscoverySourceChip(
+                                    label = provider.label,
+                                    active = selectedProvider == provider,
+                                    onClick = {
+                                        selectedProvider = provider
+                                        controller?.setDiscoverySelectedSource(provider.id)
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        customizeOpen = true
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -496,196 +531,302 @@ fun HomeScreen(
                 }
             }
 
-            fun showShelf(shelfId: String, provider: DiscoveryProviderId): Boolean {
-                if (provider.id !in state.enabledDiscoveryProviders) return false
-                if (shelfId in state.hiddenDiscoveryShelves) return false
-                if (selectedProvider != DiscoveryProviderId.ALL && selectedProvider != provider) return false
-                return true
-            }
-
-            val orderedShelfIds = state.discoveryShelfOrder.ifEmpty { DISCOVERY_SHELVES.map { it.id } }
-            orderedShelfIds.forEach { shelfId ->
-                when (shelfId) {
-                    "spotify_mixed" -> {
-                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("spotify_mixed", DiscoveryProviderId.SPOTIFY)) {
-                            item(key = "shelf_spotify_mixed") {
-                                DiscoveryProviderShelf(
-                                    title = "Spotify · Mixed for You",
-                                    subtitle = if (state.spotifyConnected) {
-                                        "Pathfinder session (${state.spotifyUsername.ifBlank { "Connected" }}) · matches local library first"
-                                    } else {
-                                        "Connect Spotify session in Settings → Accounts to pull personal mixes"
-                                    },
-                                    connected = state.spotifyConnected,
-                                    connectLabel = "Connect Spotify",
-                                    mixes = state.smartMixes.take(2),
-                                    badgeText = "Spotify",
-                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Spotify · ${mix.title}") }
-                                )
-                            }
+            when (selectedProvider) {
+                DiscoveryProviderId.LISTENBRAINZ -> {
+                    item(key = "disc_listenbrainz") {
+                        if (!state.listenBrainzConnected) {
+                            DiscoveryConnectCard(
+                                icon = Icons.Default.Explore,
+                                title = "Connect ListenBrainz for Discovery",
+                                subtitle = "Add your ListenBrainz user token to unlock Daily & Weekly Jams, personalized recommendations, and listening stats.",
+                                primaryLabel = "Add Token",
+                                onPrimary = { showInlineLbDialog = true },
+                                secondaryLabel = "Open Accounts",
+                                onSecondary = { onOpenSettings(SettingsCategory.ACCOUNTS) }
+                            )
+                        } else {
+                            DiscoveryProviderShelf(
+                                title = "ListenBrainz · Weekly Jams",
+                                subtitle = "Open collaborative filtering for ${state.listenBrainzUsername.ifBlank { "Listener" }}",
+                                connected = true,
+                                connectLabel = "Manage",
+                                mixes = state.smartMixes.take(3),
+                                badgeText = "ListenBrainz",
+                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "ListenBrainz · ${mix.title}") }
+                            )
                         }
                     }
+                }
 
-                    "ytm_mixes" -> {
-                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("ytm_mixes", DiscoveryProviderId.YOUTUBE_MUSIC)) {
-                            item(key = "shelf_ytm_mixes") {
-                                DiscoveryProviderShelf(
-                                    title = "YouTube Music · Personal Mixes",
-                                    subtitle = if (state.youtubeMusicConnected) {
-                                        "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }} · ${state.youtubeMusicResolverClient}) · Quick Picks & Supermix"
-                                    } else {
-                                        "Sign in with InnerTubeX session for Quick Picks, My Supermix & Music Videos"
-                                    },
-                                    connected = state.youtubeMusicConnected,
-                                    connectLabel = "Sign in to YTM",
-                                    mixes = state.smartMixes.reversed().take(2),
-                                    badgeText = state.youtubeMusicResolverClient,
-                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "YTM · ${mix.title}") }
-                                )
-                            }
+                DiscoveryProviderId.YOUTUBE_MUSIC -> {
+                    item(key = "disc_ytm") {
+                        if (!state.youtubeMusicConnected) {
+                            DiscoveryConnectCard(
+                                icon = Icons.Default.PlayCircleOutline,
+                                title = "Sign in to YouTube Music",
+                                subtitle = "Sign in with Google directly in the app to load your mixes, personalized picks, and music video matching.",
+                                primaryLabel = "Sign in",
+                                onPrimary = { showInlineYtmDialog = true },
+                                secondaryLabel = "Accounts",
+                                onSecondary = { onOpenSettings(SettingsCategory.ACCOUNTS) }
+                            )
+                        } else {
+                            DiscoveryProviderShelf(
+                                title = "YouTube Music · Personal Mixes",
+                                subtitle = "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }})",
+                                connected = true,
+                                connectLabel = "Manage",
+                                mixes = state.smartMixes.reversed().take(3),
+                                badgeText = "YouTube",
+                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "YouTube · ${mix.title}") }
+                            )
                         }
                     }
+                }
 
-                    "lastfm_picks" -> {
-                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("lastfm_picks", DiscoveryProviderId.LASTFM)) {
-                            item(key = "shelf_lastfm_picks") {
-                                DiscoveryProviderShelf(
-                                    title = "Last.fm · Taste Matches",
-                                    subtitle = if (state.lastFmConnected) {
-                                        "Scrobble graph for ${state.lastFmUsername.ifBlank { "Listener" }} · Neighbours & Recommended"
-                                    } else {
-                                        "Link Last.fm in Settings → Accounts for scrobble-based taste mixes"
-                                    },
-                                    connected = state.lastFmConnected,
-                                    connectLabel = "Link Last.fm",
-                                    mixes = state.smartMixes.take(2),
-                                    badgeText = "Last.fm",
-                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Last.fm · ${mix.title}") }
-                                )
-                            }
+                DiscoveryProviderId.SPOTIFY -> {
+                    item(key = "disc_spotify") {
+                        if (!state.spotifyConnected) {
+                            DiscoveryConnectCard(
+                                icon = Icons.Default.LibraryMusic,
+                                title = "Connect Spotify for Discovery",
+                                subtitle = "Paste your Spotify sp_dc session cookie to unlock your Mixed for You shelves and playlist sync.",
+                                primaryLabel = "Enter cookie",
+                                onPrimary = { showInlineSpotifyDialog = true },
+                                secondaryLabel = "Accounts",
+                                onSecondary = { onOpenSettings(SettingsCategory.ACCOUNTS) }
+                            )
+                        } else {
+                            DiscoveryProviderShelf(
+                                title = "Spotify · Mixed for You",
+                                subtitle = "Connected (${state.spotifyUsername.ifBlank { "Spotify session" }})",
+                                connected = true,
+                                connectLabel = "Manage",
+                                mixes = state.smartMixes.take(3),
+                                badgeText = "Spotify",
+                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Spotify · ${mix.title}") }
+                            )
                         }
                     }
+                }
 
-                    "listenbrainz_jams" -> {
-                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("listenbrainz_jams", DiscoveryProviderId.LISTENBRAINZ)) {
-                            item(key = "shelf_listenbrainz_jams") {
-                                DiscoveryProviderShelf(
-                                    title = "ListenBrainz · Weekly Jams",
-                                    subtitle = if (state.listenBrainzConnected) {
-                                        "Open collaborative filtering for ${state.listenBrainzUsername.ifBlank { "Listener" }}"
-                                    } else {
-                                        "Link ListenBrainz to unlock Weekly Jams & Weekly Exploration"
-                                    },
-                                    connected = state.listenBrainzConnected,
-                                    connectLabel = "Link ListenBrainz",
-                                    mixes = state.smartMixes.reversed().take(2),
-                                    badgeText = "ListenBrainz",
-                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "ListenBrainz · ${mix.title}") }
-                                )
-                            }
+                DiscoveryProviderId.LASTFM -> {
+                    item(key = "disc_lastfm") {
+                        if (!state.lastFmConnected) {
+                            DiscoveryConnectCard(
+                                icon = Icons.Default.GraphicEq,
+                                title = "Connect Last.fm for Discovery",
+                                subtitle = "Link your Last.fm account in Settings → Accounts to unlock scrobble-based recommendations and Neighbours.",
+                                primaryLabel = "Open Accounts",
+                                onPrimary = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                secondaryLabel = "Use ListenBrainz",
+                                onSecondary = {
+                                    selectedProvider = DiscoveryProviderId.LISTENBRAINZ
+                                    controller?.setDiscoverySelectedSource(DiscoveryProviderId.LISTENBRAINZ.id)
+                                }
+                            )
+                        } else {
+                            DiscoveryProviderShelf(
+                                title = "Last.fm · Taste Matches",
+                                subtitle = "Scrobble graph for ${state.lastFmUsername.ifBlank { "Listener" }}",
+                                connected = true,
+                                connectLabel = "Manage",
+                                mixes = state.smartMixes.take(3),
+                                badgeText = "Last.fm",
+                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Last.fm · ${mix.title}") }
+                            )
                         }
                     }
+                }
 
-                    "followed_artists" -> {
-                        if (showShelf("followed_artists", DiscoveryProviderId.ADDONS_RADIO) && uniqueArtists.isNotEmpty()) {
-                            item(key = "shelf_followed_artists") {
-                                Column(
+                DiscoveryProviderId.RADIO -> {
+                    item(key = "disc_radio_controls") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Active station banner
+                            state.currentTrack?.takeIf { it.id.startsWith("radio:") }?.let { activeStation ->
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .lokalSurface(cornerRadius = LokalRadius.Lg)
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text(
-                                        text = "Followed Artists (${state.followedArtists.size})",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = palette.textPrimary
-                                    )
-                                    uniqueArtists.take(6).forEach { (artistName, artUri, artistTracks) ->
-                                        val following = artistName in state.followedArtists
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(11.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                TrackArtwork(
-                                                    artworkUri = artUri,
-                                                    size = 42.dp,
-                                                    cornerRadius = 50.dp,
-                                                    seed = artistName
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(artistName, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text("${artistTracks.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
-                                                }
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(if (following) palette.surfaceElevated else palette.accent)
-                                                    .clickable { onToggleFollowArtist(artistName) }
-                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (following) "Following" else "Follow",
-                                                    fontSize = LokalType.Small,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (following) palette.textPrimary else palette.onAccent
-                                                )
-                                            }
+                                    TrackArtwork(artworkUri = activeStation.artworkUri, size = 44.dp, cornerRadius = 10.dp, seed = activeStation.title)
+                                    Column(Modifier.weight(1f)) {
+                                        Text("ON AIR", fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.accent, fontWeight = FontWeight.Bold)
+                                        Text(activeStation.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${activeStation.codec.uppercase()} · ${activeStation.qualityTier}", fontSize = LokalType.Caption, color = palette.textSecondary, maxLines = 1)
+                                    }
+                                    IconButton(onClick = { controller?.togglePlayPause() }) {
+                                        Icon(
+                                            if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = palette.accent
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = radioQuery,
+                                onValueChange = { radioQuery = it },
+                                placeholder = { Text("Search stations worldwide", color = palette.textMuted, fontSize = LokalType.Body) },
+                                leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary) },
+                                trailingIcon = {
+                                    if (radioQuery.isNotEmpty()) {
+                                        IconButton(onClick = { radioQuery = "" }) {
+                                            Icon(Icons.Default.Close, "Clear", tint = palette.textSecondary)
                                         }
-                                        HorizontalDivider(color = palette.border)
                                     }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            // Explore / Favorites / Lossless chips
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(0 to "Explore", 1 to "Favorites (${state.radioFavorites.size})", 2 to "Lossless").forEach { (idx, label) ->
+                                    FilterChip(
+                                        selected = radioMode == idx,
+                                        onClick = { radioMode = idx },
+                                        label = { Text(label, fontSize = LokalType.Small) }
+                                    )
+                                }
+                            }
+
+                            // Country selector + Genre tags
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RADIO_COUNTRIES.forEach { (code, label) ->
+                                    FilterChip(
+                                        selected = state.radioCountryCode == code,
+                                        onClick = {
+                                            controller?.searchRadio(radioQuery, countryCode = code, tag = state.radioTag, losslessOnly = (radioMode == 2), append = false)
+                                        },
+                                        label = { Text(label, fontSize = LokalType.Caption) }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RADIO_TAGS.forEach { (tagId, label) ->
+                                    FilterChip(
+                                        selected = state.radioTag == tagId,
+                                        onClick = {
+                                            controller?.searchRadio(radioQuery, countryCode = state.radioCountryCode, tag = tagId, losslessOnly = (radioMode == 2), append = false)
+                                        },
+                                        label = { Text(label, fontSize = LokalType.Caption) }
+                                    )
                                 }
                             }
                         }
                     }
 
-                    "lossless_radio" -> {
-                        if (showShelf("lossless_radio", DiscoveryProviderId.ADDONS_RADIO)) {
-                            item(key = "shelf_lossless_radio") {
-                                val losslessTracks = remember(state.tracks, discoveryRefreshNonce) {
-                                    state.tracks.filter { it.qualityTier.contains("Lossless", ignoreCase = true) }
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 18.dp)
-                                        .lokalSurface(cornerRadius = LokalRadius.Xl)
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.Radio, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                                        Text("Lossless Vault Radio", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
-                                    }
+                    val displayedStations = if (radioMode == 1) {
+                        state.radioFavorites.filter { st ->
+                            val q = radioQuery.trim()
+                            (q.isEmpty() || st.name.contains(q, true) || st.tags.contains(q, true)) &&
+                                (state.radioCountryCode.isEmpty() || st.countryCode.equals(state.radioCountryCode, true)) &&
+                                (state.radioTag.isEmpty() || st.tags.contains(state.radioTag, true))
+                        }
+                    } else {
+                        state.radioStations
+                    }
+
+                    if (state.radioLoading && displayedStations.isEmpty()) {
+                        item(key = "radio_loading") {
+                            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                            }
+                        }
+                    } else if (displayedStations.isEmpty()) {
+                        item(key = "radio_empty") {
+                            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (radioMode == 1) "No favorite stations yet. Tap ♥ on any station to save it."
+                                    else "No 256+ kbps / lossless stations matched your filters.",
+                                    color = palette.textSecondary,
+                                    fontSize = LokalType.Body
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(displayedStations, key = { _, st -> "rb_${st.id}_${radioMode}" }) { _, station ->
+                            val isFav = state.radioFavorites.any { it.id == station.id || it.url == station.url }
+                            val isPlayingThis = state.currentTrack?.id == "radio:${station.id}"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(LokalRadius.Md))
+                                    .background(if (isPlayingThis) palette.accent.copy(alpha = 0.14f) else palette.surfaceCard.copy(alpha = 0.65f))
+                                    .clickable { controller?.playRadioStation(station) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TrackArtwork(
+                                    artworkUri = station.favicon,
+                                    size = 44.dp,
+                                    cornerRadius = 10.dp,
+                                    seed = station.name
+                                )
+                                Column(Modifier.weight(1f)) {
                                     Text(
-                                        text = if (losslessTracks.isEmpty()) "No lossless tracks in your library yet." else "Continuous lossless radio seeded from your local FLAC/ALAC masters (${losslessTracks.size} eligible tracks).",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = palette.textSecondary
+                                        station.name,
+                                        fontSize = LokalType.BodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isPlayingThis) palette.accent else palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Button(
-                                        onClick = { if (losslessTracks.isNotEmpty()) onSmartShuffle(losslessTracks, "Lossless Vault Radio") },
-                                        enabled = losslessTracks.isNotEmpty(),
-                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            if (station.isLossless) "LOSSLESS · ${station.codec}" else "${station.codec} · ${station.bitrateKbps} kbps",
+                                            fontFamily = DMMonoFontFamily,
+                                            fontSize = LokalType.Micro,
+                                            color = if (station.isLossless) palette.losslessCyan else palette.textSecondary
+                                        )
+                                        if (station.country.isNotBlank()) {
+                                            Text("· ${station.country}", fontSize = LokalType.Caption, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                                IconButton(onClick = { controller?.toggleRadioFavorite(station) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = if (isFav) "Remove favorite" else "Save favorite",
+                                        tint = if (isFav) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (radioMode != 1 && state.radioHasMore) {
+                            item(key = "radio_more") {
+                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            controller?.searchRadio(radioQuery, state.radioCountryCode, state.radioTag, losslessOnly = (radioMode == 2), append = true)
+                                        },
                                         shape = RoundedCornerShape(50)
                                     ) {
-                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Start Lossless Radio", fontWeight = FontWeight.SemiBold)
+                                        Text(if (state.radioLoading) "Loading…" else "Show more stations", color = palette.accent)
                                     }
                                 }
                             }
@@ -1027,7 +1168,7 @@ fun HomeScreen(
                                 .clickable {
                                     onToggleDiscoveryProvider(p.id)
                                     if (selectedProvider == p && enabled) {
-                                        selectedProvider = DiscoveryProviderId.ALL
+                                        selectedProvider = DiscoveryProviderId.LISTENBRAINZ
                                     }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1169,6 +1310,157 @@ fun HomeScreen(
                     TextButton(onClick = { customizeOpen = false }) {
                         Text("Done", color = palette.accent, fontWeight = FontWeight.SemiBold)
                     }
+                }
+            }
+        }
+    }
+
+    // Inline 1-tap YouTube Music Sign-In Sheet (no Settings detour)
+    if (showInlineYtmDialog && controller != null) {
+        YouTubeMusicSignInDialog(
+            onCaptured = { sess ->
+                showInlineYtmDialog = false
+                controller.saveYtmSession(
+                    cookiesJson = sess.cookiesJson,
+                    visitorData = sess.visitorData,
+                    clientVersion = sess.clientVersion,
+                    username = sess.username
+                ) { res ->
+                    res.onSuccess {
+                        Toast.makeText(context, "Signed in to YouTube Music", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Failed to save YTM session", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onDismiss = { showInlineYtmDialog = false }
+        )
+    }
+
+    // Inline Spotify Cookie Prompt
+    if (showInlineSpotifyDialog && controller != null) {
+        var spCookie by remember { mutableStateOf("") }
+        var spBusy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!spBusy) showInlineSpotifyDialog = false },
+            containerColor = palette.surfaceCard,
+            title = { Text("Connect Spotify", color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paste your Spotify sp_dc cookie to enable Mixed for You & playlist sync.", fontSize = LokalType.Small, color = palette.textSecondary)
+                    OutlinedTextField(
+                        value = spCookie,
+                        onValueChange = { spCookie = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("sp_dc cookie") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !spBusy && spCookie.isNotBlank(),
+                    onClick = {
+                        spBusy = true
+                        controller.saveSpotifySession(spCookie.trim(), null, true, true) { res ->
+                            spBusy = false
+                            res.onSuccess {
+                                showInlineSpotifyDialog = false
+                                Toast.makeText(context, "Spotify connected", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Invalid Spotify cookie", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                ) { Text(if (spBusy) "Saving…" else "Connect") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInlineSpotifyDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Inline ListenBrainz Token Prompt
+    if (showInlineLbDialog && controller != null) {
+        var lbToken by remember { mutableStateOf("") }
+        var lbBusy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!lbBusy) showInlineLbDialog = false },
+            containerColor = palette.surfaceCard,
+            title = { Text("Connect ListenBrainz", color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paste your ListenBrainz user token from listenbrainz.org/settings.", fontSize = LokalType.Small, color = palette.textSecondary)
+                    OutlinedTextField(
+                        value = lbToken,
+                        onValueChange = { lbToken = it },
+                        singleLine = true,
+                        label = { Text("User token") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !lbBusy && lbToken.isNotBlank(),
+                    onClick = {
+                        lbBusy = true
+                        controller.connectListenBrainz(lbToken.trim()) { res ->
+                            lbBusy = false
+                            res.onSuccess { user ->
+                                showInlineLbDialog = false
+                                Toast.makeText(context, "Connected ListenBrainz ($user)", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Invalid token", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                ) { Text(if (lbBusy) "Connecting…" else "Connect") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInlineLbDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DiscoveryConnectCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null
+) {
+    val palette = LocalLokalPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .lokalSurface(cornerRadius = LokalRadius.Xl)
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(icon, null, tint = palette.accent, modifier = Modifier.size(34.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+            Button(
+                onClick = onPrimary,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(primaryLabel, fontWeight = FontWeight.SemiBold)
+            }
+            if (secondaryLabel != null && onSecondary != null) {
+                OutlinedButton(onClick = onSecondary, shape = RoundedCornerShape(50)) {
+                    Text(secondaryLabel, color = palette.textPrimary)
                 }
             }
         }

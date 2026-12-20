@@ -559,6 +559,7 @@ struct OnlineSourceConfig: Codable {
 }
 
 struct OnlineTrack: Identifiable, Codable {
+    var selfId: String { "\(sourceId):\(id)" }
     let id: String
     let title: String
     let artist: String
@@ -637,10 +638,41 @@ struct RadioStation: Identifiable, Codable {
     let country: String
     let tags: String
     let favicon: String?
+    var countryCode: String = ""
+    var isLossless: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case id, name, url, codec, country, tags, favicon
         case bitrateKbps = "bitrate_kbps"
+        case countryCode = "country_code"
+        case isLossless = "is_lossless"
+    }
+
+    init(id: String, name: String, url: String, codec: String, bitrateKbps: Int, country: String, tags: String, favicon: String?, countryCode: String = "", isLossless: Bool = false) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.codec = codec
+        self.bitrateKbps = bitrateKbps
+        self.country = country
+        self.tags = tags
+        self.favicon = favicon
+        self.countryCode = countryCode
+        self.isLossless = isLossless
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        url = try c.decode(String.self, forKey: .url)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "MP3"
+        bitrateKbps = try c.decodeIfPresent(Int.self, forKey: .bitrateKbps) ?? 0
+        country = try c.decodeIfPresent(String.self, forKey: .country) ?? ""
+        tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
+        favicon = try c.decodeIfPresent(String.self, forKey: .favicon)
+        countryCode = try c.decodeIfPresent(String.self, forKey: .countryCode) ?? ""
+        isLossless = try c.decodeIfPresent(Bool.self, forKey: .isLossless) ?? false
     }
 }
 

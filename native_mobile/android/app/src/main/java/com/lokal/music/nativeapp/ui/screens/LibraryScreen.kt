@@ -23,8 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -33,6 +35,8 @@ import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.model.CoverFlowAlbum
 import com.lokal.music.nativeapp.model.DetailDestination
+import com.lokal.music.nativeapp.model.GenreGroup
+import com.lokal.music.nativeapp.model.GenreTaxonomy
 import com.lokal.music.nativeapp.model.Playlist
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.model.formatTrackSpec
@@ -181,11 +185,13 @@ fun LibraryScreen(
         map.entries.sortedBy { it.key.lowercase() }
     }
 
-    val genres = remember(state.tracks) {
-        state.tracks
-            .groupBy { it.genre.ifBlank { "Uncategorized" } }
-            .entries
-            .sortedByDescending { it.value.size }
+    val genreSummary = remember(state.tracks) {
+        GenreTaxonomy.summarize(state.tracks)
+    }
+    var genreSearchQuery by remember { mutableStateOf("") }
+    var openGenre by remember { mutableStateOf<GenreGroup?>(null) }
+    BackHandler(enabled = section == LibrarySectionTab.GENRES && openGenre != null) {
+        openGenre = null
     }
 
     val normalizedTracksByFolder = remember(state.tracks) {
@@ -700,36 +706,190 @@ fun LibraryScreen(
                 }
 
                 LibrarySectionTab.GENRES -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 175.dp)
-                    ) {
-                        items(genres, key = { it.key }) { (genreName, genreTracks) ->
+                    val activeGenre = openGenre
+                    if (activeGenre != null) {
+                        Column(modifier = Modifier.fillMaxSize()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { controller.playSmartShuffled(genreTracks, source = genreName) }
-                                    .padding(vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LokalGlassCircleButton(
+                                    icon = Icons.Default.ArrowBack,
+                                    contentDescription = "Back to Genres",
+                                    onClick = { openGenre = null }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        activeGenre.name,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${activeGenre.tracks.size} songs",
+                                        fontSize = LokalType.Small,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                                IconButton(onClick = { controller.playSmartShuffled(activeGenre.tracks, source = activeGenre.name) }) {
+                                    Icon(Icons.Default.Shuffle, "Shuffle", tint = palette.accent)
+                                }
+                                Button(
+                                    onClick = { controller.playQueue(activeGenre.tracks, 0, source = activeGenre.name) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Play", fontWeight = FontWeight.SemiBold, fontSize = LokalType.Small)
+                                }
+                            }
+                            LazyColumn(
+                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 175.dp)
+                            ) {
+                                itemsIndexed(activeGenre.tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                                    TrackRow(
+                                        track = track,
+                                        index = idx,
+                                        isActive = state.currentTrack?.id == track.id,
+                                        isPlaying = state.isPlaying,
+                                        onClick = { controller.playQueue(activeGenre.tracks, idx, source = activeGenre.name) },
+                                        onToggleLike = { controller.toggleLike(track.id) },
+                                        onPlayNext = { controller.playNext(track) },
+                                        onAddToQueue = { controller.addToQueue(track) },
+                                        onAddToPlaylist = { onAddToPlaylist(track) },
+                                        onViewAlbum = { alb ->
+                                            onOpenDetail(DetailDestination.Album(title = alb, artist = track.artist, year = track.year, artworkUrl = track.artworkUri, initialOnline = true))
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val q = genreSearchQuery.trim()
+                        val normalizedQuery = remember(q) { if (q.isNotEmpty()) GenreTaxonomy.normalizeGenreName(q) else null }
+                        val visibleGroups = remember(genreSummary, q, normalizedQuery) {
+                            val base = genreSummary.genres.filter { g ->
+                                q.isEmpty() ||
+                                    g.name.contains(q, ignoreCase = true) ||
+                                    (normalizedQuery != null && g.name.equals(normalizedQuery, ignoreCase = true))
+                            }
+                            val includeNoGenre = genreSummary.noGenre.isNotEmpty() &&
+                                (q.isEmpty() || "no genre".contains(q, ignoreCase = true))
+                            if (includeNoGenre) base + GenreGroup("No genre", genreSummary.noGenre, isUnclassified = true)
+                            else base
+                        }
+                        val cols = if (isTablet) 4 else 2
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            OutlinedTextField(
+                                value = genreSearchQuery,
+                                onValueChange = { genreSearchQuery = it },
+                                placeholder = { Text("Search genres or subgenres…", color = palette.textMuted, fontSize = LokalType.Body) },
+                                leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary) },
+                                trailingIcon = {
+                                    if (genreSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { genreSearchQuery = "" }) {
+                                            Icon(Icons.Default.Close, "Clear", tint = palette.textSecondary)
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                            )
+                            Text(
+                                text = "${genreSummary.genres.size} genres",
+                                fontFamily = DMMonoFontFamily,
+                                fontSize = LokalType.Caption,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp)
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(cols),
+                                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 175.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(visibleGroups, key = { "${it.name}_${it.isUnclassified}" }) { group ->
+                                    val tone = remember(group.name) { GenreTaxonomy.toneFor(group.name) }
                                     Box(
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(ambientColorForSeed(genreName, palette.accent).copy(alpha = 0.22f)),
-                                        contentAlignment = Alignment.Center
+                                            .fillMaxWidth()
+                                            .height(166.dp)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    colorStops = arrayOf(
+                                                        0.0f to tone.highlight,
+                                                        0.45f to tone.base,
+                                                        1.0f to tone.base
+                                                    )
+                                                )
+                                            )
+                                            .clickable { openGenre = group }
                                     ) {
-                                        Icon(Icons.Default.GraphicEq, null, tint = ambientColorForSeed(genreName, palette.accent), modifier = Modifier.size(18.dp))
-                                    }
-                                    Column {
-                                        Text(genreName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                        Text("${genreTracks.size} tracks", fontSize = LokalType.Small, color = palette.textSecondary)
+                                        // 1px top highlight bar
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 1.dp, vertical = 1.dp)
+                                                .height(1.dp)
+                                                .background(Color.White.copy(alpha = 0.21f))
+                                        )
+                                        // Rotated watermark icon at bottom-right
+                                        Icon(
+                                            imageVector = tone.icon,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.19f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .offset(x = 25.dp, y = 31.dp)
+                                                .size(126.dp)
+                                                .rotate(-10.3f)
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(start = 16.dp, top = 16.dp, end = 12.dp, bottom = 14.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = group.name,
+                                                color = Color.White,
+                                                fontSize = 22.sp,
+                                                lineHeight = 23.sp,
+                                                letterSpacing = (-0.65).sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontStyle = if (tone.italic) FontStyle.Italic else FontStyle.Normal,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(30.dp))
+                                                    .background(Color.White.copy(alpha = 0.13f))
+                                                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(30.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (group.tracks.size == 1) "1 song" else "${group.tracks.size} songs",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                                Icon(Icons.Default.Shuffle, null, tint = palette.accent, modifier = Modifier.size(18.dp))
                             }
-                            HorizontalDivider(color = palette.border)
                         }
                     }
                 }

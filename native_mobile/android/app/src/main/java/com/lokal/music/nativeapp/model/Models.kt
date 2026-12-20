@@ -103,7 +103,9 @@ data class RadioStation(
     val bitrateKbps: Int,
     val country: String,
     val tags: String,
-    val favicon: String?
+    val favicon: String?,
+    val countryCode: String = "",
+    val isLossless: Boolean = false
 )
 
 data class CastDevice(
@@ -511,15 +513,14 @@ data class FlowConfig(
 )
 
 enum class DiscoveryProviderId(val id: String, val label: String, val tagline: String) {
-    ALL("all", "All Sources", "Unified discovery stream"),
-    SPOTIFY("spotify", "Spotify", "Pathfinder Mixed for You & Liked sync"),
-    YOUTUBE_MUSIC("youtube_music", "YouTube Music", "InnerTubeX Supermix, Replay & Videos"),
-    LASTFM("lastfm", "Last.fm", "Scrobble recommendations & Neighbours"),
     LISTENBRAINZ("listenbrainz", "ListenBrainz", "Weekly Jams & open exploration"),
-    ADDONS_RADIO("addons_radio", "Add-ons & Radio", "New releases, HTTP FLAC & Lossless Radio");
+    YOUTUBE_MUSIC("youtube_music", "YouTube", "Personalized mixes & music videos"),
+    SPOTIFY("spotify", "Spotify", "Mixed for You & Liked sync"),
+    LASTFM("lastfm", "Last.fm", "Scrobble recommendations & Neighbours"),
+    RADIO("radio", "Radio", "Live lossless & 256+ kbps stations worldwide");
 
     companion object {
-        val configurable: List<DiscoveryProviderId> = entries.filter { it != ALL }
+        val configurable: List<DiscoveryProviderId> = entries.toList()
     }
 }
 
@@ -534,8 +535,7 @@ val DISCOVERY_SHELVES: List<DiscoveryShelfDef> = listOf(
     DiscoveryShelfDef("ytm_mixes", "YouTube Music · Personal Mixes", DiscoveryProviderId.YOUTUBE_MUSIC),
     DiscoveryShelfDef("lastfm_picks", "Last.fm · Taste Matches", DiscoveryProviderId.LASTFM),
     DiscoveryShelfDef("listenbrainz_jams", "ListenBrainz · Weekly Jams", DiscoveryProviderId.LISTENBRAINZ),
-    DiscoveryShelfDef("followed_artists", "Followed Artists", DiscoveryProviderId.ADDONS_RADIO),
-    DiscoveryShelfDef("lossless_radio", "Lossless Internet Radio", DiscoveryProviderId.ADDONS_RADIO)
+    DiscoveryShelfDef("lossless_radio", "Lossless Internet Radio", DiscoveryProviderId.RADIO)
 )
 
 /**

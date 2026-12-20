@@ -636,10 +636,12 @@ class MorneyePackages(private val context: Context) {
 
     // ---- running -------------------------------------------------------------------------
 
-    private suspend fun runtime(key: String): MorneyeRuntime = runtimeLock.withLock {
+    private suspend fun runtime(key: String, heapMb: Int = 64): MorneyeRuntime = runtimeLock.withLock {
         val addon = _addons.value.firstOrNull { it.key == key }
         if (addon == null || !addon.enabled) throw MorneyePackageError("This addon is not installed or is turned off")
-        runtimes[key]?.takeIf { !it.closed }?.let { return@withLock it }
+        if (heapMb <= 64) {
+            runtimes[key]?.takeIf { !it.closed }?.let { return@withLock it }
+        }
         val code = withContext(Dispatchers.IO) { File(File(packages, key), "index.js").readText() }
         val bootstrap = withContext(Dispatchers.IO) { context.assets.open("morneye_bootstrap.js").bufferedReader().use { it.readText() } }
         val config = JSONObject()
@@ -647,7 +649,7 @@ class MorneyePackages(private val context: Context) {
             .put("signedSession", addon.manifest.opt("signedSession") ?: JSONObject.NULL)
             .put("settings", settings(addon))
             .put("rawFfmpeg", addon.manifest.optJSONObject("capabilities")?.opt("rawFfmpeg") ?: JSONObject.NULL)
-            .put("heapMb", 64)
+            .put("heapMb", heapMb.coerceIn(64, 256))
         val session = sessionFor(addon)
         val host = MorneyeHost(
             context = context,
@@ -658,11 +660,30 @@ class MorneyePackages(private val context: Context) {
             workDir = File(context.cacheDir, "morneye/work/$key"),
             session = session
         )
-        hosts[key] = host
+        if (heapMb <= 64) hosts[key] = host
         val started = MorneyeRuntime.start(code, bootstrap, config, host)
-        runtimes[key] = started
+        if (heapMb <= 64) runtimes[key] = started
         if (started.methods.contains("initialize")) started.invoke("initialize", JSONArray().put(settings(addon)))
         started
+    }
+
+    private fun sniffAudioExtension(file: File): String {
+        return try {
+            val header = ByteArray(12)
+            val n = file.inputStream().use { it.read(header) }
+            when {
+                n >= 4 && header[0] == 'f'.code.toByte() && header[1] == 'L'.code.toByte() &&
+                    header[2] == 'a'.code.toByte() && header[3] == 'C'.code.toByte() -> ".flac"
+                n >= 8 && header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
+                    header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte() -> ".m4a"
+                n >= 4 && header[0] == 'O'.code.toByte() && header[1] == 'g'.code.toByte() &&
+                    header[2] == 'g'.code.toByte() && header[3] == 'S'.code.toByte() -> ".ogg"
+                n >= 3 && header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() &&
+                    header[2] == '3'.code.toByte() -> ".mp3"
+                n >= 2 && (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xE0) == 0xE0 -> ".mp3"
+                else -> ".flac"
+            }
+        } catch (_: Throwable) { ".flac" }
     }
 
     /**
@@ -680,27 +701,50 @@ class MorneyePackages(private val context: Context) {
         if (!addon.permissions.file) {
             throw MorneyePackageError("${addon.displayName} has no file permission, so it cannot download")
         }
-        val rt = runtime(addon.key)
-        if (!rt.methods.contains("download")) throw MorneyePackageError("${addon.displayName} cannot download tracks")
+        // Isolated 256 MiB worker for downloads (prevents QuickJS OOM during segment decryption)
+        val dlRt = runtime(addon.key, heapMb = 256)
+        if (!dlRt.methods.contains("download")) {
+            dlRt.close()
+            throw MorneyePackageError("${addon.displayName} cannot download tracks")
+        }
         var track = JSONObject()
-        if (rt.methods.contains("getTrack")) {
-            (rt.invoke("getTrack", JSONArray().put(hit.id)) as? JSONObject)?.let { track = it }
+        if (dlRt.methods.contains("getTrack")) {
+            (dlRt.invoke("getTrack", JSONArray().put(hit.id)) as? JSONObject)?.let { track = it }
         }
         if (track.length() == 0) {
             track.put("id", hit.id).put("name", hit.title).put("artists", hit.artist).put("duration_ms", hit.durationMs ?: 0)
         }
         var trackId = hit.id
-        if (rt.methods.contains("checkAvailability")) {
-            val options = JSONObject().put("track", track).put("duration_ms", track.opt("duration_ms") ?: 0)
-            val ok = rt.invoke(
+        var preparedContext: Any? = null
+        if (dlRt.methods.contains("checkAvailability")) {
+            val options = JSONObject()
+                .put("track", track)
+                .put("duration_ms", track.opt("duration_ms") ?: 0)
+            for (idKey in listOf("spotify_id", "deezer_id", "qobuz_id", "tidal_id")) {
+                track.optString(idKey).takeIf { it.isNotBlank() }?.let { options.put(idKey, it) }
+            }
+            var ok = dlRt.invoke(
                 "checkAvailability",
                 JSONArray().put(track.optString("isrc")).put(track.optString("name")).put(track.optString("artists")).put(options),
                 25_000
             ) as? JSONObject
+            if ((ok == null || !ok.optBoolean("available")) && dlRt.methods.contains("enrichTrack")) {
+                (dlRt.invoke("enrichTrack", JSONArray().put(track), 20_000) as? JSONObject)?.let { enriched ->
+                    track = enriched
+                    options.put("track", track)
+                    ok = dlRt.invoke(
+                        "checkAvailability",
+                        JSONArray().put(track.optString("isrc")).put(track.optString("name")).put(track.optString("artists")).put(options),
+                        25_000
+                    ) as? JSONObject
+                }
+            }
             if (ok == null || !ok.optBoolean("available")) {
+                dlRt.close()
                 throw MorneyePackageError(ok?.optString("reason")?.takeIf { it.isNotBlank() } ?: "The addon cannot provide this track")
             }
-            trackId = ok.optString("track_id").ifBlank { ok.optString("trackId") }.ifBlank { hit.id }
+            trackId = ok!!.optString("track_id").ifBlank { ok!!.optString("trackId") }.ifBlank { hit.id }
+            preparedContext = ok!!.opt("preparedContext")
         }
         var quality = getQuality(addon.key)
         if (preferAtmos && hit.atmosAvailable && com.lokal.music.nativeapp.audio.LokalAtmos.capabilities().available) {
@@ -712,13 +756,15 @@ class MorneyePackages(private val context: Context) {
         }
         val dir = File(context.cacheDir, "morneye/work/${addon.key}/${System.currentTimeMillis()}")
         dir.mkdirs()
-        val out = File(dir, "audio.flac")
-        val host = hosts[addon.key]
-        host?.onProgress = onProgress
+        val out = File(dir, "audio.bin")
+        val dlOpts = JSONObject().put("resolutionTimeoutMs", 60000)
+        if (preparedContext != null && preparedContext !== JSONObject.NULL) {
+            dlOpts.put("preparedContext", preparedContext)
+        }
         try {
-            val result = rt.invoke(
+            val result = dlRt.invoke(
                 "download",
-                JSONArray().put(trackId).put(quality).put(out.path).put(JSONObject().put("resolutionTimeoutMs", 60000)),
+                JSONArray().put(trackId).put(quality).put(out.path).put(dlOpts),
                 30 * 60_000L
             ) as? JSONObject
             if (result == null || !result.optBoolean("success")) {
@@ -732,14 +778,19 @@ class MorneyePackages(private val context: Context) {
                 throw MorneyePackageError("This track requires FFmpeg decryption, which is not bundled in this native build yet.")
             }
             val path = listOf("file_path", "filePath", "path").map { result.optString(it) }.firstOrNull { it.isNotBlank() } ?: out.path
-            val file = File(path).canonicalFile
+            var file = File(path).canonicalFile
             val base = File(context.cacheDir, "morneye/work/${addon.key}").canonicalFile
             if (!file.path.startsWith(base.path + File.separator) || !file.isFile || file.length() == 0L) {
                 throw MorneyePackageError("The addon produced no usable file")
             }
+            if (file.extension.equals("bin", true) || file.extension.isBlank()) {
+                val ext = sniffAudioExtension(file)
+                val renamed = File(file.parentFile, "audio$ext")
+                if (file.renameTo(renamed)) file = renamed
+            }
             return file
         } finally {
-            host?.onProgress = null
+            dlRt.close()
         }
     }
 
@@ -763,10 +814,21 @@ class MorneyePackages(private val context: Context) {
             handler?.optBoolean("enabled") == true && Regex("^[a-z]+:", RegexOption.IGNORE_CASE).containsMatchIn(query) && rt.methods.contains("handleUrl") ->
                 rt.invoke("handleUrl", JSONArray().put(query))
             rt.methods.contains("searchTracks") -> rt.invoke("searchTracks", JSONArray().put(query).put(limit))
-            rt.methods.contains("customSearch") -> rt.invoke(
-                "customSearch",
-                JSONArray().put(query).put(JSONObject().put("limit", limit).put("filter", "tracks"))
-            )
+            rt.methods.contains("customSearch") -> {
+                val filterArr = addon.manifest.optJSONObject("searchBehavior")?.optJSONArray("filters")
+                val preferredFilter = buildList {
+                    if (filterArr != null) {
+                        for (i in 0 until filterArr.length()) {
+                            val f = filterArr.optString(i).ifBlank { filterArr.optJSONObject(i)?.optString("id").orEmpty() }
+                            if (f.isNotBlank()) add(f)
+                        }
+                    }
+                }.firstOrNull { it.equals("tracks", true) || it.equals("songs", true) } ?: "tracks"
+                rt.invoke(
+                    "customSearch",
+                    JSONArray().put(query).put(JSONObject().put("limit", limit).put("filter", preferredFilter))
+                )
+            }
             else -> null
         }
         val list: JSONArray = when (raw) {

@@ -637,6 +637,12 @@ impl LokalCore {
                 )
             }
             "ytm_disconnect" => accounts::ytm_disconnect(&self.db.lock()),
+            "ytm_get_session" => sources::ytm_get_session(&self.db.lock()),
+            "ytm_resolve_stream" => {
+                let vid = require_str(payload, "video_id")?;
+                let prefer_mp4_only = payload.get("prefer_mp4_only").and_then(|v| v.as_bool()).unwrap_or(false);
+                sources::ytm_resolve_stream(&self.db.lock(), vid, prefer_mp4_only)
+            }
             "scrobble_event" => {
                 let title = require_str(payload, "title")?;
                 let artist = require_str(payload, "artist")?;
@@ -701,6 +707,27 @@ impl LokalCore {
                 let stream = sources::soundcloud_resolve_stream(url)?;
                 Ok(json!({ "stream_url": stream }))
             }
+            "soundcloud_resolve_track" => {
+                let tid = payload.get("track_id").and_then(|v| v.as_str()).unwrap_or("");
+                let hint = payload.get("transcoding_url").and_then(|v| v.as_str());
+                let allow_ogg = payload.get("allow_ogg_hls").and_then(|v| v.as_bool()).unwrap_or(true);
+                sources::soundcloud_resolve_track(tid, hint, allow_ogg)
+            }
+            "kouzu_resolve_stream" => {
+                let vid = require_str(payload, "video_id")?;
+                let prefer_saver = payload.get("prefer_saver").and_then(|v| v.as_bool()).unwrap_or(false);
+                sources::kouzu_resolve_stream(&self.db.lock(), vid, prefer_saver)
+            }
+            "monochrome_resolve_stream" => {
+                let tid = require_str(payload, "track_id")?;
+                sources::monochrome_resolve_stream(tid)
+            }
+            "http_addon_resolve_stream" => {
+                let addon_id = require_str(payload, "addon_id")?;
+                let track_id = require_str(payload, "track_id")?;
+                let cache_dir = payload.get("cache_dir").and_then(|v| v.as_str());
+                sources::http_addon_resolve_stream(&self.db.lock(), addon_id, track_id, cache_dir)
+            }
             "network_servers_list" => {
                 let list = self.db.lock().list_network_servers()?;
                 serde_json::to_value(list).map_err(|e| e.to_string())
@@ -738,9 +765,24 @@ impl LokalCore {
             }
             "radio_search" => {
                 let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
-                let stations = sources::radio_search(query, limit)?;
+                let country_code = payload.get("country_code").and_then(|v| v.as_str()).unwrap_or("");
+                let tag = payload.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+                let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(60) as usize;
+                let lossless_only = payload.get("lossless_only").and_then(|v| v.as_bool()).unwrap_or(false);
+                let stations = sources::radio_search_filtered(query, country_code, tag, offset, limit, lossless_only)?;
                 serde_json::to_value(stations).map_err(|e| e.to_string())
+            }
+            "radio_favorites_list" => {
+                let favs = sources::radio_favorites_list(&self.db.lock())?;
+                serde_json::to_value(favs).map_err(|e| e.to_string())
+            }
+            "radio_favorite_toggle" => {
+                let st_val = payload.get("station").unwrap_or(payload);
+                let station: sources::RadioStation = serde_json::from_value(st_val.clone())
+                    .map_err(|e| format!("Invalid radio station payload: {e}"))?;
+                let favs = sources::radio_favorite_toggle(&self.db.lock(), station)?;
+                serde_json::to_value(favs).map_err(|e| e.to_string())
             }
 
             // --- Sonos & DLNA/UPnP Casting + Embedded LAN HTTP Server ---

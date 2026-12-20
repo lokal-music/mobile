@@ -1,6 +1,8 @@
 package com.lokal.music.nativeapp.audio
 
+import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -13,22 +15,47 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import java.util.concurrent.ConcurrentHashMap
+import com.lokal.music.nativeapp.MainActivity
+import java.util.Collections
+import java.util.LinkedHashMap
 
 /**
- * Thread-safe registry of per-URL HTTP headers (e.g. Kouzu Bearer key, WebDAV Basic Auth)
+ * Bounded, host-scoped registry of per-URL HTTP headers (e.g. Kouzu Bearer key, WebDAV Basic Auth)
  * injected into ExoPlayer requests across MediaController IPC boundaries.
+ * Strips sensitive auth headers on cross-origin redirects to avoid CDN HTTP 400/403.
  */
 object StreamHeaderStore {
-    private val exactHeaders = ConcurrentHashMap<String, Map<String, String>>()
+    private const val MAX_ENTRIES = 64
+    private data class Entry(val host: String, val headers: Map<String, String>)
+
+    private val entries: MutableMap<String, Entry> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Entry>(MAX_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
+                size > MAX_ENTRIES
+        }
+    )
 
     fun register(uri: String, headers: Map<String, String>) {
         if (uri.isNotBlank() && headers.isNotEmpty()) {
-            exactHeaders[uri] = HashMap(headers)
+            val host = runCatching { Uri.parse(uri).host?.lowercase().orEmpty() }.getOrDefault("")
+            entries[uri] = Entry(host, HashMap(headers))
         }
     }
 
-    fun lookup(uri: String): Map<String, String>? = exactHeaders[uri]
+    fun lookup(uri: String): Map<String, String>? {
+        val exact = entries[uri] ?: return null
+        val targetHost = runCatching { Uri.parse(uri).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (exact.host.isNotEmpty() && targetHost.isNotEmpty() &&
+            targetHost != exact.host && !targetHost.endsWith(".${exact.host}")
+        ) {
+            return exact.headers.filterKeys { k ->
+                !k.equals("Authorization", true) &&
+                    !k.equals("Cookie", true) &&
+                    !k.equals("X-API-Key", true)
+            }
+        }
+        return exact.headers
+    }
 }
 
 class AudioEngineService : MediaSessionService() {
@@ -62,8 +89,19 @@ class AudioEngineService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         mediaSession = MediaSession.Builder(this, player)
             .setId("LokalNativeMediaSession")
+            .setSessionActivity(sessionActivity)
             .build()
     }
 

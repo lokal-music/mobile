@@ -266,6 +266,7 @@ class MorneyeHost(
         var url = MorneyeNetwork.validate(raw, permissions)
         val headers = HashMap<String, String>()
         options.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+        val directMedia = options.optBoolean("directMedia", false)
         var redirects = 0
         while (true) {
             checkAddress(url.host.lowercase())
@@ -275,12 +276,22 @@ class MorneyeHost(
                 readTimeout = 30_000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
-                cookieHeader(url.host)?.let { if (headers.keys.none { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
+                if (!directMedia) {
+                    cookieHeader(url.host)?.let { if (headers.keys.none { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
+                }
             }
             val status = c.responseCode
             if (status in 300..399 && c.getHeaderField("Location") != null) {
+                if (directMedia) { c.disconnect(); throw MorneyeException("Redirect disallowed for directMedia") }
                 if (++redirects > 5) throw MorneyeException("Too many redirects")
-                url = MorneyeNetwork.validate(URI(url.toString()).resolve(c.getHeaderField("Location")).toString(), permissions)
+                val nextUrl = MorneyeNetwork.validate(URI(url.toString()).resolve(c.getHeaderField("Location")).toString(), permissions)
+                if (!nextUrl.host.equals(url.host, ignoreCase = true)) {
+                    headers.keys.removeAll { k ->
+                        k.equals("authorization", true) || k.equals("cookie", true) ||
+                            (k.lowercase().startsWith("x-") && k.lowercase().contains("token"))
+                    }
+                }
+                url = nextUrl
                 c.disconnect()
                 continue
             }
@@ -361,21 +372,46 @@ class MorneyeHost(
         return JSONObject().put("success", true).put("size", totalWritten).put("path", target.path)
     }
 
-    /** Decrypts patterned blocks (e.g. Blowfish-CBC every Nth chunk) inside the sandbox using the Rust cipher bridge. */
+    private fun encodedBytes(value: Any?, encoding: String?): ByteArray {
+        if (value == null || value === JSONObject.NULL) return ByteArray(0)
+        if (value is JSONArray || value is JSONObject) return bytesOf(value)
+        val text = value.toString()
+        return when (encoding?.lowercase()) {
+            "utf8", "utf-8" -> text.toByteArray(Charsets.UTF_8)
+            "hex" -> {
+                val clean = text.trim()
+                if (clean.length % 2 != 0) throw MorneyeException("Invalid hex length")
+                ByteArray(clean.length / 2) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            }
+            "base64url" -> Base64.decode(text.replace('-', '+').replace('_', '/'), Base64.DEFAULT)
+            "base64" -> decodeB64(text)
+            "raw", "latin1" -> text.toByteArray(Charsets.ISO_8859_1)
+            else -> runCatching { decodeB64(text) }.getOrElse { text.toByteArray(Charsets.UTF_8) }
+        }
+    }
+
+    /** Decrypts/encrypts patterned blocks (e.g. Deezer Blowfish-CBC every 3rd 2048B chunk) matching desktop params. */
     private fun transformPatternedBlocks(srcRaw: Any?, dstRaw: Any?, options: JSONObject): JSONObject {
         val src = sandboxed(srcRaw)
         val dst = sandboxed(dstRaw).also { it.parentFile?.mkdirs() }
-        val blockSize = options.optInt("blockSize", 2048).coerceAtLeast(16)
-        val interval = options.optInt("interval", 3).coerceAtLeast(1)
+        val tmp = File(dst.path + ".tmp")
+        val blockSize = options.optInt("segmentSize", options.optInt("blockSize", 2048)).coerceAtLeast(16)
+        val interval = options.optInt("transformEvery", options.optInt("interval", 3)).coerceAtLeast(1)
+        val offset = options.optInt("transformOffset", 0).coerceAtLeast(0)
+        val transformPartial = options.optBoolean("transformPartial", false)
         val algo = options.optString("algorithm", "blowfish")
         val mode = options.optString("mode", "cbc")
-        val key = bytesOf(options.opt("key"))
-        val iv = bytesOf(options.opt("iv"))
-        val decrypt = options.optBoolean("decrypt", true)
+        val key = encodedBytes(options.opt("key"), options.optString("keyEncoding").ifBlank { null })
+        val iv = encodedBytes(options.opt("iv"), options.optString("ivEncoding").ifBlank { null })
+        val decrypt = if (options.has("operation")) {
+            !options.optString("operation").equals("encrypt", ignoreCase = true)
+        } else {
+            options.optBoolean("decrypt", true)
+        }
         var blockIdx = 0
         var processed = 0L
         src.inputStream().use { input ->
-            dst.outputStream().use { out ->
+            tmp.outputStream().use { out ->
                 val buf = ByteArray(blockSize)
                 while (true) {
                     var filled = 0
@@ -386,7 +422,9 @@ class MorneyeHost(
                     }
                     if (filled == 0) break
                     val chunk = if (filled == blockSize) buf else buf.copyOf(filled)
-                    val outChunk = if (filled == blockSize && blockIdx % interval == 0 && key.isNotEmpty()) {
+                    val aligned = blockIdx >= offset && (blockIdx - offset) % interval == 0
+                    val sizeOk = filled == blockSize || transformPartial
+                    val outChunk = if (aligned && sizeOk && key.isNotEmpty()) {
                         MorneyeBridge.nativeCipher(chunk, algo, mode, key, iv, false, decrypt)
                     } else chunk
                     out.write(outChunk)
@@ -395,6 +433,8 @@ class MorneyeHost(
                 }
             }
         }
+        if (dst.exists()) dst.delete()
+        if (!tmp.renameTo(dst)) throw MorneyeException("Could not finalize transformed file")
         return JSONObject().put("success", true).put("path", dst.path).put("bytes_processed", processed)
     }
 
@@ -485,6 +525,9 @@ class MorneyeHost(
                     if (scope.isNotBlank()) builder.appendQueryParameter("scope", scope)
                     builder.appendQueryParameter("code_challenge", pkce.getString("challenge"))
                     builder.appendQueryParameter("code_challenge_method", "S256")
+                    cfg.optJSONObject("extraParams")?.let { ep ->
+                        ep.keys().forEach { k -> builder.appendQueryParameter(k, ep.optString(k)) }
+                    }
                 }
                 val finalUrl = builder.build().toString()
                 auth.put("pending", JSONObject()
@@ -495,6 +538,46 @@ class MorneyeHost(
                 )
                 storage.write(addonKey, "auth", auth)
                 JSONObject().put("success", true).put("open_auth_url", finalUrl).put("state", state)
+            }
+            "exchangeCodeWithPKCE" -> {
+                val cfg = value as? JSONObject ?: return JSONObject().put("success", false).put("error", "Missing token exchange config")
+                val tokenUrl = MorneyeNetwork.validate(cfg.optString("tokenUrl"), permissions)
+                checkAddress(tokenUrl.host.lowercase())
+                val pkce = auth.optJSONObject("pkce")
+                val verifier = cfg.optString("codeVerifier").ifBlank { pkce?.optString("verifier").orEmpty() }
+                val form = LinkedHashMap<String, String>()
+                form["grant_type"] = "authorization_code"
+                form["code"] = cfg.optString("code").ifBlank { auth.optString("code") }
+                cfg.optString("clientId").takeIf { it.isNotBlank() }?.let { form["client_id"] = it }
+                cfg.optString("clientSecret").takeIf { it.isNotBlank() }?.let { form["client_secret"] = it }
+                cfg.optString("redirectUri").takeIf { it.isNotBlank() }?.let { form["redirect_uri"] = it }
+                if (verifier.isNotBlank()) form["code_verifier"] = verifier
+                val body = form.entries.joinToString("&") { (k, v) ->
+                    "${java.net.URLEncoder.encode(k, "UTF-8")}=${java.net.URLEncoder.encode(v, "UTF-8")}"
+                }
+                val conn = (tokenUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    setRequestProperty("Accept", "application/json")
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                if (code !in 200..299) {
+                    JSONObject().put("success", false).put("status", code).put("error", respText.take(300))
+                } else {
+                    val tok = JSONObject(respText)
+                    tok.optString("access_token").takeIf { it.isNotBlank() }?.let { auth.put("access_token", it) }
+                    tok.optString("refresh_token").takeIf { it.isNotBlank() }?.let { auth.put("refresh_token", it) }
+                    val expIn = tok.optLong("expires_in", 0L)
+                    if (expIn > 0L) auth.put("expires_at", System.currentTimeMillis() + expIn * 1000L)
+                    storage.write(addonKey, "auth", auth)
+                    JSONObject().put("success", true).put("tokens", tok)
+                }
             }
             else -> JSONObject().put("success", false).put("error", "Unsupported auth.$action")
         }
@@ -788,6 +871,33 @@ class MorneyeHost(
                 JSONObject().put("success", true).put("data", data)
             } catch (error: Throwable) {
                 JSONObject().put("success", false).put("error", error.message ?: "Cipher failed")
+            }
+            "encryptBlockCipher", "decryptBlockCipher" -> try {
+                val input = encodedBytes(arg(0), (arg(4) as? JSONObject)?.optString("inputEncoding"))
+                val algo = text(1)
+                val mode = text(2)
+                val opts = arg(4) as? JSONObject ?: arg(5) as? JSONObject ?: JSONObject()
+                val key = encodedBytes(arg(3), opts.optString("keyEncoding").ifBlank { null })
+                val iv = encodedBytes(opts.opt("iv") ?: arg(4), opts.optString("ivEncoding").ifBlank { null })
+                val pkcs7 = opts.optBoolean("padding", mode.equals("cbc", true))
+                val out = MorneyeBridge.nativeCipher(input, algo, mode, key, iv, pkcs7, action == "decryptBlockCipher")
+                JSONObject().put("success", true).put("data", Base64.encodeToString(out, Base64.NO_WRAP)).put("bytes", bytesJson(out))
+            } catch (error: Throwable) {
+                JSONObject().put("success", false).put("error", error.message ?: "Block cipher failed")
+            }
+            "decryptCTRSegments" -> try {
+                val segments = arg(0) as? JSONArray ?: JSONArray()
+                val key = encodedBytes(arg(1), null)
+                val baseIv = encodedBytes(arg(2), null)
+                val outArr = JSONArray()
+                for (i in 0 until segments.length()) {
+                    val segBytes = encodedBytes(segments.opt(i), null)
+                    val dec = MorneyeBridge.nativeCipher(segBytes, "aes", "ctr", key, baseIv, false, true)
+                    outArr.put(Base64.encodeToString(dec, Base64.NO_WRAP))
+                }
+                JSONObject().put("success", true).put("segments", outArr)
+            } catch (error: Throwable) {
+                JSONObject().put("success", false).put("error", error.message ?: "CTR segment decryption failed")
             }
             "generateKey" -> {
                 val length = (arg(0) as? Number)?.toInt() ?: 32

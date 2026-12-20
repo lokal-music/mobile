@@ -179,6 +179,20 @@ struct TrackArtworkView: View {
     let accent: Color
     var seed: String? = nil
 
+    private var cachedOrLocalImage: UIImage? {
+        guard let urlStr = urlString, !urlStr.isEmpty else { return nil }
+        if let hit = LokalImageCache.shared.image(for: urlStr) {
+            return hit
+        }
+        if urlStr.hasPrefix("file://"), let u = URL(string: urlStr) {
+            return UIImage(contentsOfFile: u.path)
+        }
+        if urlStr.hasPrefix("/") {
+            return UIImage(contentsOfFile: urlStr)
+        }
+        return nil
+    }
+
     var body: some View {
         let tint = ambientColorForSeed(seed, fallback: accent)
         ZStack {
@@ -191,7 +205,11 @@ struct TrackArtworkView: View {
                 .font(.system(size: size * 0.36, weight: .semibold))
                 .foregroundColor(tint.opacity(0.85))
 
-            if let urlStr = urlString, let url = URL(string: urlStr) {
+            if let uiImg = cachedOrLocalImage {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+            } else if let urlStr = urlString, let url = URL(string: urlStr) {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
                         image.resizable().scaledToFill()

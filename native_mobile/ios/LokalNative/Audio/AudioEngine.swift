@@ -6,6 +6,8 @@ final class AudioEngine {
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
     private var routeObserver: NSObjectProtocol?
     private var volumeObservation: NSKeyValueObservation?
     private var volumeView: MPVolumeView?
@@ -13,6 +15,7 @@ final class AudioEngine {
 
     var onPositionUpdate: ((Int64, Int64, Bool) -> Void)?
     var onTrackEnded: (() -> Void)?
+    var onPlaybackError: ((String) -> Void)?
     var onRouteChanged: ((String, String) -> Void)?
     var onSystemVolumeChanged: ((Float) -> Void)?
     var onRemoteNext: (() -> Void)?
@@ -33,6 +36,10 @@ final class AudioEngine {
         if let endObs = endObserver {
             NotificationCenter.default.removeObserver(endObs)
         }
+        if let failObs = failObserver {
+            NotificationCenter.default.removeObserver(failObs)
+        }
+        statusObservation?.invalidate()
         if let routeObs = routeObserver {
             NotificationCenter.default.removeObserver(routeObs)
         }
@@ -110,6 +117,16 @@ final class AudioEngine {
             self.onTrackEnded?()
         }
 
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            self?.onPlaybackError?("Playback failed: \(err?.localizedDescription ?? "stream error")")
+        }
+
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
@@ -136,6 +153,15 @@ final class AudioEngine {
             item = AVPlayerItem(asset: asset)
         } else {
             item = AVPlayerItem(url: url)
+        }
+        statusObservation?.invalidate()
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            if observed.status == .failed {
+                DispatchQueue.main.async {
+                    let msg = observed.error?.localizedDescription ?? "Unsupported or unreachable audio stream"
+                    self?.onPlaybackError?("Playback failed: \(msg)")
+                }
+            }
         }
         player.replaceCurrentItem(with: item)
         if startPositionMs > 0 {

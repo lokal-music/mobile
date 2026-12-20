@@ -3,8 +3,13 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: Int = 0 // 0 = Home, 1 = Library, 2 = You, 3 = Search
+    @State private var lastCapsuleIdx: Int = 0
+    @State private var dockCollapsed: Bool = false
+    @State private var dockDragX: CGFloat? = nil
+    @State private var dockDragIdx: Int? = nil
     @State private var showDevicesSheet: Bool = false
     @State private var showSettingsSheet: Bool = false
     @State private var detailStack: [DetailDestination] = []
@@ -68,6 +73,22 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 18)
+                        .onChanged { value in
+                            guard abs(value.translation.height) > abs(value.translation.width) * 1.4 else { return }
+                            guard app.currentTrack != nil, sheetProgress < 0.05 else { return }
+                            if value.translation.height < -24 && !dockCollapsed {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                                    dockCollapsed = true
+                                }
+                            } else if value.translation.height > 24 && dockCollapsed {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                                    dockCollapsed = false
+                                }
+                            }
+                        }
+                )
 
                 // Full-screen Edge-to-Edge Album / Artist Detail Overlay (1:1 Flutter LokalMusicDetailPage)
                 if let top = detailStack.last {
@@ -88,35 +109,28 @@ struct ContentView: View {
                     .zIndex(2)
                 }
 
-                // Floating Liquid Glass Dock (`Home · Library · You` capsule + separate circular `Search` button)
-                VStack(spacing: 8) {
-                    if app.currentTrack != nil {
-                        MiniPlayerBar(
-                            onOpenTap: {
-                                initialPlayerPanel = nil
-                                setSheetOpen(true, travel: travel)
-                            },
-                            onOpenQueue: {
-                                initialPlayerPanel = "queue"
-                                setSheetOpen(true, travel: travel)
-                            },
-                            onOpenDrag: { upPts in
-                                draggingSheet = true
-                                sheetProgress = max(0, min(1, upPts / travel))
-                            },
-                            onOpenDragEnd: { upVel in
-                                draggingSheet = false
-                                let open = sheetProgress >= 0.25 || upVel >= 700
-                                setSheetOpen(open, velocityPts: upVel, travel: travel)
-                            }
-                        )
-                        .opacity(Double(miniAlpha))
-                        .offset(y: (1 - miniAlpha) * 14)
-                        .allowsHitTesting(sheetProgress < 0.2)
-                    }
-
-                    floatingGlassDock(accent: accent)
+                // Auto-clearing playback error banner
+                if let err = app.playbackError {
+                    Text(err)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.red.opacity(0.88))
+                        .clipShape(Capsule())
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, dockCollapsed ? 72 : 148)
+                        .onTapGesture { app.playbackError = nil }
+                        .zIndex(8)
                 }
+
+                // Floating Liquid Glass Dock with drag-to-switch & scroll-driven collapse morph (1:1 Flutter)
+                floatingGlassDock(
+                    accent: accent,
+                    availableWidth: min(560, max(240, geo.size.width - 28)),
+                    miniAlpha: miniAlpha,
+                    travel: travel
+                )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 8)
                 .zIndex(5)
@@ -179,6 +193,24 @@ struct ContentView: View {
                     setSheetOpen(open, travel: travel)
                 }
             }
+            .onChange(of: selectedTab) { newTab in
+                if newTab < 3 { lastCapsuleIdx = newTab }
+                if dockCollapsed {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { dockCollapsed = false }
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .inactive || phase == .background {
+                    app.persistLastPlayed()
+                }
+            }
+            .onChange(of: app.playbackError) { err in
+                if err != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                        if app.playbackError == err { app.playbackError = nil }
+                    }
+                }
+            }
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDevicesSheet) {
@@ -194,45 +226,149 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func floatingGlassDock(accent: Color) -> some View {
-        let searchActive = selectedTab == 3
+    private func floatingGlassDock(accent: Color, availableWidth: CGFloat, miniAlpha: CGFloat, travel: CGFloat) -> some View {
+        let hasMini = app.currentTrack != nil
+        let isShut = dockCollapsed && hasMini && sheetProgress < 0.05
+        let t: CGFloat = isShut ? 1.0 : 0.0
+        let barH: CGFloat = 58
+        let miniH: CGFloat = 58
+        let shutH: CGFloat = 48
+        let gap: CGFloat = 8
+        let inlineInset: CGFloat = 14
+        let inlineGap: CGFloat = 14
+        let topOff: CGFloat = hasMini ? miniH + gap : 0
+        let containerH = (topOff + barH) * (1 - t) + shutH * t
 
-        HStack(spacing: 8) {
-            HStack(spacing: 0) {
-                ForEach(mainTabs, id: \.id) { tab in
-                    let active = selectedTab == tab.id
+        let capOpenW = max(120, availableWidth - barH - gap)
+        let capW = capOpenW * (1 - t) + shutH * t
+        let capH = barH * (1 - t) + shutH * t
+        let capX = inlineInset * t
+        let capY = topOff * (1 - t)
+
+        let searchSize = barH * (1 - t) + shutH * t
+        let searchX = (availableWidth - barH) * (1 - t) + (availableWidth - inlineInset - shutH) * t
+        let searchY = topOff * (1 - t)
+
+        let miniShutW = max(80, availableWidth - 2 * (inlineInset + shutH + inlineGap))
+        let miniW = availableWidth * (1 - t) + miniShutW * t
+        let miniHNow = miniH * (1 - t) + shutH * t
+        let miniX = (inlineInset + shutH + inlineGap) * t
+
+        let searchActive = selectedTab == 3
+        let activeCapIdx = dockDragIdx ?? (selectedTab < 3 ? selectedTab : lastCapsuleIdx)
+        let inset: CGFloat = 4
+        let slotW = max(1, (capOpenW - inset * 2) / 3)
+
+        ZStack(alignment: .topLeading) {
+            // 1. Miniplayer Pill
+            if hasMini {
+                MiniPlayerBar(
+                    collapseProgress: t,
+                    onOpenTap: {
+                        initialPlayerPanel = nil
+                        setSheetOpen(true, travel: travel)
+                    },
+                    onOpenQueue: {
+                        initialPlayerPanel = "queue"
+                        setSheetOpen(true, travel: travel)
+                    },
+                    onOpenDrag: { upPts in
+                        draggingSheet = true
+                        sheetProgress = max(0, min(1, upPts / travel))
+                    },
+                    onOpenDragEnd: { upVel in
+                        draggingSheet = false
+                        let open = sheetProgress >= 0.25 || upVel >= 700
+                        setSheetOpen(open, velocityPts: upVel, travel: travel)
+                    }
+                )
+                .frame(width: miniW, height: miniHNow)
+                .offset(x: miniX, y: 0)
+                .opacity(Double(miniAlpha))
+                .allowsHitTesting(sheetProgress < 0.2)
+            }
+
+            // 2. Navigation Capsule with Drag-to-Switch & Collapse Morph
+            ZStack {
+                if !isShut {
+                    let lensLeft: CGFloat = {
+                        if let dx = dockDragX {
+                            return max(inset, min(capOpenW - inset - slotW, dx - slotW / 2))
+                        }
+                        return inset + slotW * CGFloat(max(0, min(2, activeCapIdx)))
+                    }()
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(accent.opacity(dockDragX != nil ? 0.20 : 0.14))
+                            .frame(width: slotW, height: 50)
+                            .scaleEffect(dockDragX != nil && !reduceMotion ? 1.08 : 1.0)
+                            .offset(x: lensLeft - inset)
+                            .opacity(selectedTab < 3 || dockDragX != nil ? 1 : 0)
+
+                        HStack(spacing: 0) {
+                            ForEach(mainTabs, id: \.id) { tab in
+                                let active = dockDragIdx != nil ? dockDragIdx == tab.id : selectedTab == tab.id
+                                Button {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                        selectedTab = tab.id
+                                    }
+                                } label: {
+                                    VStack(spacing: 2) {
+                                        Image(systemName: tab.icon)
+                                            .font(.system(size: 19, weight: .semibold))
+                                        Text(tab.label)
+                                            .font(.system(size: 11, weight: active ? .bold : .semibold))
+                                    }
+                                    .foregroundColor(active ? accent : .white)
+                                    .shadow(color: .black.opacity(0.82), radius: 4)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 50)
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(inset)
+                    .gesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { value in
+                                let x = max(0, min(capOpenW, value.location.x))
+                                let idx = max(0, min(2, Int((x - inset) / slotW)))
+                                if dockDragIdx != idx {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    dockDragIdx = idx
+                                }
+                                dockDragX = x
+                            }
+                            .onEnded { _ in
+                                let target = dockDragIdx ?? selectedTab
+                                dockDragX = nil
+                                dockDragIdx = nil
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                    selectedTab = target
+                                }
+                            }
+                    )
+                } else {
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            selectedTab = tab.id
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                            dockCollapsed = false
                         }
                     } label: {
-                        ZStack {
-                            if active {
-                                Capsule()
-                                    .fill(accent.opacity(0.14))
-                                    .matchedGeometryEffect(id: "dockActivePill", in: dockNamespace)
-                            }
-                            VStack(spacing: 2) {
-                                Image(systemName: tab.icon)
-                                    .font(.system(size: 19, weight: .semibold))
-                                Text(tab.label)
-                                    .font(.system(size: 11, weight: active ? .bold : .semibold))
-                            }
-                            .foregroundColor(active ? accent : .white)
-                            .shadow(color: .black.opacity(0.82), radius: 4)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .contentShape(Capsule())
+                        Image(systemName: mainTabs[max(0, min(2, activeCapIdx))].icon)
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(accent)
+                            .frame(width: shutH, height: shutH)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(4)
-            .frame(height: 58)
-            .liquidGlass(cornerRadius: 29)
+            .frame(width: capW, height: capH)
+            .liquidGlass(cornerRadius: capH / 2)
+            .offset(x: capX, y: capY)
 
-            // Separate 58x58pt Circular Search Glass Button
+            // 3. Separate Circular Search Glass Button
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     selectedTab = 3
@@ -245,14 +381,15 @@ struct ContentView: View {
                             .padding(4)
                     }
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: 22 - 3 * t, weight: .semibold))
                         .foregroundColor(searchActive ? accent : .white)
                 }
-                .frame(width: 58, height: 58)
-                .liquidGlass(cornerRadius: 29, highlight: searchActive ? accent : nil)
+                .frame(width: searchSize, height: searchSize)
+                .liquidGlass(cornerRadius: searchSize / 2, highlight: searchActive ? accent : nil)
             }
             .buttonStyle(.plain)
+            .offset(x: searchX, y: searchY)
         }
-        .frame(maxWidth: 560)
+        .frame(width: availableWidth, height: containerH)
     }
 }

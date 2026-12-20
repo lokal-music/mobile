@@ -102,7 +102,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.6.0, Rust Core & GPL-3.0 license",
+        "Version 3.7.0, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl"
     )
@@ -593,19 +593,6 @@ fun SettingsScreen(
                                                 Text("Sign in with YouTube Music", fontWeight = FontWeight.SemiBold, fontSize = LokalType.Small)
                                             }
                                         }
-                                        SettingsPillChoiceRow(
-                                            title = "InnerTube Resolver Client",
-                                            subtitle = "Client profile for stream & video resolution",
-                                            options = listOf("InnerTubeX", "WEB_REMIX", "IOS_MUSIC", "TV_EMBEDDED").map { it to it },
-                                            selected = state.youtubeMusicResolverClient,
-                                            onSelect = { controller.updateAccountSettings(youtubeMusicResolverClient = it) }
-                                        )
-                                        SettingsToggleRow(
-                                            title = "PO-Token / EJS Cipher Solver",
-                                            subtitle = "Enable stream signature & PO-Token recovery pipeline",
-                                            checked = state.youtubeMusicPoTokenSolver,
-                                            onCheckedChange = { controller.updateAccountSettings(youtubeMusicPoTokenSolver = it) }
-                                        )
                                         SettingsToggleRow(
                                             title = "Match Official Music Videos",
                                             subtitle = "Enable contextual Video pill in Full Player for matched tracks",
@@ -896,7 +883,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.6.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.7.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,

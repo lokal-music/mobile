@@ -957,6 +957,39 @@ class LokalCoreClient {
             (it as? JSONObject)?.optString("stream_url").orEmpty()
         }
 
+    fun ytmGetSession(): JSONObject =
+        dispatchRaw("ytm_get_session").getOrNull() as? JSONObject ?: JSONObject()
+
+    fun ytmResolveStream(videoId: String, preferMp4Only: Boolean = false): Result<JSONObject> =
+        dispatchRaw(
+            "ytm_resolve_stream",
+            JSONObject().put("video_id", videoId).put("prefer_mp4_only", preferMp4Only)
+        ).map { it as? JSONObject ?: JSONObject() }
+
+    fun soundcloudResolveTrack(trackId: String, transcodingUrl: String? = null, allowOggHls: Boolean = true): Result<JSONObject> {
+        val p = JSONObject()
+            .put("track_id", trackId)
+            .put("allow_ogg_hls", allowOggHls)
+        if (!transcodingUrl.isNullOrBlank()) p.put("transcoding_url", transcodingUrl)
+        return dispatchRaw("soundcloud_resolve_track", p).map { it as? JSONObject ?: JSONObject() }
+    }
+
+    fun kouzuResolveStream(videoId: String, preferSaver: Boolean = false): Result<JSONObject> =
+        dispatchRaw(
+            "kouzu_resolve_stream",
+            JSONObject().put("video_id", videoId).put("prefer_saver", preferSaver)
+        ).map { it as? JSONObject ?: JSONObject() }
+
+    fun monochromeResolveStream(trackId: String): Result<JSONObject> =
+        dispatchRaw("monochrome_resolve_stream", JSONObject().put("track_id", trackId))
+            .map { it as? JSONObject ?: JSONObject() }
+
+    fun httpAddonResolveStream(addonId: String, trackId: String, cacheDir: String? = null): Result<JSONObject> {
+        val p = JSONObject().put("addon_id", addonId).put("track_id", trackId)
+        if (!cacheDir.isNullOrBlank()) p.put("cache_dir", cacheDir)
+        return dispatchRaw("http_addon_resolve_stream", p).map { it as? JSONObject ?: JSONObject() }
+    }
+
     fun networkServersList(): List<NetworkServer> {
         val arr = dispatchRaw("network_servers_list").getOrNull() as? JSONArray ?: return emptyList()
         return buildList {
@@ -1000,25 +1033,65 @@ class LokalCoreClient {
     fun networkServerDelete(id: String): Result<Unit> =
         dispatchRaw("network_server_delete", JSONObject().put("id", id)).map { }
 
-    fun radioSearch(query: String, limit: Int = 25): List<RadioStation> {
-        val arr = dispatchRaw("radio_search", JSONObject().put("query", query).put("limit", limit)).getOrNull() as? JSONArray
+    fun radioSearch(
+        query: String,
+        limit: Int = 60,
+        countryCode: String = "",
+        tag: String = "",
+        offset: Int = 0,
+        losslessOnly: Boolean = false
+    ): List<RadioStation> {
+        val p = JSONObject()
+            .put("query", query)
+            .put("limit", limit)
+            .put("country_code", countryCode)
+            .put("tag", tag)
+            .put("offset", offset)
+            .put("lossless_only", losslessOnly)
+        val arr = dispatchRaw("radio_search", p).getOrNull() as? JSONArray
             ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                add(
-                    RadioStation(
-                        id = o.optString("id"),
-                        name = o.optString("name"),
-                        url = o.optString("url"),
-                        codec = o.optString("codec"),
-                        bitrateKbps = o.optInt("bitrate_kbps", 0),
-                        country = o.optString("country"),
-                        tags = o.optString("tags"),
-                        favicon = if (o.isNull("favicon")) null else o.optString("favicon").takeIf { it.isNotBlank() }
-                    )
+        return parseRadioArray(arr)
+    }
+
+    fun radioFavoritesList(): List<RadioStation> {
+        val arr = dispatchRaw("radio_favorites_list").getOrNull() as? JSONArray ?: return emptyList()
+        return parseRadioArray(arr)
+    }
+
+    fun radioFavoriteToggle(station: RadioStation): List<RadioStation> {
+        val obj = JSONObject()
+            .put("id", station.id)
+            .put("name", station.name)
+            .put("url", station.url)
+            .put("codec", station.codec)
+            .put("bitrate_kbps", station.bitrateKbps)
+            .put("country", station.country)
+            .put("country_code", station.countryCode)
+            .put("tags", station.tags)
+            .put("favicon", station.favicon ?: JSONObject.NULL)
+            .put("is_lossless", station.isLossless)
+        val arr = dispatchRaw("radio_favorite_toggle", JSONObject().put("station", obj)).getOrNull() as? JSONArray
+            ?: return emptyList()
+        return parseRadioArray(arr)
+    }
+
+    private fun parseRadioArray(arr: JSONArray): List<RadioStation> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            add(
+                RadioStation(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    url = o.optString("url"),
+                    codec = o.optString("codec"),
+                    bitrateKbps = o.optInt("bitrate_kbps", 0),
+                    country = o.optString("country"),
+                    tags = o.optString("tags"),
+                    favicon = if (o.isNull("favicon")) null else o.optString("favicon").takeIf { it.isNotBlank() },
+                    countryCode = o.optString("country_code"),
+                    isLossless = o.optBoolean("is_lossless", false)
                 )
-            }
+            )
         }
     }
 
