@@ -17,6 +17,15 @@ struct HomeView: View {
         ("radio", "Lossless Radio")
     ]
 
+    private var orderedShelfOptions: [(id: String, label: String)] {
+        let lookup = Dictionary(uniqueKeysWithValues: shelfOptions.map { ($0.id, $0) })
+        var ordered = app.discoveryShelfOrder.compactMap { lookup[$0] }
+        for item in shelfOptions where !ordered.contains(where: { $0.id == item.id }) {
+            ordered.append(item)
+        }
+        return ordered
+    }
+
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
         switch hour {
@@ -213,95 +222,148 @@ struct HomeView: View {
                     }
                 }
 
-                // Personal Mixes Horizontal Carousel
-                if !app.smartMixes.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Personal Mixes")
-                                .font(.system(size: 19, weight: .bold))
-                                .foregroundColor(.white)
-                            Spacer()
-                            Text("CURATED LOCALLY")
-                                .font(.system(size: 10, weight: .bold))
-                                .tracking(1)
-                                .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(app.smartMixes) { mix in
-                                    editorialMixCard(mix: mix, accent: accent, cardFill: cardFill)
+                // Ordered & customizable Home / Discovery shelves (persisted in SQLite)
+                ForEach(orderedShelfOptions, id: \.id) { shelf in
+                    if !app.hiddenDiscoveryShelves.contains(shelf.id) {
+                        switch shelf.id {
+                        case "mixes":
+                            if !app.smartMixes.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack {
+                                        Text("Personal Mixes")
+                                            .font(.system(size: 19, weight: .bold))
+                                            .foregroundColor(.white)
+                                        Spacer()
+                                        Text("CURATED LOCALLY")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .tracking(1)
+                                            .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                                    }
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 12) {
+                                            ForEach(app.smartMixes) { mix in
+                                                editorialMixCard(mix: mix, accent: accent, cardFill: cardFill)
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
-
-                // Recently Played Horizontal Shelf
-                if !app.recentlyPlayed.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Recently Played")
-                            .font(.system(size: 19, weight: .bold))
-                            .foregroundColor(.white)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(Array(app.recentlyPlayed.prefix(12).enumerated()), id: \.element.id) { idx, track in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        TrackArtworkView(
-                                            urlString: track.artworkUri,
-                                            size: 116,
-                                            cornerRadius: 14,
-                                            accent: accent,
-                                            seed: "\(track.artist):\(track.album)"
-                                        )
-                                        Text(track.title)
-                                            .font(.system(size: 13, weight: .semibold))
+                        case "albums":
+                            if !app.recentlyPlayed.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("Recently Played")
+                                        .font(.system(size: 19, weight: .bold))
+                                        .foregroundColor(.white)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 12) {
+                                            ForEach(Array(app.recentlyPlayed.prefix(12).enumerated()), id: \.element.id) { idx, track in
+                                                VStack(alignment: .leading, spacing: 6) {
+                                                    TrackArtworkView(
+                                                        urlString: track.artworkUri,
+                                                        size: 116,
+                                                        cornerRadius: 14,
+                                                        accent: accent,
+                                                        seed: "\(track.artist):\(track.album)"
+                                                    )
+                                                    Text(track.title)
+                                                        .font(.system(size: 13, weight: .semibold))
+                                                        .foregroundColor(.white)
+                                                        .lineLimit(1)
+                                                    Text(track.artist)
+                                                        .font(.system(size: 11))
+                                                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                                                        .lineLimit(1)
+                                                    QualityPillView(tier: track.qualityTier, accent: accent)
+                                                }
+                                                .frame(width: 118)
+                                                .padding(10)
+                                                .obsidianCard(cornerRadius: 18, fill: cardFill)
+                                                .onTapGesture { app.playQueue(app.recentlyPlayed, startIndex: idx, source: "Recently Played") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        case "artists":
+                            if homeMode == 1 && !app.tracks.isEmpty {
+                                let groupedArtists = Dictionary(grouping: app.tracks) { $0.artist.isEmpty ? "Unknown Artist" : $0.artist }
+                                let topArtists = groupedArtists.keys.sorted { (groupedArtists[$0]?.count ?? 0) > (groupedArtists[$1]?.count ?? 0) }.prefix(6)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Followed Artists (\(app.followedArtists.count))")
+                                        .font(.system(size: 19, weight: .bold))
+                                        .foregroundColor(.white)
+                                    ForEach(Array(topArtists), id: \.self) { artistName in
+                                        let list = groupedArtists[artistName] ?? []
+                                        let following = app.followedArtists.contains(artistName)
+                                        HStack(spacing: 12) {
+                                            TrackArtworkView(
+                                                urlString: list.compactMap(\.artworkUri).first,
+                                                size: 42,
+                                                cornerRadius: 21,
+                                                accent: accent,
+                                                seed: artistName
+                                            )
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(artistName)
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .foregroundColor(.white)
+                                                    .lineLimit(1)
+                                                Text("\(list.count) local tracks")
+                                                    .font(.system(size: 12))
+                                                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                                            }
+                                            Spacer()
+                                            Button {
+                                                app.toggleFollowArtist(artistName)
+                                            } label: {
+                                                Text(following ? "Following" : "Follow")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundColor(following ? .white : .black)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 6)
+                                                    .background(following ? Color.white.opacity(0.14) : accent)
+                                                    .clipShape(Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.vertical, 4)
+                                    }
+                                }
+                            }
+                        case "radio":
+                            Button(action: onOpenRecap) {
+                                HStack(spacing: 14) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(accent.opacity(0.14))
+                                            .frame(width: 40, height: 40)
+                                        Image(systemName: "chart.bar.fill")
+                                            .foregroundColor(accent)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(String(format: "%.0f min listened · %llu plays", app.recap.totalListeningMinutes, app.recap.totalPlays))
+                                            .font(.system(size: 14, weight: .semibold))
                                             .foregroundColor(.white)
                                             .lineLimit(1)
-                                        Text(track.artist)
-                                            .font(.system(size: 11))
+                                        Text("Top artist: \(app.recap.topArtists.first?.artist ?? "Start listening")")
+                                            .font(.system(size: 12))
                                             .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
                                             .lineLimit(1)
-                                        QualityPillView(tier: track.qualityTier, accent: accent)
                                     }
-                                    .frame(width: 118)
-                                    .padding(10)
-                                    .obsidianCard(cornerRadius: 18, fill: cardFill)
-                                    .onTapGesture { app.playQueue(app.recentlyPlayed, startIndex: idx, source: "Recently Played") }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
                                 }
+                                .padding(14)
+                                .obsidianCard(cornerRadius: 20, fill: cardFill)
                             }
+                            .buttonStyle(.plain)
+                        default:
+                            EmptyView()
                         }
                     }
                 }
-
-                // Quick Stats Strip (tap opens Recap)
-                Button(action: onOpenRecap) {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(accent.opacity(0.14))
-                                .frame(width: 40, height: 40)
-                            Image(systemName: "chart.bar.fill")
-                                .foregroundColor(accent)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(String(format: "%.0f min listened · %llu plays", app.recap.totalListeningMinutes, app.recap.totalPlays))
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                            Text("Top artist: \(app.recap.topArtists.first?.artist ?? "Start listening")")
-                                .font(.system(size: 12))
-                                .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
-                    }
-                    .padding(14)
-                    .obsidianCard(cornerRadius: 20, fill: cardFill)
-                }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -330,19 +392,25 @@ struct HomeView: View {
                             .tint(accent)
                         }
                     }
-                    Section("Visible Shelves") {
-                        ForEach(shelfOptions, id: \.id) { shelf in
+                    Section("Shelf Order & Visibility") {
+                        ForEach(orderedShelfOptions, id: \.id) { shelf in
                             Toggle(shelf.label, isOn: Binding(
                                 get: { !app.hiddenDiscoveryShelves.contains(shelf.id) },
                                 set: { _ in app.toggleDiscoveryShelf(shelf.id) }
                             ))
                             .tint(accent)
                         }
+                        .onMove { from, to in
+                            app.moveDiscoveryShelf(from: from, to: to)
+                        }
                     }
                 }
                 .navigationTitle("Customize \(selectedSource)")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        EditButton()
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { showCustomizeSheet = false }
                     }

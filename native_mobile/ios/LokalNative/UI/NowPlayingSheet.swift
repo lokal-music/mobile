@@ -366,7 +366,59 @@ struct NowPlayingSheet: View {
                             if overlayPanel == .lyrics {
                                 VStack(spacing: 8) {
                                     overlayHeader(track: track, accent: accent)
-                                    karaokeLyricsStage(track: track, accent: accent)
+                                    if let doc = app.lyricsDocument,
+               let activeIdx = app.activeLyricLineIndex,
+               activeIdx >= 0,
+               activeIdx < doc.lines.count {
+                let activeLine = doc.lines[activeIdx]
+                let nextLine = (activeIdx + 1 < doc.lines.count) ? doc.lines[activeIdx + 1] : nil
+                Spacer()
+                TrackArtworkView(
+                    urlString: track.artworkUri,
+                    size: 180,
+                    cornerRadius: 24,
+                    accent: accent,
+                    seed: "\(track.artist):\(track.album)"
+                )
+                .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
+
+                TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
+                    let vsyncPos = extrapolatedPositionMs(
+                        baseMs: app.positionMs,
+                        anchorDate: app.positionAnchorDate,
+                        isPlaying: app.isPlaying,
+                        speed: app.playbackSpeed,
+                        now: timeline.date
+                    )
+                    VStack(spacing: 16) {
+                        LyricMotionLineView(
+                            line: activeLine,
+                            positionMs: vsyncPos,
+                            fontSize: 32,
+                            fontWeight: .bold,
+                            sungColor: .white,
+                            unsungColor: Color.white.opacity(0.34),
+                            alignment: .center,
+                            timing: true,
+                            reduceMotion: reduceMotion
+                        )
+                        .padding(.horizontal, 24)
+
+                        if let nextLine {
+                            Text(nextLine.text)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundColor(Color.white.opacity(0.36))
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .padding(.horizontal, 28)
+                        }
+                    }
+                }
+                .padding(.top, 18)
+                Spacer()
+            } else {
+                karaokeLyricsStage(track: track, accent: accent)
+            }
                                         .frame(maxHeight: .infinity)
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -932,7 +984,59 @@ struct NowPlayingSheet: View {
             .padding(.horizontal, 22)
             .padding(.top, 56)
 
-            karaokeLyricsStage(track: track, accent: accent)
+            if let doc = app.lyricsDocument,
+               let activeIdx = app.activeLyricLineIndex,
+               activeIdx >= 0,
+               activeIdx < doc.lines.count {
+                let activeLine = doc.lines[activeIdx]
+                let nextLine = (activeIdx + 1 < doc.lines.count) ? doc.lines[activeIdx + 1] : nil
+                Spacer()
+                TrackArtworkView(
+                    urlString: track.artworkUri,
+                    size: 180,
+                    cornerRadius: 24,
+                    accent: accent,
+                    seed: "\(track.artist):\(track.album)"
+                )
+                .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
+
+                TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
+                    let vsyncPos = extrapolatedPositionMs(
+                        baseMs: app.positionMs,
+                        anchorDate: app.positionAnchorDate,
+                        isPlaying: app.isPlaying,
+                        speed: app.playbackSpeed,
+                        now: timeline.date
+                    )
+                    VStack(spacing: 16) {
+                        LyricMotionLineView(
+                            line: activeLine,
+                            positionMs: vsyncPos,
+                            fontSize: 32,
+                            fontWeight: .bold,
+                            sungColor: .white,
+                            unsungColor: Color.white.opacity(0.34),
+                            alignment: .center,
+                            timing: true,
+                            reduceMotion: reduceMotion
+                        )
+                        .padding(.horizontal, 24)
+
+                        if let nextLine {
+                            Text(nextLine.text)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundColor(Color.white.opacity(0.36))
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .padding(.horizontal, 28)
+                        }
+                    }
+                }
+                .padding(.top, 18)
+                Spacer()
+            } else {
+                karaokeLyricsStage(track: track, accent: accent)
+            }
             Spacer(minLength: 24)
         }
     }
@@ -1073,20 +1177,30 @@ struct NowPlayingSheet: View {
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 26) {
                             if firstStart > 1500 && app.positionMs < firstStart {
-                                let p = max(0.0, min(1.0, Double(app.positionMs) / Double(firstStart)))
-                                HStack(spacing: 10) {
-                                    ForEach(0..<3, id: \.self) { k in
-                                        let a = 0.28 + 0.72 * max(0.0, min(1.0, p * 3.0 - Double(k)))
-                                        Circle()
-                                            .fill(Color.white.opacity(a))
-                                            .frame(width: 14, height: 14)
+                                TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
+                                    let vsyncPos = extrapolatedPositionMs(
+                                        baseMs: app.positionMs,
+                                        anchorDate: app.positionAnchorDate,
+                                        isPlaying: app.isPlaying,
+                                        speed: app.playbackSpeed,
+                                        now: timeline.date
+                                    )
+                                    let p = max(0.0, min(1.0, vsyncPos / Double(firstStart)))
+                                    HStack(spacing: 10) {
+                                        ForEach(0..<3, id: \.self) { k in
+                                            let a = 0.28 + 0.72 * max(0.0, min(1.0, p * 3.0 - Double(k)))
+                                            Circle()
+                                                .fill(Color.white.opacity(a))
+                                                .frame(width: 14, height: 14)
+                                        }
                                     }
+                                    .padding(.bottom, 4)
                                 }
-                                .padding(.bottom, 4)
                             }
 
                             ForEach(Array(doc.lines.enumerated()), id: \.offset) { idx, line in
                                 let d = activeIdx >= 0 ? abs(idx - activeIdx) : idx
+                                let isCurrent = idx == activeIdx
                                 let op: Double = d == 0 ? 1.0 : (d == 1 ? 0.34 : max(0.16, 0.34 - 0.18 * min(1.0, Double(d - 1) / 3.0)))
                                 let sc: CGFloat = 1.0 - 0.10 * CGFloat(min(1, d))
                                 let blurR: CGFloat = d > 1 ? min(2.8, CGFloat(d - 1) * 0.9) : 0
@@ -1096,6 +1210,27 @@ struct NowPlayingSheet: View {
                                         Text(line.text)
                                             .font(.system(size: 18, weight: .semibold))
                                             .foregroundColor(Color.white.opacity(0.85))
+                                    } else if isCurrent && !line.words.isEmpty {
+                                        TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
+                                            let vsyncPos = extrapolatedPositionMs(
+                                                baseMs: app.positionMs,
+                                                anchorDate: app.positionAnchorDate,
+                                                isPlaying: app.isPlaying,
+                                                speed: app.playbackSpeed,
+                                                now: timeline.date
+                                            )
+                                            LyricMotionLineView(
+                                                line: line,
+                                                positionMs: vsyncPos,
+                                                fontSize: 31,
+                                                fontWeight: .heavy,
+                                                sungColor: .white,
+                                                unsungColor: Color.white.opacity(0.42),
+                                                alignment: .leading,
+                                                timing: true,
+                                                reduceMotion: reduceMotion
+                                            )
+                                        }
                                     } else {
                                         Text(line.text)
                                             .font(.system(size: 31, weight: .heavy))

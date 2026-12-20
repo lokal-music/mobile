@@ -85,6 +85,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,14 +95,32 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.lokal.music.nativeapp.audio.LokalUiState
+import com.lokal.music.nativeapp.audio.NativeMusicVideoResolver
 import com.lokal.music.nativeapp.audio.OutputRouteType
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.audio.ResolvedNativeVideo
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
+import com.lokal.music.nativeapp.ui.components.LyricMotionLine
 import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
+import com.lokal.music.nativeapp.ui.components.rememberVsyncPositionMs
 import com.lokal.music.nativeapp.ui.components.sheetPullDown
 import com.lokal.music.nativeapp.ui.components.swipeToSkip
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
@@ -117,6 +136,7 @@ import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private enum class RightStageMode {
     LYRICS, QUEUE, DSP, SIGNAL, OUTPUT, SLEEP, SHARE, INFO
@@ -1612,6 +1632,13 @@ private fun FooterPillChip(
     }
 }
 
+private enum class VideoPlaybackMode {
+    LOADING,
+    NATIVE_MEDIA3,
+    IFRAME_FALLBACK
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun VideoStageBox(
@@ -1623,7 +1650,35 @@ private fun VideoStageBox(
 ) {
     val context = LocalContext.current
     val palette = LocalLokalPalette.current
+    var mode by remember(videoId) { mutableStateOf(VideoPlaybackMode.LOADING) }
+    var resolvedVideo by remember(videoId) { mutableStateOf<ResolvedNativeVideo?>(null) }
     var embedFailed by remember(videoId) { mutableStateOf(false) }
+    var isFullscreen by remember(videoId) { mutableStateOf(false) }
+    var nativePlaying by remember(videoId) { mutableStateOf(true) }
+    var nativeReady by remember(videoId) { mutableStateOf(false) }
+    var nativePosMs by remember(videoId) { mutableLongStateOf(0L) }
+    var nativeDurMs by remember(videoId) { mutableLongStateOf(0L) }
+    var controlsShown by remember(videoId) { mutableStateOf(true) }
+
+    LaunchedEffect(videoId) {
+        mode = VideoPlaybackMode.LOADING
+        resolvedVideo = null
+        embedFailed = false
+        nativeReady = false
+        val resolved = try {
+            withTimeoutOrNull(25_000L) {
+                NativeMusicVideoResolver.resolvePlayableVideo(context, videoId)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (resolved != null) {
+            resolvedVideo = resolved
+            mode = VideoPlaybackMode.NATIVE_MEDIA3
+        } else {
+            mode = VideoPlaybackMode.IFRAME_FALLBACK
+        }
+    }
 
     val embedHtml = remember(videoId) {
         val origin = "https://com.lokal.music.native"
@@ -1647,119 +1702,364 @@ private fun VideoStageBox(
         """.trimIndent()
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(LokalRadius.Lg))
-            .background(Color.Black)
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(LokalRadius.Lg))
-    ) {
-        if (embedFailed) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(16.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(Icons.Default.VideocamOff, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(30.dp))
-                Spacer(Modifier.height(8.dp))
-                Text("Video unavailable in embed", color = Color.White, fontSize = LokalType.Body)
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
-                            context.startActivity(intent)
-                        } catch (_: Throwable) {}
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Open video on YouTube", fontWeight = FontWeight.SemiBold)
+    val nativePlayer = remember(resolvedVideo) {
+        val res = resolvedVideo ?: return@remember null
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(res.headers)
+            .setAllowCrossProtocolRedirects(true)
+        val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(MediaItem.fromUri(res.audioUrl))
+        val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(MediaItem.fromUri(res.videoUrl))
+        val merged = MergingMediaSource(true, false, audioSource, videoSource)
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(attrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                setMediaSource(merged)
+                prepare()
+                playWhenReady = true
+            }
+    }
+
+    DisposableEffect(nativePlayer) {
+        val player = nativePlayer ?: return@DisposableEffect onDispose {}
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    nativeReady = true
+                    nativeDurMs = player.duration.coerceAtLeast(0L)
                 }
             }
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?,
-                                error: android.webkit.WebResourceError?
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                nativePlaying = isPlaying
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                mode = VideoPlaybackMode.IFRAME_FALLBACK
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    LaunchedEffect(nativePlayer, mode) {
+        val player = nativePlayer ?: return@LaunchedEffect
+        if (mode != VideoPlaybackMode.NATIVE_MEDIA3) return@LaunchedEffect
+        val startMs = System.currentTimeMillis()
+        while (mode == VideoPlaybackMode.NATIVE_MEDIA3) {
+            nativePosMs = player.currentPosition.coerceAtLeast(0L)
+            val d = player.duration
+            if (d > 0L) nativeDurMs = d
+            if (!nativeReady && System.currentTimeMillis() - startMs > 20_000L) {
+                mode = VideoPlaybackMode.IFRAME_FALLBACK
+                break
+            }
+            delay(250L)
+        }
+    }
+
+    val stageContent: @Composable (Modifier, Boolean) -> Unit = { boxModifier, fullscreen ->
+        Box(
+            modifier = boxModifier
+                .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (mode == VideoPlaybackMode.NATIVE_MEDIA3) {
+                        controlsShown = !controlsShown
+                    }
+                }
+        ) {
+            when (mode) {
+                VideoPlaybackMode.LOADING -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator(
+                            color = palette.accent,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Resolving native video stream...",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = LokalType.Small
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(onClick = { mode = VideoPlaybackMode.IFRAME_FALLBACK }) {
+                            Text("Use embed", color = palette.accent, fontSize = LokalType.Small)
+                        }
+                    }
+                }
+
+                VideoPlaybackMode.NATIVE_MEDIA3 -> {
+                    val player = nativePlayer
+                    if (player != null) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = false
+                                    keepScreenOn = true
+                                    setBackgroundColor(android.graphics.Color.BLACK)
+                                    resizeMode = if (fillMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    } else {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                    this.player = player
+                                }
+                            },
+                            update = { view ->
+                                if (view.player !== player) view.player = player
+                                val desiredMode = if (fillMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                } else {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                                if (view.resizeMode != desiredMode) view.resizeMode = desiredMode
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (!nativeReady) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = controlsShown,
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(200)),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                                    )
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            val dur = nativeDurMs.coerceAtLeast(1L)
+                            Slider(
+                                value = (nativePosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                onValueChange = { frac ->
+                                    val seekMs = (frac * dur).toLong()
+                                    nativePosMs = seekMs
+                                    player?.seekTo(seekMs)
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = palette.accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(20.dp)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                if (request?.isForMainFrame == true) {
-                                    embedFailed = true
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            player?.let {
+                                                if (it.isPlaying) it.pause() else it.play()
+                                            }
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            if (nativePlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = if (nativePlaying) "Pause video" else "Play video",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Text(
+                                        "${formatTimeMs(nativePosMs)} / ${formatTimeMs(nativeDurMs)}",
+                                        fontFamily = DMMonoFontFamily,
+                                        fontSize = LokalType.Micro,
+                                        color = Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(onClick = onToggleFill, modifier = Modifier.size(30.dp)) {
+                                        Icon(
+                                            if (fillMode) Icons.Default.FitScreen else Icons.Default.AspectRatio,
+                                            contentDescription = if (fillMode) "Fit video" else "Fill video",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = { isFullscreen = !fullscreen }, modifier = Modifier.size(30.dp)) {
+                                        Icon(
+                                            if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                            contentDescription = if (fullscreen) "Exit fullscreen" else "Fullscreen",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
-                        loadDataWithBaseURL("https://com.lokal.music.native/", embedHtml, "text/html", "UTF-8", null)
                     }
-                },
-                update = { webView ->
-                    if (webView.tag != videoId) {
-                        webView.tag = videoId
-                        webView.loadDataWithBaseURL("https://com.lokal.music.native/", embedHtml, "text/html", "UTF-8", null)
-                    }
-                },
-                onRelease = { webView ->
-                    webView.loadUrl("about:blank")
-                    webView.destroy()
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+                }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(Icons.Default.Videocam, null, tint = palette.accent, modifier = Modifier.size(12.dp))
-                Text("Official Video", fontSize = LokalType.Caption, color = Color.White, maxLines = 1)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .clickable {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
-                                context.startActivity(intent)
-                            } catch (_: Throwable) {}
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.OpenInNew, "Open on YouTube", tint = Color.White, modifier = Modifier.size(14.dp))
+                VideoPlaybackMode.IFRAME_FALLBACK -> {
+                    if (embedFailed) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Default.VideocamOff, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(30.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text("Video unavailable in embed", color = Color.White, fontSize = LokalType.Body)
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
+                                        context.startActivity(intent)
+                                    } catch (_: Throwable) {}
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text("Open video on YouTube", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    setBackgroundColor(android.graphics.Color.BLACK)
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.mediaPlaybackRequiresUserGesture = false
+                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    webChromeClient = WebChromeClient()
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: android.webkit.WebResourceRequest?,
+                                            error: android.webkit.WebResourceError?
+                                        ) {
+                                            if (request?.isForMainFrame == true) {
+                                                embedFailed = true
+                                            }
+                                        }
+                                    }
+                                    loadDataWithBaseURL("https://com.lokal.music.native/", embedHtml, "text/html", "UTF-8", null)
+                                }
+                            },
+                            update = { webView ->
+                                if (webView.tag != videoId) {
+                                    webView.tag = videoId
+                                    webView.loadDataWithBaseURL("https://com.lokal.music.native/", embedHtml, "text/html", "UTF-8", null)
+                                }
+                            },
+                            onRelease = { webView ->
+                                webView.loadUrl("about:blank")
+                                webView.destroy()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .clickable(onClick = onClose),
-                    contentAlignment = Alignment.Center
+            }
+
+            if (controlsShown || mode != VideoPlaybackMode.NATIVE_MEDIA3) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Close, "Return to audio", tint = Color.White, modifier = Modifier.size(15.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Default.Videocam, null, tint = palette.accent, modifier = Modifier.size(12.dp))
+                        val badgeLabel = when (mode) {
+                            VideoPlaybackMode.NATIVE_MEDIA3 -> resolvedVideo?.height?.let { "Official Video · ${it}p" } ?: "Official Video · Native"
+                            else -> "Official Video"
+                        }
+                        Text(badgeLabel, fontSize = LokalType.Caption, color = Color.White, maxLines = 1)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .clickable {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
+                                        context.startActivity(intent)
+                                    } catch (_: Throwable) {}
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.OpenInNew, "Open on YouTube", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .clickable {
+                                    if (fullscreen) isFullscreen = false else onClose()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, "Return to audio", tint = Color.White, modifier = Modifier.size(15.dp))
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true)
+        ) {
+            stageContent(Modifier.fillMaxSize(), true)
+        }
+    } else {
+        stageContent(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(LokalRadius.Lg))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(LokalRadius.Lg)),
+            false
+        )
     }
 }
 
@@ -1895,40 +2195,29 @@ private fun SpaceModeOverlay(
                 Spacer(Modifier.height(34.dp))
 
                 if (activeLine != null) {
-                    val annotated = buildAnnotatedString {
-                        if (activeLine.words.isNotEmpty() && state.prioritizeSyllableLyrics) {
-                            activeLine.words.forEachIndexed { wi, word ->
-                                val sung = state.positionMs >= word.startMs
-                                withStyle(
-                                    SpanStyle(
-                                        color = if (sung) Color.White else Color.White.copy(alpha = 0.34f),
-                                        shadow = if (sung) Shadow(color = Color.White.copy(alpha = 0.45f), blurRadius = 24f) else null
-                                    )
-                                ) {
-                                    append(word.text)
-                                }
-                                if (wi < activeLine.words.lastIndex && !word.text.endsWith(" ")) append(" ")
-                            }
-                        } else {
-                            withStyle(
-                                SpanStyle(
-                                    color = Color.White,
-                                    shadow = Shadow(color = Color.White.copy(alpha = 0.35f), blurRadius = 20f)
-                                )
-                            ) {
-                                append(activeLine.text)
-                            }
-                        }
-                    }
-                    Text(
-                        text = annotated,
-                        fontFamily = CalSansFontFamily,
-                        fontSize = LokalType.Hero,
-                        lineHeight = 38.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    val vsyncPos = rememberVsyncPositionMs(
+                        positionMs = state.positionMs,
+                        anchorUptimeMs = state.positionAnchorUptimeMs,
+                        isPlaying = state.isPlaying,
+                        playbackSpeed = state.playbackSpeed,
+                        enabled = !LocalReducedMotion.current
+                    )
+                    LyricMotionLine(
+                        line = activeLine,
+                        positionMs = vsyncPos,
+                        style = TextStyle(
+                            fontFamily = CalSansFontFamily,
+                            fontSize = LokalType.Hero,
+                            lineHeight = 38.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            shadow = Shadow(color = Color.White.copy(alpha = 0.35f), blurRadius = 20f)
+                        ),
+                        sungColor = Color.White,
+                        unsungColor = Color.White.copy(alpha = 0.34f),
                         textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        timing = state.prioritizeSyllableLyrics,
+                        lightweight = state.renderingBudget != RenderingBudget.FULL,
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     )
 
                     if (state.showLyricsTranslation && !activeLine.translation.isNullOrBlank()) {
@@ -2208,6 +2497,13 @@ private fun LyricsStagePanel(
         } else if (doc.lines.isNotEmpty() && doc.synced) {
             val activeIdx = state.activeLyricLineIndex ?: -1
             val firstStartMs = doc.lines.first().startMs
+            val vsyncPos = rememberVsyncPositionMs(
+                positionMs = state.positionMs,
+                anchorUptimeMs = state.positionAnchorUptimeMs,
+                isPlaying = state.isPlaying,
+                playbackSpeed = state.playbackSpeed,
+                enabled = !LocalReducedMotion.current
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -2233,9 +2529,9 @@ private fun LyricsStagePanel(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     // 3 Instrumental Intro Dots above line 0
-                    if (firstStartMs > 1500L && state.positionMs < firstStartMs) {
+                    if (firstStartMs > 1500L && vsyncPos < firstStartMs) {
                         item(key = "intro_dots") {
-                            val p = (state.positionMs.toFloat() / firstStartMs.toFloat()).coerceIn(0f, 1f)
+                            val p = (vsyncPos.toFloat() / firstStartMs.toFloat()).coerceIn(0f, 1f)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(bottom = 6.dp)
@@ -2298,26 +2594,19 @@ private fun LyricsStagePanel(
                                     color = Color(0xD9FFFFFF)
                                 )
                             } else if (isCurrent && line.words.isNotEmpty() && state.prioritizeSyllableLyrics) {
-                                val wordText = buildAnnotatedString {
-                                    line.words.forEachIndexed { wi, w ->
-                                        val sung = state.positionMs >= w.startMs
-                                        withStyle(
-                                            SpanStyle(
-                                                color = if (sung) Color.White else Color(0x6BFFFFFF),
-                                                shadow = if (sung) Shadow(color = Color.White.copy(alpha = 0.42f), blurRadius = 18f) else null
-                                            )
-                                        ) {
-                                            append(w.text)
-                                        }
-                                        if (wi < line.words.lastIndex && !w.text.endsWith(" ")) append(" ")
-                                    }
-                                }
-                                Text(
-                                    text = wordText,
-                                    fontFamily = CalSansFontFamily,
-                                    fontSize = 31.sp,
-                                    lineHeight = 37.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                LyricMotionLine(
+                                    line = line,
+                                    positionMs = vsyncPos,
+                                    style = TextStyle(
+                                        fontFamily = CalSansFontFamily,
+                                        fontSize = 31.sp,
+                                        lineHeight = 37.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    sungColor = Color.White,
+                                    unsungColor = Color(0x6BFFFFFF),
+                                    timing = true,
+                                    lightweight = state.renderingBudget != RenderingBudget.FULL
                                 )
                             } else {
                                 Text(

@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,9 +27,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +86,7 @@ fun HomeScreen(
     onOpenAlbum: (String) -> Unit,
     onToggleDiscoveryProvider: (String) -> Unit,
     onToggleDiscoveryShelf: (String) -> Unit,
+    onMoveDiscoveryShelf: (Int, Int) -> Unit = { _, _ -> },
     onToggleFollowArtist: (String) -> Unit,
     onUpdateFlowConfig: (FlowConfig) -> Unit,
     onSaveFlowPlaylist: (String, List<Track>) -> Unit,
@@ -497,181 +503,192 @@ fun HomeScreen(
                 return true
             }
 
-            // Spotify · Mixed for You
-            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("spotify_mixed", DiscoveryProviderId.SPOTIFY)) {
-                item {
-                    DiscoveryProviderShelf(
-                        title = "Spotify · Mixed for You",
-                        subtitle = if (state.spotifyConnected) {
-                            "Pathfinder session (${state.spotifyUsername.ifBlank { "Connected" }}) · matches local library first"
-                        } else {
-                            "Connect Spotify session in Settings → Accounts to pull personal mixes"
-                        },
-                        connected = state.spotifyConnected,
-                        connectLabel = "Connect Spotify",
-                        mixes = state.smartMixes.take(2),
-                        badgeText = "Spotify",
-                        onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                        onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Spotify · ${mix.title}") }
-                    )
-                }
-            }
+            val orderedShelfIds = state.discoveryShelfOrder.ifEmpty { DISCOVERY_SHELVES.map { it.id } }
+            orderedShelfIds.forEach { shelfId ->
+                when (shelfId) {
+                    "spotify_mixed" -> {
+                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("spotify_mixed", DiscoveryProviderId.SPOTIFY)) {
+                            item(key = "shelf_spotify_mixed") {
+                                DiscoveryProviderShelf(
+                                    title = "Spotify · Mixed for You",
+                                    subtitle = if (state.spotifyConnected) {
+                                        "Pathfinder session (${state.spotifyUsername.ifBlank { "Connected" }}) · matches local library first"
+                                    } else {
+                                        "Connect Spotify session in Settings → Accounts to pull personal mixes"
+                                    },
+                                    connected = state.spotifyConnected,
+                                    connectLabel = "Connect Spotify",
+                                    mixes = state.smartMixes.take(2),
+                                    badgeText = "Spotify",
+                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Spotify · ${mix.title}") }
+                                )
+                            }
+                        }
+                    }
 
-            // YouTube Music · Personal Mixes
-            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("ytm_mixes", DiscoveryProviderId.YOUTUBE_MUSIC)) {
-                item {
-                    DiscoveryProviderShelf(
-                        title = "YouTube Music · Personal Mixes",
-                        subtitle = if (state.youtubeMusicConnected) {
-                            "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }} · ${state.youtubeMusicResolverClient}) · Quick Picks & Supermix"
-                        } else {
-                            "Sign in with InnerTubeX session for Quick Picks, My Supermix & Music Videos"
-                        },
-                        connected = state.youtubeMusicConnected,
-                        connectLabel = "Sign in to YTM",
-                        mixes = state.smartMixes.reversed().take(2),
-                        badgeText = state.youtubeMusicResolverClient,
-                        onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                        onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "YTM · ${mix.title}") }
-                    )
-                }
-            }
+                    "ytm_mixes" -> {
+                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("ytm_mixes", DiscoveryProviderId.YOUTUBE_MUSIC)) {
+                            item(key = "shelf_ytm_mixes") {
+                                DiscoveryProviderShelf(
+                                    title = "YouTube Music · Personal Mixes",
+                                    subtitle = if (state.youtubeMusicConnected) {
+                                        "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }} · ${state.youtubeMusicResolverClient}) · Quick Picks & Supermix"
+                                    } else {
+                                        "Sign in with InnerTubeX session for Quick Picks, My Supermix & Music Videos"
+                                    },
+                                    connected = state.youtubeMusicConnected,
+                                    connectLabel = "Sign in to YTM",
+                                    mixes = state.smartMixes.reversed().take(2),
+                                    badgeText = state.youtubeMusicResolverClient,
+                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "YTM · ${mix.title}") }
+                                )
+                            }
+                        }
+                    }
 
-            // Last.fm · Taste Matches
-            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("lastfm_picks", DiscoveryProviderId.LASTFM)) {
-                item {
-                    DiscoveryProviderShelf(
-                        title = "Last.fm · Taste Matches",
-                        subtitle = if (state.lastFmConnected) {
-                            "Scrobble graph for ${state.lastFmUsername.ifBlank { "Listener" }} · Neighbours & Recommended"
-                        } else {
-                            "Link Last.fm in Settings → Accounts for scrobble-based taste mixes"
-                        },
-                        connected = state.lastFmConnected,
-                        connectLabel = "Link Last.fm",
-                        mixes = state.smartMixes.take(2),
-                        badgeText = "Last.fm",
-                        onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                        onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Last.fm · ${mix.title}") }
-                    )
-                }
-            }
+                    "lastfm_picks" -> {
+                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("lastfm_picks", DiscoveryProviderId.LASTFM)) {
+                            item(key = "shelf_lastfm_picks") {
+                                DiscoveryProviderShelf(
+                                    title = "Last.fm · Taste Matches",
+                                    subtitle = if (state.lastFmConnected) {
+                                        "Scrobble graph for ${state.lastFmUsername.ifBlank { "Listener" }} · Neighbours & Recommended"
+                                    } else {
+                                        "Link Last.fm in Settings → Accounts for scrobble-based taste mixes"
+                                    },
+                                    connected = state.lastFmConnected,
+                                    connectLabel = "Link Last.fm",
+                                    mixes = state.smartMixes.take(2),
+                                    badgeText = "Last.fm",
+                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Last.fm · ${mix.title}") }
+                                )
+                            }
+                        }
+                    }
 
-            // ListenBrainz · Weekly Jams
-            if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("listenbrainz_jams", DiscoveryProviderId.LISTENBRAINZ)) {
-                item {
-                    DiscoveryProviderShelf(
-                        title = "ListenBrainz · Weekly Jams",
-                        subtitle = if (state.listenBrainzConnected) {
-                            "Open collaborative filtering for ${state.listenBrainzUsername.ifBlank { "Listener" }}"
-                        } else {
-                            "Link ListenBrainz to unlock Weekly Jams & Weekly Exploration"
-                        },
-                        connected = state.listenBrainzConnected,
-                        connectLabel = "Link ListenBrainz",
-                        mixes = state.smartMixes.reversed().take(2),
-                        badgeText = "ListenBrainz",
-                        onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                        onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "ListenBrainz · ${mix.title}") }
-                    )
-                }
-            }
+                    "listenbrainz_jams" -> {
+                        if (PROVIDER_SHELVES_HAVE_REAL_DATA && showShelf("listenbrainz_jams", DiscoveryProviderId.LISTENBRAINZ)) {
+                            item(key = "shelf_listenbrainz_jams") {
+                                DiscoveryProviderShelf(
+                                    title = "ListenBrainz · Weekly Jams",
+                                    subtitle = if (state.listenBrainzConnected) {
+                                        "Open collaborative filtering for ${state.listenBrainzUsername.ifBlank { "Listener" }}"
+                                    } else {
+                                        "Link ListenBrainz to unlock Weekly Jams & Weekly Exploration"
+                                    },
+                                    connected = state.listenBrainzConnected,
+                                    connectLabel = "Link ListenBrainz",
+                                    mixes = state.smartMixes.reversed().take(2),
+                                    badgeText = "ListenBrainz",
+                                    onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                    onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "ListenBrainz · ${mix.title}") }
+                                )
+                            }
+                        }
+                    }
 
-            // Followed Artists
-            if (showShelf("followed_artists", DiscoveryProviderId.ADDONS_RADIO) && uniqueArtists.isNotEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Followed Artists (${state.followedArtists.size})",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = palette.textPrimary
-                        )
-                        uniqueArtists.take(6).forEach { (artistName, artUri, artistTracks) ->
-                            val following = artistName in state.followedArtists
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    TrackArtwork(
-                                        artworkUri = artUri,
-                                        size = 42.dp,
-                                        cornerRadius = 50.dp,
-                                        seed = artistName
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(artistName, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${artistTracks.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
-                                    }
-                                }
-                                Box(
+                    "followed_artists" -> {
+                        if (showShelf("followed_artists", DiscoveryProviderId.ADDONS_RADIO) && uniqueArtists.isNotEmpty()) {
+                            item(key = "shelf_followed_artists") {
+                                Column(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (following) palette.surfaceElevated else palette.accent)
-                                        .clickable { onToggleFollowArtist(artistName) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = if (following) "Following" else "Follow",
-                                        fontSize = LokalType.Small,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (following) palette.textPrimary else palette.onAccent
+                                        text = "Followed Artists (${state.followedArtists.size})",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = palette.textPrimary
                                     )
+                                    uniqueArtists.take(6).forEach { (artistName, artUri, artistTracks) ->
+                                        val following = artistName in state.followedArtists
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                TrackArtwork(
+                                                    artworkUri = artUri,
+                                                    size = 42.dp,
+                                                    cornerRadius = 50.dp,
+                                                    seed = artistName
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(artistName, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${artistTracks.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(if (following) palette.surfaceElevated else palette.accent)
+                                                    .clickable { onToggleFollowArtist(artistName) }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (following) "Following" else "Follow",
+                                                    fontSize = LokalType.Small,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (following) palette.textPrimary else palette.onAccent
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider(color = palette.border)
+                                    }
                                 }
                             }
-                            HorizontalDivider(color = palette.border)
                         }
                     }
-                }
-            }
 
-            // Lossless Radio / Local Shuffle Station
-            if (showShelf("lossless_radio", DiscoveryProviderId.ADDONS_RADIO)) {
-                item {
-                    val losslessTracks = remember(state.tracks, discoveryRefreshNonce) {
-                        state.tracks.filter { it.qualityTier.contains("Lossless", ignoreCase = true) }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp)
-                            .lokalSurface(cornerRadius = LokalRadius.Xl)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.Radio, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                            Text("Lossless Vault Radio", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
-                        }
-                        Text(
-                            text = if (losslessTracks.isEmpty()) "No lossless tracks in your library yet." else "Continuous lossless radio seeded from your local FLAC/ALAC masters (${losslessTracks.size} eligible tracks).",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                        Button(
-                            onClick = { if (losslessTracks.isNotEmpty()) onSmartShuffle(losslessTracks, "Lossless Vault Radio") },
-                            enabled = losslessTracks.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Start Lossless Radio", fontWeight = FontWeight.SemiBold)
+                    "lossless_radio" -> {
+                        if (showShelf("lossless_radio", DiscoveryProviderId.ADDONS_RADIO)) {
+                            item(key = "shelf_lossless_radio") {
+                                val losslessTracks = remember(state.tracks, discoveryRefreshNonce) {
+                                    state.tracks.filter { it.qualityTier.contains("Lossless", ignoreCase = true) }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp)
+                                        .lokalSurface(cornerRadius = LokalRadius.Xl)
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Radio, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                        Text("Lossless Vault Radio", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
+                                    }
+                                    Text(
+                                        text = if (losslessTracks.isEmpty()) "No lossless tracks in your library yet." else "Continuous lossless radio seeded from your local FLAC/ALAC masters (${losslessTracks.size} eligible tracks).",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textSecondary
+                                    )
+                                    Button(
+                                        onClick = { if (losslessTracks.isNotEmpty()) onSmartShuffle(losslessTracks, "Lossless Vault Radio") },
+                                        enabled = losslessTracks.isNotEmpty(),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Start Lossless Radio", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1026,25 +1043,125 @@ fun HomeScreen(
                     }
                 }
                 Text(
-                    "VISIBLE SHELVES",
+                    "SHELF ORDER & VISIBILITY · HOLD HANDLE TO DRAG",
                     fontFamily = DMMonoFontFamily,
                     fontSize = LokalType.Caption,
                     color = palette.textSecondary
                 )
+                val shelfById = remember { DISCOVERY_SHELVES.associateBy { it.id } }
+                val orderedShelves = remember(state.discoveryShelfOrder) {
+                    val base = state.discoveryShelfOrder.mapNotNull { shelfById[it] }
+                    val missing = DISCOVERY_SHELVES.filter { d -> base.none { it.id == d.id } }
+                    base + missing
+                }
+                val density = LocalDensity.current
+                val rowStridePx = with(density) { 54.dp.toPx() }
+                var draggedShelfId by remember { mutableStateOf<String?>(null) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DISCOVERY_SHELVES.forEach { shelf ->
-                        val visible = shelf.id !in state.hiddenDiscoveryShelves
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .lokalSurface2(cornerRadius = LokalRadius.Md)
-                                .clickable { onToggleDiscoveryShelf(shelf.id) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(shelf.label, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                            CheckCircleBadge(checked = visible)
+                    orderedShelves.forEachIndexed { idx, shelf ->
+                        key(shelf.id) {
+                            val visible = shelf.id !in state.hiddenDiscoveryShelves
+                            val isDragged = draggedShelfId == shelf.id
+                            val currentIdx by rememberUpdatedState(idx)
+                            val maxIdx by rememberUpdatedState(orderedShelves.lastIndex)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isDragged) 2f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragged) dragOffsetY else 0f
+                                        scaleX = if (isDragged) 1.02f else 1f
+                                        scaleY = if (isDragged) 1.02f else 1f
+                                        shadowElevation = if (isDragged) 16f else 0f
+                                    }
+                                    .lokalSurface2(cornerRadius = LokalRadius.Md)
+                                    .clickable { onToggleDiscoveryShelf(shelf.id) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .pointerInput(shelf.id) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    draggedShelfId = shelf.id
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDragEnd = {
+                                                    draggedShelfId = null
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggedShelfId = null
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount.y
+                                                    if (dragOffsetY > rowStridePx * 0.65f && currentIdx < maxIdx) {
+                                                        val target = (currentIdx + 1).coerceAtMost(maxIdx)
+                                                        onMoveDiscoveryShelf(currentIdx, target)
+                                                        dragOffsetY -= rowStridePx
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else if (dragOffsetY < -rowStridePx * 0.65f && currentIdx > 0) {
+                                                        val target = (currentIdx - 1).coerceAtLeast(0)
+                                                        onMoveDiscoveryShelf(currentIdx, target)
+                                                        dragOffsetY += rowStridePx
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.DragHandle,
+                                        contentDescription = "Drag to reorder ${shelf.label}",
+                                        tint = if (isDragged) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    shelf.label,
+                                    fontSize = LokalType.Body,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { if (idx > 0) onMoveDiscoveryShelf(idx, idx - 1) },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.KeyboardArrowUp,
+                                        contentDescription = "Move up",
+                                        tint = if (idx > 0) palette.textSecondary else palette.textSecondary.copy(alpha = 0.25f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { if (idx < orderedShelves.lastIndex) onMoveDiscoveryShelf(idx, idx + 1) },
+                                    enabled = idx < orderedShelves.lastIndex,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Move down",
+                                        tint = if (idx < orderedShelves.lastIndex) palette.textSecondary else palette.textSecondary.copy(alpha = 0.25f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                CheckCircleBadge(checked = visible)
+                            }
                         }
                     }
                 }

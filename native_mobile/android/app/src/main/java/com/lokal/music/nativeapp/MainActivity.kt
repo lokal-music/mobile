@@ -75,6 +75,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Unlock highest native display refresh rate (120Hz / 144Hz) for butter-smooth lyrics & gestures.
+        try {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            val currentMode = activeDisplay?.mode
+            val bestMode = activeDisplay?.supportedModes
+                ?.filter { currentMode == null || (it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight) }
+                ?.maxByOrNull { it.refreshRate }
+            if (bestMode != null) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
+        } catch (_: Throwable) {
+        }
         val app = application as LokalNativeApplication
         controller = PlayerController(applicationContext, app.core)
 
@@ -292,6 +306,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 },
                                 onToggleDiscoveryProvider = { controller.toggleDiscoveryProvider(it) },
                                 onToggleDiscoveryShelf = { controller.toggleDiscoveryShelf(it) },
+                                onMoveDiscoveryShelf = { from, to -> controller.moveDiscoveryShelf(from, to) },
                                 onToggleFollowArtist = { controller.toggleFollowArtist(it) },
                                 onUpdateFlowConfig = { controller.updateFlowConfig(it) },
                                 onSaveFlowPlaylist = { name, tracks -> controller.saveTracksAsPlaylist(name, tracks) },

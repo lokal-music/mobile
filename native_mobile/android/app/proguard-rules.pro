@@ -14,3 +14,9 @@
 }
 -keep interface com.lokal.music.nativeapp.morneye.MorneyeEvents { *; }
 -keep class * implements com.lokal.music.nativeapp.morneye.MorneyeEvents { *; }
+
+# InnerTubeX & QuickJS native video resolver
+-keep class com.metrolist.innertubex.** { *; }
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn io.ktor.**
+-dontwarn org.slf4j.**

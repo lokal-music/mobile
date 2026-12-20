@@ -65,6 +65,7 @@ data class LokalUiState(
     val playingFrom: String = "Library",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
+    val positionAnchorUptimeMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val shuffleStatusMessage: String? = null,
@@ -122,6 +123,7 @@ data class LokalUiState(
     // Home Discovery & Flow State
     val enabledDiscoveryProviders: Set<String> = DiscoveryProviderId.configurable.map { it.id }.toSet(),
     val hiddenDiscoveryShelves: Set<String> = emptySet(),
+    val discoveryShelfOrder: List<String> = DISCOVERY_SHELVES.map { it.id },
     val followedArtists: Set<String> = emptySet(),
     val flowConfig: FlowConfig = FlowConfig(),
 
@@ -368,6 +370,10 @@ class PlayerController(
                 ?: DiscoveryProviderId.configurable.map { it.id }.toSet()
             val savedHiddenDiscovery = core.getSetting("hidden_discovery_shelves").orEmpty()
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val defaultShelfIds = DISCOVERY_SHELVES.map { it.id }
+            val savedShelfOrderRaw = core.getSetting("discovery_shelf_order").orEmpty()
+                .split(",").map { it.trim() }.filter { it in defaultShelfIds }.distinct()
+            val savedDiscoveryOrder = savedShelfOrderRaw + defaultShelfIds.filter { it !in savedShelfOrderRaw }
             val savedFollowedArtists = core.getSetting("followed_artists").orEmpty()
                 .split("||").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val savedProfileName = core.getSetting("profile_name")?.takeIf { it.isNotBlank() } ?: "Listener"
@@ -423,6 +429,7 @@ class PlayerController(
                     showLyricsRomanization = savedShowRomaji,
                     enabledDiscoveryProviders = savedEnabledProviders,
                     hiddenDiscoveryShelves = savedHiddenDiscovery,
+                    discoveryShelfOrder = savedDiscoveryOrder,
                     followedArtists = savedFollowedArtists,
                     profileName = savedProfileName,
                     profileAvatarPath = savedProfileAvatar,
@@ -569,9 +576,11 @@ class PlayerController(
                     val dur = controller.duration.takeIf { it > 0 } ?: _state.value.durationMs
                     val doc = _state.value.lyricsDocument
                     val activeLine = computeActiveLineIndex(doc, pos)
+                    val anchorNow = android.os.SystemClock.uptimeMillis()
                     _state.update {
                         it.copy(
                             positionMs = pos,
+                            positionAnchorUptimeMs = anchorNow,
                             durationMs = dur,
                             activeLyricLineIndex = activeLine
                         )
@@ -1033,8 +1042,9 @@ class PlayerController(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         val cast = _state.value.activeCastDevice
+        val anchorNow = android.os.SystemClock.uptimeMillis()
         if (cast != null) {
-            _state.update { it.copy(positionMs = clamped) }
+            _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
             if (cast.backend == "chromecast") {
                 castManager.seek(clamped)
             } else {
@@ -1045,7 +1055,7 @@ class PlayerController(
             return
         }
         mediaController?.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
     }
 
     fun toggleShuffle() {
@@ -1978,6 +1988,17 @@ class PlayerController(
         _state.update { it.copy(hiddenDiscoveryShelves = next) }
         scope.launch(Dispatchers.IO) {
             core.setSetting("hidden_discovery_shelves", next.joinToString(","))
+        }
+    }
+
+    fun moveDiscoveryShelf(fromIndex: Int, toIndex: Int) {
+        val current = _state.value.discoveryShelfOrder.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val item = current.removeAt(fromIndex)
+        current.add(toIndex, item)
+        _state.update { it.copy(discoveryShelfOrder = current) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("discovery_shelf_order", current.joinToString(","))
         }
     }
 

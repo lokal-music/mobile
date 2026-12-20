@@ -31,6 +31,7 @@ final class AppState: ObservableObject {
     @Published var playingFrom: String = "Library"
     @Published var isPlaying: Bool = false
     @Published var positionMs: Int64 = 0
+    @Published var positionAnchorDate: Date = Date()
     @Published var durationMs: Int64 = 0
     @Published var shuffleEnabled: Bool = false
     @Published var shuffleStatusMessage: String? = nil
@@ -90,6 +91,7 @@ final class AppState: ObservableObject {
 
     // Discovery feed customization
     @Published var hiddenDiscoveryShelves: Set<String> = []
+    @Published var discoveryShelfOrder: [String] = ["mixes", "albums", "artists", "radio"]
     @Published var enabledDiscoveryProviders: Set<String> = ["listenbrainz", "youtube", "spotify", "lastfm"]
 
     // Theme & Settings
@@ -145,6 +147,7 @@ final class AppState: ObservableObject {
         engine.onPositionUpdate = { [weak self] posMs, durMs, playing in
             guard let self else { return }
             self.positionMs = posMs
+            self.positionAnchorDate = Date()
             if durMs > 0 { self.durationMs = durMs }
             self.isPlaying = playing
             self.activeLyricLineIndex = self.computeActiveLine(posMs: posMs)
@@ -194,6 +197,24 @@ final class AppState: ObservableObject {
             let summary = core.dispatchDecode(op: "recap_summary", payload: ["top_limit": 5], as: RecapSummary.self) ?? .empty
             let savedProfile = Self.getSettingSync("profile_name").flatMap { $0.isEmpty ? nil : $0 } ?? "Listener"
             let savedFollowed = Set((Self.getSettingSync("followed_artists") ?? "").components(separatedBy: "||").filter { !$0.isEmpty })
+            let defaultShelfOrder = ["mixes", "albums", "artists", "radio"]
+            let savedShelfOrder: [String] = {
+                let raw = (Self.getSettingSync("discovery_shelf_order") ?? "")
+                    .components(separatedBy: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { defaultShelfOrder.contains($0) }
+                if raw.isEmpty { return defaultShelfOrder }
+                var seen = Set<String>()
+                var merged: [String] = []
+                for id in raw where !seen.contains(id) {
+                    seen.insert(id)
+                    merged.append(id)
+                }
+                for id in defaultShelfOrder where !seen.contains(id) {
+                    merged.append(id)
+                }
+                return merged
+            }()
             let savedAlbums: [OnlineCatalogueAlbum] = {
                 guard let raw = Self.getSettingSync("saved_online_albums_json"), let d = raw.data(using: .utf8) else { return [] }
                 return (try? JSONDecoder().decode([OnlineCatalogueAlbum].self, from: d)) ?? []
@@ -222,6 +243,7 @@ final class AppState: ObservableObject {
                 self.recapSummary = summary
                 self.profileName = savedProfile
                 self.followedArtists = savedFollowed
+                self.discoveryShelfOrder = savedShelfOrder
                 self.savedOnlineAlbums = savedAlbums
                 self.accountsStatus = accStatus
                 self.onlineSourceConfig = srcCfg
@@ -593,6 +615,7 @@ final class AppState: ObservableObject {
     func seek(to ms: Int64) {
         let clamped = max(0, ms)
         positionMs = clamped
+        positionAnchorDate = Date()
         if let cast = activeCastDevice, let ctrl = cast.controlUrl {
             bgQueue.async { [weak self] in
                 _ = self?.core.dispatchRaw(op: "cast_dlna_seek", payload: ["control_url": ctrl, "position_ms": clamped])
@@ -922,6 +945,14 @@ final class AppState: ObservableObject {
             hiddenDiscoveryShelves.remove(id)
         } else {
             hiddenDiscoveryShelves.insert(id)
+        }
+    }
+
+    func moveDiscoveryShelf(from source: IndexSet, to destination: Int) {
+        discoveryShelfOrder.move(fromOffsets: source, toOffset: destination)
+        let joined = discoveryShelfOrder.joined(separator: ",")
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "discovery_shelf_order", "value": joined])
         }
     }
 
