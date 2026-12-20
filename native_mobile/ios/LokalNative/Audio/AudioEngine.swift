@@ -94,7 +94,9 @@ final class AudioEngine {
             let posMs = Int64(max(0, time.seconds.isFinite ? time.seconds * 1000.0 : 0))
             let durSec = self.player.currentItem?.duration.seconds ?? 0
             let durMs = Int64(durSec.isFinite && durSec > 0 ? durSec * 1000.0 : 0)
-            let isPlaying = self.player.timeControlStatus == .playing || self.player.rate > 0
+            let isPlaying = self.player.timeControlStatus == .playing
+                || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                || self.player.rate > 0
             self.onPositionUpdate?(posMs, durMs, isPlaying)
             self.updateNowPlayingElapsed(positionMs: posMs, durationMs: durMs, isPlaying: isPlaying)
         }

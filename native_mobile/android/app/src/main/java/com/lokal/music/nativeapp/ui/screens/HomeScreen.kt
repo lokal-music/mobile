@@ -33,6 +33,8 @@ import com.lokal.music.nativeapp.R
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AppleCoverFlow
+import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
+import com.lokal.music.nativeapp.ui.components.LokalHomeModePill
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.components.TrackRow
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
@@ -144,90 +146,68 @@ fun HomeScreen(
         contentPadding = PaddingValues(bottom = 175.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1:1 Clean Unified Header: Lokal icon + Greeting + Local|Discovery|Flow tabs left; single Settings gear right
+        // 1:1 Flutter KonnektedHomeTopBar: Logo + Floating Glass Mode Capsule + Circular Glass Settings Wheel
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .padding(top = 14.dp)
+                    .padding(start = 20.dp, end = 16.dp, top = 12.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.lokal_icon),
-                            contentDescription = "Lokal",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(LokalRadius.Sm))
-                        )
-                        Text(
-                            text = greeting,
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontSize = LokalType.Display,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Image(
+                        painter = painterResource(id = R.drawable.lokal_icon),
+                        contentDescription = "Lokal",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(LokalRadius.Sm))
+                            .clickable { onOpenSettings(SettingsCategory.APPEARANCE) }
+                    )
+
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        LokalHomeModePill(
+                            selected = homeMode,
+                            onSelect = onChangeHomeMode
                         )
                     }
 
-                    // Single clean Settings gear icon (NO Appearance/Smart Shuffle/Import clutter!)
-                    IconButton(
-                        onClick = { onOpenSettings(SettingsCategory.APPEARANCE) },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                    LokalGlassCircleButton(
+                        icon = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        onClick = { onOpenSettings(SettingsCategory.APPEARANCE) }
+                    )
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
 
-                // Underlined Local | Discovery | Flow tabs
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HomeMode.entries.forEach { mode ->
-                        val active = homeMode == mode
-                        Column(
-                            modifier = Modifier
-                                .clickable { onChangeHomeMode(mode) }
-                                .padding(top = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = mode.label,
-                                fontSize = LokalType.BodyLarge,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) palette.textPrimary else palette.textSecondary
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (active) 36.dp else 0.dp)
-                                    .height(2.dp)
-                                    .clip(CircleShape)
-                                    .background(if (active) palette.accent else Color.Transparent)
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider(color = palette.border)
+                Text(
+                    text = greeting,
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.7).sp,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = when (homeMode) {
+                        HomeMode.LOCAL -> if (state.tracks.isEmpty()) "Add local music to start listening." else "${state.tracks.size} songs in your library"
+                        HomeMode.DISCOVERY -> "Fresh picks from your connected sources."
+                        HomeMode.FLOW -> "Endless tailored queue tuned to your taste."
+                    },
+                    fontSize = 14.sp,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

@@ -76,6 +76,8 @@ class LokalCoreClient {
                     .put("sample_rate_hz", t.sampleRateHz ?: JSONObject.NULL)
                     .put("bit_depth", t.bitDepth ?: JSONObject.NULL)
                     .put("bitrate_kbps", t.bitrateKbps ?: JSONObject.NULL)
+                    .put("folder_path", t.folderPath)
+                    .put("year", t.year)
             )
         }
         return dispatchRaw("upsert_tracks", JSONObject().put("tracks", arr)).map {
@@ -219,6 +221,27 @@ class LokalCoreClient {
         return parseTrackArray(arr)
     }
 
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        dispatchRaw(
+            "remove_track_from_playlist",
+            JSONObject().put("playlist_id", playlistId).put("track_id", trackId)
+        )
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        dispatchRaw(
+            "rename_playlist",
+            JSONObject().put("playlist_id", playlistId).put("name", newName)
+        )
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        dispatchRaw(
+            "delete_playlist",
+            JSONObject().put("playlist_id", playlistId)
+        )
+    }
+
     fun getSetting(key: String): String? {
         val res = dispatchRaw("get_setting", JSONObject().put("key", key))
         val obj = res.getOrNull() as? JSONObject ?: return null
@@ -342,9 +365,25 @@ class LokalCoreClient {
     fun recapStats(topLimit: Int = 5): RecapStats {
         val obj = dispatchRaw("recap_stats", JSONObject().put("top_limit", topLimit)).getOrNull() as? JSONObject
             ?: return RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 })
+        return parseRecapStats(obj)
+    }
 
+    fun recapSummary(topLimit: Int = 5): RecapSummary {
+        val obj = dispatchRaw("recap_summary", JSONObject().put("top_limit", topLimit)).getOrNull() as? JSONObject
+            ?: return RecapSummary()
+        return RecapSummary(
+            week = obj.optJSONObject("week")?.let { parseRecapStats(it) } ?: RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+            month = obj.optJSONObject("month")?.let { parseRecapStats(it) } ?: RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+            year = obj.optJSONObject("year")?.let { parseRecapStats(it) } ?: RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+            allTime = obj.optJSONObject("all_time")?.let { parseRecapStats(it) } ?: RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+            dayStreak = obj.optInt("day_streak", 0)
+        )
+    }
+
+    private fun parseRecapStats(obj: JSONObject): RecapStats {
         val artistsArr = obj.optJSONArray("top_artists") ?: JSONArray()
         val tracksArr = obj.optJSONArray("top_tracks") ?: JSONArray()
+        val albumsArr = obj.optJSONArray("top_albums") ?: JSONArray()
         val clockArr = obj.optJSONArray("hourly_clock") ?: JSONArray()
 
         return RecapStats(
@@ -378,10 +417,142 @@ class LokalCoreClient {
                     )
                 }
             },
+            topAlbums = buildList {
+                for (i in 0 until albumsArr.length()) {
+                    val a = albumsArr.optJSONObject(i) ?: continue
+                    add(
+                        TopAlbumStat(
+                            album = a.optString("album"),
+                            artist = a.optString("artist"),
+                            playCount = a.optLong("play_count"),
+                            listeningMinutes = a.optDouble("listening_minutes", 0.0)
+                        )
+                    )
+                }
+            },
+            peakHour = if (obj.isNull("peak_hour") || !obj.has("peak_hour")) null else obj.optInt("peak_hour"),
             hourlyClock = buildList {
                 for (i in 0 until clockArr.length()) add(clockArr.optInt(i))
             }.ifEmpty { List(24) { 0 } }
         )
+    }
+
+    fun accountsExportBundle(): Result<String> =
+        dispatchRaw("accounts_export_bundle").map {
+            (it as? JSONObject)?.toString(2) ?: "{}"
+        }
+
+    fun accountsImportBundle(bundleJson: String): Result<AccountTransferResult> =
+        dispatchRaw("accounts_import_bundle", JSONObject().put("bundle_json", bundleJson)).map { raw ->
+            val obj = raw as? JSONObject ?: JSONObject()
+            val arr = obj.optJSONArray("imported") ?: JSONArray()
+            val list = buildList {
+                for (i in 0 until arr.length()) add(arr.optString(i))
+            }
+            AccountTransferResult(imported = list, count = obj.optInt("count", list.size))
+        }
+
+    fun fetchOnlineArtistPage(
+        artist: String,
+        knownTitles: List<String> = emptyList(),
+        appleArtistId: String? = null,
+        refresh: Boolean = false
+    ): Result<OnlineArtistPage> {
+        val titlesArr = JSONArray()
+        knownTitles.take(60).forEach { titlesArr.put(it) }
+        val payload = JSONObject()
+            .put("artist", artist)
+            .put("known_titles", titlesArr)
+            .put("refresh", refresh)
+        if (!appleArtistId.isNullOrBlank()) payload.put("apple_artist_id", appleArtistId)
+        return dispatchRaw("fetch_online_artist_page", payload).map { raw ->
+            val obj = raw as? JSONObject ?: throw RuntimeException("Empty artist page response")
+            OnlineArtistPage(
+                artist = obj.optString("artist", artist),
+                artistId = if (obj.isNull("artist_id")) null else obj.optString("artist_id").takeIf { it.isNotBlank() },
+                heroUrl = if (obj.isNull("hero_url")) null else obj.optString("hero_url").takeIf { it.isNotBlank() },
+                logoUrl = if (obj.isNull("logo_url")) null else obj.optString("logo_url").takeIf { it.isNotBlank() },
+                logoAspect = obj.optDouble("logo_aspect", 1.0).toFloat().coerceIn(0.4f, 6f),
+                motionUrl = if (obj.isNull("motion_url")) null else obj.optString("motion_url").takeIf { it.isNotBlank() },
+                biography = if (obj.isNull("biography")) null else obj.optString("biography").takeIf { it.isNotBlank() },
+                url = obj.optString("url", ""),
+                topSongs = parseCatalogueTracks(obj.optJSONArray("top_songs")),
+                albums = parseCatalogueAlbums(obj.optJSONArray("albums"))
+            )
+        }
+    }
+
+    fun fetchOnlineAlbumPage(
+        title: String,
+        artist: String,
+        collectionId: String? = null,
+        refresh: Boolean = false
+    ): Result<OnlineAlbumPage> {
+        val payload = JSONObject()
+            .put("title", title)
+            .put("artist", artist)
+            .put("refresh", refresh)
+        if (!collectionId.isNullOrBlank()) payload.put("collection_id", collectionId)
+        return dispatchRaw("fetch_online_album_page", payload).map { raw ->
+            val obj = raw as? JSONObject ?: throw RuntimeException("Empty album page response")
+            OnlineAlbumPage(
+                title = obj.optString("title", title),
+                artist = obj.optString("artist", artist),
+                collectionId = if (obj.isNull("collection_id")) null else obj.optString("collection_id").takeIf { it.isNotBlank() },
+                artworkUrl = obj.optString("artwork_url", ""),
+                releaseDate = if (obj.isNull("release_date")) null else obj.optString("release_date").takeIf { it.isNotBlank() },
+                year = if (obj.isNull("year")) null else obj.optInt("year"),
+                genre = if (obj.isNull("genre")) null else obj.optString("genre").takeIf { it.isNotBlank() },
+                copyright = if (obj.isNull("copyright")) null else obj.optString("copyright").takeIf { it.isNotBlank() },
+                url = obj.optString("url", ""),
+                tracks = parseCatalogueTracks(obj.optJSONArray("tracks")),
+                moreByArtist = parseCatalogueAlbums(obj.optJSONArray("more_by_artist"))
+            )
+        }
+    }
+
+    private fun parseCatalogueTracks(arr: JSONArray?): List<OnlineCatalogueTrack> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                add(
+                    OnlineCatalogueTrack(
+                        title = t.optString("title"),
+                        artist = t.optString("artist"),
+                        album = t.optString("album"),
+                        durationMs = t.optLong("duration_ms", 0L),
+                        artworkUrl = t.optString("artwork_url", ""),
+                        trackNumber = if (t.isNull("track_number")) null else t.optInt("track_number"),
+                        discNumber = if (t.isNull("disc_number")) null else t.optInt("disc_number"),
+                        previewUrl = if (t.isNull("preview_url")) null else t.optString("preview_url").takeIf { it.isNotBlank() },
+                        itunesId = if (t.isNull("itunes_id")) null else t.optString("itunes_id").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseCatalogueAlbums(arr: JSONArray?): List<OnlineCatalogueAlbum> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                add(
+                    OnlineCatalogueAlbum(
+                        id = a.optString("id"),
+                        title = a.optString("title"),
+                        artist = a.optString("artist"),
+                        artworkUrl = a.optString("artwork_url", ""),
+                        releaseDate = if (a.isNull("release_date")) null else a.optString("release_date").takeIf { it.isNotBlank() },
+                        year = if (a.isNull("year")) null else a.optInt("year"),
+                        trackCount = if (a.isNull("track_count")) null else a.optInt("track_count"),
+                        kind = a.optString("kind", "album"),
+                        url = a.optString("url", "")
+                    )
+                )
+            }
+        }
     }
 
     // --- Lokal Link v2 Discovery, Remote & Seamless Handoff ---
@@ -953,7 +1124,9 @@ class LokalCoreClient {
                     liked = t.optBoolean("liked", false),
                     playCount = t.optLong("play_count", 0L),
                     lastPlayedAt = if (t.isNull("last_played_at")) null else t.optLong("last_played_at"),
-                    addedAt = t.optLong("added_at", 0L)
+                    addedAt = t.optLong("added_at", 0L),
+                    folderPath = t.optString("folder_path", "").ifBlank { "Music" },
+                    year = t.optInt("year", 0)
                 )
             )
         }

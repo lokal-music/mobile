@@ -1,6 +1,8 @@
 package com.lokal.music.nativeapp.ui.components
 
 import android.os.Build
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -29,10 +31,9 @@ import com.lokal.music.nativeapp.model.RenderingBudget
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
 
 /**
- * Luminous High-Chroma Multi-Layer Atmospheric Blur Backdrop (1:1 port of AI Studio `AmbientMeshBackdrop`):
- * - Dual counter-drifting luminous blurred artwork pools (22s & 28s) in FULL budget
- * - High-chroma saturation matrix so album colors sing instead of muddying to grey
- * - Clean single-pass blur in PERFORMANCE budget; zero-blur three-tone chromatic gradient in ULTRA budget
+ * Luminous High-Chroma Multi-Layer Atmospheric Blur Backdrop with smooth track-to-track crossfade:
+ * - Animated fallback colors (`animateColorAsState`, 650ms)
+ * - Crossfading blurred artwork layers (`Crossfade`, 650ms) while keeping drift continuous
  */
 @Composable
 fun AmbientMeshBackdrop(
@@ -43,8 +44,19 @@ fun AmbientMeshBackdrop(
     animate: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val fallbackHue = remember(seed) { ambientColorForSeed(seed, Color(0xFF26222C)) }
-    val secondaryHue = remember(seed) { ambientColorForSeed("${seed ?: ""}_alt", Color(0xFF1F2B3A)) }
+    val targetFallback = remember(seed) { ambientColorForSeed(seed, Color(0xFF26222C)) }
+    val targetSecondary = remember(seed) { ambientColorForSeed("${seed ?: ""}_alt", Color(0xFF1F2B3A)) }
+    val fallbackHue by animateColorAsState(
+        targetValue = targetFallback,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "backdropPrimaryHue"
+    )
+    val secondaryHue by animateColorAsState(
+        targetValue = targetSecondary,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "backdropSecondaryHue"
+    )
+
     val clampedIntensity = (blurIntensity / 100f).coerceIn(0.20f, 1.0f)
     val isUltra = renderingBudget == RenderingBudget.ULTRA
     val isPerf = renderingBudget == RenderingBudget.PERFORMANCE
@@ -77,75 +89,99 @@ fun AmbientMeshBackdrop(
         ColorMatrix().apply { setToSaturation(2.4f) }
     }
 
+    val scaleA = if (shouldDrift) 1.26f + driftA * 0.10f else 1.25f
+    val txA = if (shouldDrift) (-24f + driftA * 48f) else 0f
+    val tyA = if (shouldDrift) (-14f + driftA * 28f) else 0f
+    val rotA = if (shouldDrift) driftA * 6f else 0f
+    val scaleB = if (shouldDrift) 1.32f + driftB * 0.10f else 1.35f
+    val txB = if (shouldDrift) (26f - driftB * 52f) else 0f
+    val tyB = if (shouldDrift) (20f - driftB * 40f) else 0f
+    val rotB = if (shouldDrift) 180f - driftB * 8f else 180f
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0A090C))
     ) {
-        if (!artworkUri.isNullOrBlank() && !isUltra) {
-            val scaleA = if (shouldDrift) 1.26f + driftA * 0.10f else 1.25f
-            val txA = if (shouldDrift) (-24f + driftA * 48f) else 0f
-            val tyA = if (shouldDrift) (-14f + driftA * 28f) else 0f
-            val rotA = if (shouldDrift) driftA * 6f else 0f
+        if (!isUltra) {
+            Crossfade(
+                targetState = artworkUri,
+                animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                label = "backdropArtworkCrossfade",
+                modifier = Modifier.fillMaxSize()
+            ) { currentUri ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!currentUri.isNullOrBlank()) {
+                        // Layer 1: Primary high-chroma artwork wash
+                        AsyncImage(
+                            model = currentUri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            colorFilter = ColorFilter.colorMatrix(satPrimary),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = scaleA
+                                    scaleY = scaleA
+                                    translationX = txA
+                                    translationY = tyA
+                                    rotationZ = rotA
+                                }
+                                .let { base ->
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        base.blur(if (isPerf) 54.dp else 68.dp)
+                                            .alpha((0.68f + clampedIntensity * 0.26f).coerceIn(0f, 0.96f))
+                                    } else {
+                                        base.alpha((0.34f + clampedIntensity * 0.20f).coerceIn(0f, 0.56f))
+                                    }
+                                }
+                        )
 
-            // Layer 1: Primary high-chroma artwork wash
-            AsyncImage(
-                model = artworkUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                colorFilter = ColorFilter.colorMatrix(satPrimary),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scaleA
-                        scaleY = scaleA
-                        translationX = txA
-                        translationY = tyA
-                        rotationZ = rotA
+                        // Layer 2: Counter-drifting inverted chromatic pool
+                        if (!isPerf) {
+                            AsyncImage(
+                                model = currentUri,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = ColorFilter.colorMatrix(satSecondary),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = scaleB
+                                        scaleY = scaleB
+                                        translationX = txB
+                                        translationY = tyB
+                                        rotationZ = rotB
+                                    }
+                                    .let { base ->
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            base.blur(92.dp)
+                                                .alpha((0.28f + clampedIntensity * 0.22f).coerceIn(0f, 0.54f))
+                                        } else {
+                                            base.alpha(0.18f)
+                                        }
+                                    }
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.radialGradient(
+                                        0.0f to fallbackHue.copy(alpha = 0.85f * clampedIntensity),
+                                        0.55f to secondaryHue.copy(alpha = 0.55f),
+                                        1.0f to Color(0xFF08080A),
+                                        center = Offset(280f, 340f),
+                                        radius = 1250f
+                                    )
+                                )
+                        )
                     }
-                    .let { base ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            base.blur(if (isPerf) 54.dp else 68.dp)
-                                .alpha((0.68f + clampedIntensity * 0.26f).coerceIn(0f, 0.96f))
-                        } else {
-                            base.alpha((0.34f + clampedIntensity * 0.20f).coerceIn(0f, 0.56f))
-                        }
-                    }
-            )
-
-            // Layer 2: Counter-drifting inverted chromatic pool for swirling Apple Music / Lokal depth
-            if (!isPerf) {
-                val scaleB = if (shouldDrift) 1.32f + driftB * 0.10f else 1.35f
-                val txB = if (shouldDrift) (26f - driftB * 52f) else 0f
-                val tyB = if (shouldDrift) (20f - driftB * 40f) else 0f
-                val rotB = if (shouldDrift) 180f - driftB * 8f else 180f
-
-                AsyncImage(
-                    model = artworkUri,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = ColorFilter.colorMatrix(satSecondary),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scaleB
-                            scaleY = scaleB
-                            translationX = txB
-                            translationY = tyB
-                            rotationZ = rotB
-                        }
-                        .let { base ->
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                base.blur(92.dp)
-                                    .alpha((0.28f + clampedIntensity * 0.22f).coerceIn(0f, 0.54f))
-                            } else {
-                                base.alpha(0.18f)
-                            }
-                        }
-                )
+                }
             }
 
-            // Layer 3: Subtle radial luminance lift behind artwork center
+            // Layer 3: Subtle smooth radial luminance lift behind artwork center
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -162,7 +198,7 @@ fun AmbientMeshBackdrop(
                     )
             )
         } else {
-            // Ultra / no-artwork rich three-tone high-chroma gradient (zero blur GPU cost)
+            // Ultra zero-blur smooth gradient
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -178,7 +214,7 @@ fun AmbientMeshBackdrop(
             )
         }
 
-        // Clean, non-muddy contrast protection: keeps header & controls crisp while letting colors sing
+        // Clean contrast scrim
         Box(
             modifier = Modifier
                 .fillMaxSize()

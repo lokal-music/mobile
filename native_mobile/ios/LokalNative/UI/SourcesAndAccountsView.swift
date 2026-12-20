@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 struct SourcesAndAccountsView: View {
@@ -44,6 +45,11 @@ struct SourcesAndAccountsView: View {
 
     // Radio draft
     @State private var radioQuery: String = ""
+
+    // Transfer Accounts & Keys drafts
+    @State private var showBundleImporter: Bool = false
+    @State private var showPasteBundle: Bool = false
+    @State private var pasteBundleDraft: String = ""
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
@@ -109,6 +115,62 @@ struct SourcesAndAccountsView: View {
                     }
                 }
             )
+            .preferredColorScheme(.dark)
+        }
+        .fileImporter(isPresented: $showBundleImporter, allowedContentTypes: [.json, .plainText]) { result in
+            if case .success(let url) = result {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url), let json = String(data: data, encoding: .utf8) {
+                    app.importAccountsBundle(json) { res in
+                        switch res {
+                        case .success(let r):
+                            showNotice(r.imported.isEmpty ? "No non-empty credentials found." : "Imported: \(r.imported.joined(separator: ", "))", isError: false)
+                        case .failure(let err):
+                            showNotice(err.localizedDescription, isError: true)
+                        }
+                    }
+                } else {
+                    showNotice("Could not read selected file.", isError: true)
+                }
+            }
+        }
+        .sheet(isPresented: $showPasteBundle) {
+            NavigationView {
+                VStack(spacing: 12) {
+                    TextEditor(text: $pasteBundleDraft)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(8)
+                        .background(Color.white.opacity(0.06))
+                        .cornerRadius(12)
+                    Spacer()
+                }
+                .padding(16)
+                .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+                .navigationTitle("Paste Accounts JSON")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("Cancel") { showPasteBundle = false }
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Import") {
+                            let json = pasteBundleDraft
+                            pasteBundleDraft = ""
+                            showPasteBundle = false
+                            app.importAccountsBundle(json) { res in
+                                switch res {
+                                case .success(let r):
+                                    showNotice(r.imported.isEmpty ? "No non-empty credentials found." : "Imported: \(r.imported.joined(separator: ", "))", isError: false)
+                                case .failure(let err):
+                                    showNotice(err.localizedDescription, isError: true)
+                                }
+                            }
+                        }
+                        .foregroundColor(accent)
+                    }
+                }
+            }
             .preferredColorScheme(.dark)
         }
     }
@@ -383,6 +445,65 @@ struct SourcesAndAccountsView: View {
             .tint(accent)
             .font(.system(size: 13))
             .foregroundColor(.white)
+        }
+        .padding(16)
+        .obsidianCard(cornerRadius: 20, fill: cardFill)
+
+        // Transfer Accounts & Keys (Flutter ↔ Native)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Transfer Accounts & Keys (Flutter ↔ Native)")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(.white)
+            Text("Import ListenBrainz, Last.fm, Spotify, YouTube Music, Kouzu, HTTP add-ons and server credentials from the Flutter app export, or copy a bundle from Native.")
+                .font(.system(size: 12))
+                .foregroundColor(.gray)
+            HStack(spacing: 8) {
+                Button {
+                    showBundleImporter = true
+                } label: {
+                    Label("Import File", systemImage: "doc.badge.plus")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showPasteBundle = true
+                } label: {
+                    Label("Paste JSON", systemImage: "doc.on.clipboard")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            Button {
+                app.exportAccountsBundle { res in
+                    switch res {
+                    case .success(let json):
+                        UIPasteboard.general.string = json
+                        showNotice("Copied accounts & keys JSON to clipboard.", isError: false)
+                    case .failure(let err):
+                        showNotice(err.localizedDescription, isError: true)
+                    }
+                }
+            } label: {
+                Label("Copy Export JSON", systemImage: "square.on.square")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
         }
         .padding(16)
         .obsidianCard(cornerRadius: 20, fill: cardFill)

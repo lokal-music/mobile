@@ -1173,6 +1173,8 @@ fn sync_subsonic(server: &NetworkServerRecord) -> Result<Vec<TrackInput>, String
                     sample_rate_hz: s.get("samplingRate").and_then(|v| v.as_u64()).map(|n| n as u32),
                     bit_depth: s.get("bitDepth").and_then(|v| v.as_u64()).map(|n| n as u16),
                     bitrate_kbps: s.get("bitRate").and_then(|v| v.as_u64()).map(|n| n as u32),
+                    folder_path: None,
+                    year: s.get("year").and_then(|v| v.as_i64()).map(|n| n as i32),
                 });
             }
         }
@@ -1263,6 +1265,8 @@ fn sync_jellyfin(server: &NetworkServerRecord) -> Result<Vec<TrackInput>, String
                 .pointer("/MediaSources/0/Bitrate")
                 .and_then(|v| v.as_u64())
                 .map(|n| (n / 1000) as u32),
+            folder_path: None,
+            year: item.get("ProductionYear").and_then(|v| v.as_i64()).map(|n| n as i32),
         });
     }
     Ok(tracks)
@@ -1328,6 +1332,7 @@ fn sync_webdav(server: &NetworkServerRecord) -> Result<Vec<TrackInput>, String> 
                     .map(|s| s.replace("%20", " "))
                     .unwrap_or_else(|| "Unknown Artist".to_string());
                 let hash = md5_hex(full.as_bytes());
+                let folder_path = Some(format!("WebDAV/{album}"));
                 tracks.push(TrackInput {
                     id: Some(format!("net:{}:{}", server.id, &hash[..12])),
                     title,
@@ -1341,6 +1346,8 @@ fn sync_webdav(server: &NetworkServerRecord) -> Result<Vec<TrackInput>, String> 
                     sample_rate_hz: None,
                     bit_depth: None,
                     bitrate_kbps: None,
+                    folder_path,
+                    year: None,
                 });
                 if tracks.len() >= 2000 {
                     break;

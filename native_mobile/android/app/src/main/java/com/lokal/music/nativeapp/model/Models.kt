@@ -239,6 +239,13 @@ data class TopTrackStat(
     val listeningMinutes: Double
 )
 
+data class TopAlbumStat(
+    val album: String,
+    val artist: String,
+    val playCount: Long,
+    val listeningMinutes: Double
+)
+
 data class RecapStats(
     val totalPlays: Long,
     val totalListeningMinutes: Double,
@@ -246,8 +253,91 @@ data class RecapStats(
     val uniqueTracks: Int,
     val topArtists: List<TopArtistStat>,
     val topTracks: List<TopTrackStat>,
-    val hourlyClock: List<Int>
+    val hourlyClock: List<Int>,
+    val topAlbums: List<TopAlbumStat> = emptyList(),
+    val peakHour: Int? = null
 )
+
+data class RecapSummary(
+    val week: RecapStats = RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+    val month: RecapStats = RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+    val year: RecapStats = RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+    val allTime: RecapStats = RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+    val dayStreak: Int = 0
+)
+
+data class OnlineCatalogueTrack(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val artworkUrl: String,
+    val trackNumber: Int? = null,
+    val discNumber: Int? = null,
+    val previewUrl: String? = null,
+    val itunesId: String? = null
+)
+
+data class OnlineCatalogueAlbum(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String,
+    val releaseDate: String? = null,
+    val year: Int? = null,
+    val trackCount: Int? = null,
+    val kind: String = "album",
+    val url: String = ""
+)
+
+data class OnlineArtistPage(
+    val artist: String,
+    val artistId: String? = null,
+    val heroUrl: String? = null,
+    val logoUrl: String? = null,
+    val logoAspect: Float = 1f,
+    val motionUrl: String? = null,
+    val biography: String? = null,
+    val url: String = "",
+    val topSongs: List<OnlineCatalogueTrack> = emptyList(),
+    val albums: List<OnlineCatalogueAlbum> = emptyList()
+)
+
+data class OnlineAlbumPage(
+    val title: String,
+    val artist: String,
+    val collectionId: String? = null,
+    val artworkUrl: String = "",
+    val releaseDate: String? = null,
+    val year: Int? = null,
+    val genre: String? = null,
+    val copyright: String? = null,
+    val url: String = "",
+    val tracks: List<OnlineCatalogueTrack> = emptyList(),
+    val moreByArtist: List<OnlineCatalogueAlbum> = emptyList()
+)
+
+data class AccountTransferResult(
+    val imported: List<String>,
+    val count: Int
+)
+
+sealed interface DetailDestination {
+    data class Album(
+        val title: String,
+        val artist: String,
+        val year: Int = 0,
+        val collectionId: String? = null,
+        val artworkUrl: String? = null,
+        val initialOnline: Boolean = true
+    ) : DetailDestination
+
+    data class Artist(
+        val name: String,
+        val appleArtistId: String? = null,
+        val initialOnline: Boolean = true
+    ) : DetailDestination
+}
 
 data class MilestoneRecord(
     val id: String,

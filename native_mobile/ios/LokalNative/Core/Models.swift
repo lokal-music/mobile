@@ -22,6 +22,8 @@ struct Track: Identifiable, Codable, Equatable {
     var isRemoteStream: Bool = false
     var httpHeaders: [String: String] = [:]
     var hasAtmos: Bool = false
+    var folderPath: String = "Music"
+    var year: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, genre, uri, codec, liked
@@ -34,6 +36,64 @@ struct Track: Identifiable, Codable, Equatable {
         case playCount = "play_count"
         case lastPlayedAt = "last_played_at"
         case addedAt = "added_at"
+        case folderPath = "folder_path"
+        case year
+    }
+
+    init(
+        id: String,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        durationMs: Int64,
+        uri: String,
+        artworkUri: String? = nil,
+        codec: String,
+        sampleRateHz: Int? = nil,
+        bitDepth: Int? = nil,
+        bitrateKbps: Int? = nil,
+        qualityTier: String,
+        liked: Bool,
+        playCount: Int64,
+        lastPlayedAt: Int64? = nil,
+        addedAt: Int64,
+        isRemoteStream: Bool = false,
+        httpHeaders: [String: String] = [:],
+        hasAtmos: Bool = false,
+        folderPath: String = "Music",
+        year: Int = 0
+    ) {
+        self.id = id; self.title = title; self.artist = artist; self.album = album; self.genre = genre
+        self.durationMs = durationMs; self.uri = uri; self.artworkUri = artworkUri; self.codec = codec
+        self.sampleRateHz = sampleRateHz; self.bitDepth = bitDepth; self.bitrateKbps = bitrateKbps
+        self.qualityTier = qualityTier; self.liked = liked; self.playCount = playCount
+        self.lastPlayedAt = lastPlayedAt; self.addedAt = addedAt; self.isRemoteStream = isRemoteStream
+        self.httpHeaders = httpHeaders; self.hasAtmos = hasAtmos; self.folderPath = folderPath; self.year = year
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decode(String.self, forKey: .artist)
+        album = try c.decode(String.self, forKey: .album)
+        genre = (try? c.decode(String.self, forKey: .genre)) ?? ""
+        durationMs = (try? c.decode(Int64.self, forKey: .durationMs)) ?? 0
+        uri = try c.decode(String.self, forKey: .uri)
+        artworkUri = try? c.decodeIfPresent(String.self, forKey: .artworkUri)
+        codec = (try? c.decode(String.self, forKey: .codec)) ?? "audio"
+        sampleRateHz = try? c.decodeIfPresent(Int.self, forKey: .sampleRateHz)
+        bitDepth = try? c.decodeIfPresent(Int.self, forKey: .bitDepth)
+        bitrateKbps = try? c.decodeIfPresent(Int.self, forKey: .bitrateKbps)
+        qualityTier = (try? c.decode(String.self, forKey: .qualityTier)) ?? "Standard"
+        liked = (try? c.decode(Bool.self, forKey: .liked)) ?? false
+        playCount = (try? c.decode(Int64.self, forKey: .playCount)) ?? 0
+        lastPlayedAt = try? c.decodeIfPresent(Int64.self, forKey: .lastPlayedAt)
+        addedAt = (try? c.decode(Int64.self, forKey: .addedAt)) ?? 0
+        let rawFolder = (try? c.decode(String.self, forKey: .folderPath)) ?? ""
+        folderPath = rawFolder.isEmpty ? "Music" : rawFolder
+        year = (try? c.decode(Int.self, forKey: .year)) ?? 0
     }
 }
 
@@ -188,6 +248,20 @@ struct TopTrackStat: Identifiable, Codable {
     }
 }
 
+struct TopAlbumStat: Identifiable, Codable {
+    var id: String { "\(artist)::\(album)" }
+    let album: String
+    let artist: String
+    let playCount: UInt64
+    let listeningMinutes: Double
+
+    enum CodingKeys: String, CodingKey {
+        case album, artist
+        case playCount = "play_count"
+        case listeningMinutes = "listening_minutes"
+    }
+}
+
 struct RecapStats: Codable {
     let totalPlays: UInt64
     let totalListeningMinutes: Double
@@ -195,6 +269,8 @@ struct RecapStats: Codable {
     let uniqueTracks: Int
     let topArtists: [TopArtistStat]
     let topTracks: [TopTrackStat]
+    let topAlbums: [TopAlbumStat]?
+    let peakHour: Int?
     let hourlyClock: [UInt32]
 
     enum CodingKeys: String, CodingKey {
@@ -204,6 +280,8 @@ struct RecapStats: Codable {
         case uniqueTracks = "unique_tracks"
         case topArtists = "top_artists"
         case topTracks = "top_tracks"
+        case topAlbums = "top_albums"
+        case peakHour = "peak_hour"
         case hourlyClock = "hourly_clock"
     }
 
@@ -214,8 +292,26 @@ struct RecapStats: Codable {
         uniqueTracks: 0,
         topArtists: [],
         topTracks: [],
+        topAlbums: [],
+        peakHour: nil,
         hourlyClock: Array(repeating: 0, count: 24)
     )
+}
+
+struct RecapSummary: Codable {
+    let week: RecapStats
+    let month: RecapStats
+    let year: RecapStats
+    let allTime: RecapStats
+    let dayStreak: Int
+
+    enum CodingKeys: String, CodingKey {
+        case week, month, year
+        case allTime = "all_time"
+        case dayStreak = "day_streak"
+    }
+
+    static let empty = RecapSummary(week: .empty, month: .empty, year: .empty, allTime: .empty, dayStreak: 0)
 }
 
 struct DiscoveredDevice: Identifiable, Codable {
@@ -562,5 +658,109 @@ struct DlnaPositionInfo: Codable {
         case positionMs = "position_ms"
         case durationMs = "duration_ms"
         case transportState = "transport_state"
+    }
+}
+
+struct OnlineCatalogueTrack: Identifiable, Codable {
+    var id: String { "\(artist)|\(title)|\(trackNumber ?? 0)" }
+    let title: String
+    let artist: String
+    let album: String
+    let durationMs: Int64
+    let artworkUrl: String
+    let trackNumber: Int?
+    let discNumber: Int?
+    let previewUrl: String?
+    let itunesId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title, artist, album
+        case durationMs = "duration_ms"
+        case artworkUrl = "artwork_url"
+        case trackNumber = "track_number"
+        case discNumber = "disc_number"
+        case previewUrl = "preview_url"
+        case itunesId = "itunes_id"
+    }
+}
+
+struct OnlineCatalogueAlbum: Identifiable, Codable, Equatable {
+    let id: String
+    let title: String
+    let artist: String
+    let artworkUrl: String
+    let releaseDate: String?
+    let year: Int?
+    let trackCount: Int?
+    let kind: String
+    let url: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, year, kind, url
+        case artworkUrl = "artwork_url"
+        case releaseDate = "release_date"
+        case trackCount = "track_count"
+    }
+}
+
+struct OnlineArtistPage: Codable {
+    let artist: String
+    let artistId: String?
+    let heroUrl: String?
+    let logoUrl: String?
+    let logoAspect: Double
+    let motionUrl: String?
+    let biography: String?
+    let url: String
+    let topSongs: [OnlineCatalogueTrack]
+    let albums: [OnlineCatalogueAlbum]
+
+    enum CodingKeys: String, CodingKey {
+        case artist, biography, url, albums
+        case artistId = "artist_id"
+        case heroUrl = "hero_url"
+        case logoUrl = "logo_url"
+        case logoAspect = "logo_aspect"
+        case motionUrl = "motion_url"
+        case topSongs = "top_songs"
+    }
+}
+
+struct OnlineAlbumPage: Codable {
+    let title: String
+    let artist: String
+    let collectionId: String?
+    let artworkUrl: String
+    let releaseDate: String?
+    let year: Int?
+    let genre: String?
+    let copyright: String?
+    let url: String
+    let tracks: [OnlineCatalogueTrack]
+    let moreByArtist: [OnlineCatalogueAlbum]
+
+    enum CodingKeys: String, CodingKey {
+        case title, artist, year, genre, copyright, url, tracks
+        case collectionId = "collection_id"
+        case artworkUrl = "artwork_url"
+        case releaseDate = "release_date"
+        case moreByArtist = "more_by_artist"
+    }
+}
+
+struct AccountTransferResult: Codable {
+    let imported: [String]
+    let count: Int
+}
+
+enum DetailDestination: Identifiable, Equatable {
+    case album(title: String, artist: String, year: Int, collectionId: String?, artworkUrl: String?, initialOnline: Bool)
+    case artist(name: String, appleArtistId: String?, initialOnline: Bool)
+
+    var id: String {
+        switch self {
+        case .album(let title, let artist, _, _, _, _): return "album|\(artist)|\(title)"
+        case .artist(let name, _, _): return "artist|\(name)"
+        }
     }
 }

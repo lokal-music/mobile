@@ -2,461 +2,940 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-private enum LibraryDetailTarget: Identifiable {
-    case album(name: String, artist: String, tracks: [Track])
-    case artist(name: String, tracks: [Track])
-    case playlist(PlaylistModel)
+private struct LibraryAlbumItem: Identifiable {
+    let id: String
+    let title: String
+    let artist: String
+    let year: Int
+    let collectionId: String?
+    let artworkUrl: String?
+    let trackCount: Int
+    let isOnlineSaved: Bool
+}
 
-    var id: String {
-        switch self {
-        case .album(let name, let artist, _): return "album_\(artist)_\(name)"
-        case .artist(let name, _): return "artist_\(name)"
-        case .playlist(let pl): return "playlist_\(pl.id)"
-        }
-    }
+private struct LibraryArtistItem: Identifiable {
+    let id: String
+    let name: String
+    let trackCount: Int
+    let albumCount: Int
+    let artworkUrl: String?
+    let isFollowed: Bool
 }
 
 struct LibraryView: View {
     @EnvironmentObject var app: AppState
+    var onOpenSettings: () -> Void = {}
+    var onOpenDetail: (DetailDestination) -> Void = { _ in }
+
     @State private var selectedTab = 0
     @State private var showImporter = false
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
-    @State private var activeDetail: LibraryDetailTarget? = nil
 
-    private let tabs = ["Songs", "Albums", "Artists", "Playlists"]
+    // Hierarchical folder browser state
+    @State private var currentFolderPath: String = ""
+
+    // Full-screen playlist state (nil = list, "__liked__" = Liked Songs, else playlist ID)
+    @State private var activePlaylistId: String? = nil
+    @State private var activePlaylistTracks: [Track] = []
+    @State private var showRenameAlert = false
+    @State private var renameText = ""
+    @State private var showDeleteConfirm = false
+
+    private let tabs = ["Songs", "Albums", "Artists", "Playlists", "Folders"]
     private let albumGridColumns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
-    private var groupedAlbums: [(String, [Track])] {
-        Dictionary(grouping: app.filteredTracks, by: { $0.album.isEmpty ? "Unknown Album" : $0.album })
-            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+    private func norm(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var groupedArtists: [(String, [Track])] {
-        Dictionary(grouping: app.filteredTracks, by: { $0.artist.isEmpty ? "Unknown Artist" : $0.artist })
-            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+    private func normalizeFolder(_ raw: String) -> String {
+        let trimmed = raw
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        return trimmed.isEmpty ? "Music" : trimmed
+    }
+
+    private var mergedAlbums: [LibraryAlbumItem] {
+        var map: [String: LibraryAlbumItem] = [:]
+        let grouped = Dictionary(grouping: app.filteredTracks) {
+            "\(norm($0.artist))|\(norm($0.album.isEmpty ? "Unknown Album" : $0.album))"
+        }
+        for (key, tracks) in grouped {
+            let title = tracks.first?.album.isEmpty == false ? tracks[0].album : "Unknown Album"
+            let artist = tracks.first?.artist.isEmpty == false ? tracks[0].artist : "Unknown Artist"
+            let year = tracks.map(\.year).filter { $0 > 0 }.max() ?? 0
+            let art = tracks.first(where: { $0.artworkUri != nil })?.artworkUri
+            map[key] = LibraryAlbumItem(
+                id: key,
+                title: title,
+                artist: artist,
+                year: year,
+                collectionId: nil,
+                artworkUrl: art,
+                trackCount: tracks.count,
+                isOnlineSaved: false
+            )
+        }
+        let q = norm(app.searchQuery)
+        for saved in app.savedOnlineAlbums {
+            if !q.isEmpty && !norm(saved.title).contains(q) && !norm(saved.artist).contains(q) {
+                continue
+            }
+            let key = "\(norm(saved.artist))|\(norm(saved.title))"
+            if map[key] == nil {
+                map[key] = LibraryAlbumItem(
+                    id: "online|\(key)",
+                    title: saved.title,
+                    artist: saved.artist,
+                    year: saved.year ?? 0,
+                    collectionId: saved.id.isEmpty ? nil : saved.id,
+                    artworkUrl: saved.artworkUrl.isEmpty ? nil : saved.artworkUrl,
+                    trackCount: saved.trackCount ?? 0,
+                    isOnlineSaved: true
+                )
+            }
+        }
+        return map.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    private var mergedArtists: [LibraryArtistItem] {
+        var map: [String: LibraryArtistItem] = [:]
+        let grouped = Dictionary(grouping: app.filteredTracks) {
+            norm($0.artist.isEmpty ? "Unknown Artist" : $0.artist)
+        }
+        for (key, tracks) in grouped {
+            let name = tracks.first?.artist.isEmpty == false ? tracks[0].artist : "Unknown Artist"
+            let albums = Set(tracks.map { norm($0.album) }).count
+            let art = tracks.first(where: { $0.artworkUri != nil })?.artworkUri
+            map[key] = LibraryArtistItem(
+                id: key,
+                name: name,
+                trackCount: tracks.count,
+                albumCount: albums,
+                artworkUrl: art,
+                isFollowed: app.followedArtists.contains(key)
+            )
+        }
+        let q = norm(app.searchQuery)
+        for followed in app.followedArtists {
+            let clean = followed.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty { continue }
+            let key = norm(clean)
+            if !q.isEmpty && !key.contains(q) { continue }
+            if map[key] == nil {
+                map[key] = LibraryArtistItem(
+                    id: "followed|\(key)",
+                    name: clean,
+                    trackCount: 0,
+                    albumCount: 0,
+                    artworkUrl: nil,
+                    isFollowed: true
+                )
+            }
+        }
+        return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var likedTracks: [Track] {
+        app.tracks.filter(\.liked)
+    }
+
+    private var activeCustomPlaylist: PlaylistModel? {
+        guard let pid = activePlaylistId, pid != "__liked__" else { return nil }
+        return app.playlists.first(where: { $0.id == pid })
+    }
+
+    private func folderChildren(at base: String) -> (subfolders: [(name: String, fullPath: String, count: Int)], tracks: [Track]) {
+        let prefix = base.isEmpty ? "" : "\(base)/"
+        var folderCounts: [String: (fullPath: String, count: Int)] = [:]
+        var directTracks: [Track] = []
+        for track in app.filteredTracks {
+            let fp = normalizeFolder(track.folderPath)
+            if base.isEmpty {
+                let parts = fp.split(separator: "/").map(String.init)
+                if let first = parts.first {
+                    let prev = folderCounts[first]
+                    folderCounts[first] = (first, (prev?.count ?? 0) + 1)
+                } else {
+                    directTracks.append(track)
+                }
+            } else if fp == base {
+                directTracks.append(track)
+            } else if fp.hasPrefix(prefix) {
+                let rest = String(fp.dropFirst(prefix.count))
+                if let first = rest.split(separator: "/").first.map(String.init) {
+                    let full = "\(base)/\(first)"
+                    let prev = folderCounts[first]
+                    folderCounts[first] = (full, (prev?.count ?? 0) + 1)
+                }
+            }
+        }
+        let sortedFolders = folderCounts
+            .map { (name: $0.key, fullPath: $0.value.fullPath, count: $0.value.count) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let sortedTracks = directTracks.sorted {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+        return (sortedFolders, sortedTracks)
+    }
+
+    private func folderRecursiveTracks(at base: String) -> [Track] {
+        if base.isEmpty { return app.filteredTracks }
+        let prefix = "\(base)/"
+        return app.filteredTracks.filter {
+            let fp = normalizeFolder($0.folderPath)
+            return fp == base || fp.hasPrefix(prefix)
+        }
+    }
+
+    private func openPlaylist(_ id: String) {
+        activePlaylistId = id
+        if id == "__liked__" {
+            activePlaylistTracks = likedTracks
+        } else {
+            activePlaylistTracks = []
+            app.loadPlaylistTracks(id) { loaded in
+                activePlaylistTracks = loaded
+            }
+        }
     }
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
         let cardFill = app.accentTheme.cardColor
 
-        VStack(spacing: 12) {
-            // Header
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
+        ZStack {
+            VStack(spacing: 12) {
+                // Clean 44pt Flutter-style Header
+                HStack(spacing: 10) {
                     Text("Library")
-                        .font(.system(size: 30, weight: .bold))
+                        .font(.system(size: 26, weight: .heavy))
                         .foregroundColor(.white)
-                    Text("\(app.tracks.count) songs · \(groupedAlbums.count) albums · \(groupedArtists.count) artists")
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                }
-                Spacer()
-                if !app.tracks.isEmpty {
-                    Button {
-                        let pool = app.filteredTracks.isEmpty ? app.tracks : app.filteredTracks
-                        app.playSmartShuffled(pool, source: "Library Shuffle")
-                    } label: {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(accent)
-                            .frame(width: 36, height: 36)
-                            .background(accent.opacity(0.16))
-                            .overlay(Circle().stroke(accent.opacity(0.4), lineWidth: 1))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    showImporter = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(.black)
-                        .frame(width: 36, height: 36)
-                        .background(accent)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                Button {
-                    app.scanDocumentsLibrary()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(app.isScanning ? accent : Color(red: 0.62, green: 0.64, blue: 0.72))
-                        .frame(width: 36, height: 36)
-                        .background(cardFill)
-                        .overlay(Circle().stroke(Color.white.opacity(0.09), lineWidth: 1))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-
-            // Floating Search Capsule
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundColor(accent)
-                    .font(.system(size: 15, weight: .semibold))
-                TextField("Search songs, albums, artists…", text: Binding(
-                    get: { app.searchQuery },
-                    set: { app.updateSearch($0) }
-                ))
-                .foregroundColor(.white)
-                .font(.system(size: 14))
-                .autocorrectionDisabled()
-                if !app.searchQuery.isEmpty {
-                    Button { app.updateSearch("") } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.gray)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(cardFill)
-            .overlay(Capsule().stroke(Color.white.opacity(0.09), lineWidth: 1))
-            .clipShape(Capsule())
-            .padding(.horizontal, 16)
-
-            // Animated Segmented Pill Bar
-            HStack(spacing: 4) {
-                ForEach(0..<tabs.count, id: \.self) { idx in
-                    let selected = selectedTab == idx
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                            selectedTab = idx
-                        }
-                    } label: {
-                        Text(tabs[idx])
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(selected ? Color(red: 0.04, green: 0.04, blue: 0.06) : Color(red: 0.60, green: 0.62, blue: 0.70))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(selected ? accent : Color.clear))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(4)
-            .background(cardFill)
-            .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
-            .clipShape(Capsule())
-            .padding(.horizontal, 16)
-
-            // Content Area
-            ScrollView(showsIndicators: false) {
-                if selectedTab == 0 {
-                    // Songs
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(app.filteredTracks.enumerated()), id: \.element.id) { idx, track in
-                            TrackRowView(
-                                track: track,
-                                isActive: app.currentTrack?.id == track.id,
-                                accent: accent,
-                                onTap: { app.playQueue(app.filteredTracks, startIndex: idx, source: "Library") },
-                                onLike: { app.toggleLike(track.id) },
-                                onPlayNext: { app.playNext(track) },
-                                onAddQueue: { app.addToQueue(track) },
-                                onViewAlbum: { albumName in
-                                    let matching = app.tracks.filter { $0.album.caseInsensitiveCompare(albumName) == .orderedSame }
-                                    if !matching.isEmpty {
-                                        activeDetail = .album(
-                                            name: matching[0].album,
-                                            artist: matching[0].artist,
-                                            tracks: matching
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 165)
-                } else if selectedTab == 1 {
-                    // Albums — 2-Column Visual Grid
-                    LazyVGrid(columns: albumGridColumns, spacing: 12) {
-                        ForEach(groupedAlbums, id: \.0) { albumName, albumTracks in
-                            let artistName = albumTracks.first?.artist ?? "Unknown Artist"
-                            let artUri = albumTracks.first(where: { $0.artworkUri != nil })?.artworkUri
-                            VStack(alignment: .leading, spacing: 8) {
-                                ZStack(alignment: .bottomTrailing) {
-                                    TrackArtworkView(
-                                        urlString: artUri,
-                                        size: 152,
-                                        cornerRadius: 14,
-                                        accent: accent,
-                                        seed: "\(artistName):\(albumName)"
-                                    )
-                                    .frame(maxWidth: .infinity)
-                                    Text("\(albumTracks.count)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(accent)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.black.opacity(0.75))
-                                        .clipShape(Capsule())
-                                        .padding(6)
-                                }
-                                Text(albumName)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                Text(artistName)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                                    .lineLimit(1)
-                            }
-                            .padding(10)
-                            .obsidianCard(cornerRadius: 18, fill: cardFill)
-                            .onTapGesture {
-                                activeDetail = .album(name: albumName, artist: artistName, tracks: albumTracks)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 165)
-                } else if selectedTab == 2 {
-                    // Artists
-                    LazyVStack(spacing: 10) {
-                        ForEach(groupedArtists, id: \.0) { artistName, artistTracks in
-                            let albumCount = Set(artistTracks.map { $0.album }).count
-                            let tint = ambientColorForSeed(artistName, fallback: accent)
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    Circle()
-                                        .fill(LinearGradient(colors: [tint.opacity(0.36), app.accentTheme.elevatedColor], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                        .frame(width: 46, height: 46)
-                                        .overlay(Circle().stroke(tint.opacity(0.45), lineWidth: 1))
-                                    Text(String(artistName.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased())
-                                        .font(.system(size: 18, weight: .bold))
-                                        .foregroundColor(.white)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(artistName)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Text("\(albumCount) album\(albumCount == 1 ? "" : "s") · \(artistTracks.count) songs")
-                                        .font(.system(size: 12))
-                                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
-                            }
-                            .padding(12)
-                            .obsidianCard(cornerRadius: 18, fill: cardFill)
-                            .onTapGesture {
-                                activeDetail = .artist(name: artistName, tracks: artistTracks)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 165)
-                } else {
-                    // Playlists
-                    LazyVStack(spacing: 10) {
+                    Spacer()
+                    Menu {
                         Button {
                             showNewPlaylist = true
                         } label: {
-                            Label("New Playlist", systemImage: "plus.circle.fill")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(accent)
-                                .clipShape(Capsule())
+                            Label("New Playlist", systemImage: "music.note.list")
+                        }
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("Import Audio Files", systemImage: "folder.badge.plus")
+                        }
+                        Button {
+                            app.scanDocumentsLibrary()
+                        } label: {
+                            Label(app.isScanning ? "Scanning…" : "Scan Library", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.08))
+                            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                            .clipShape(Circle())
+                    }
+
+                    LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
+                }
+                .frame(height: 44)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                // Floating Search Capsule
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(accent)
+                        .font(.system(size: 15, weight: .semibold))
+                    TextField("Search songs, albums, artists, folders…", text: Binding(
+                        get: { app.searchQuery },
+                        set: { app.updateSearch($0) }
+                    ))
+                    .foregroundColor(.white)
+                    .font(.system(size: 14))
+                    .autocorrectionDisabled()
+                    if !app.searchQuery.isEmpty {
+                        Button { app.updateSearch("") } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.gray)
                         }
                         .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(cardFill)
+                .overlay(Capsule().stroke(Color.white.opacity(0.09), lineWidth: 1))
+                .clipShape(Capsule())
+                .padding(.horizontal, 16)
 
-                        ForEach(app.playlists) { pl in
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(accent.opacity(0.14))
-                                        .frame(width: 44, height: 44)
-                                    Image(systemName: "music.note.list")
-                                        .foregroundColor(accent)
+                // Scrollable Capsule Tab Pills
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(0..<tabs.count, id: \.self) { idx in
+                            let selected = selectedTab == idx
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                    selectedTab = idx
                                 }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(pl.name)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(.white)
-                                    Text("\(pl.trackCount) songs")
-                                        .font(.system(size: 12))
-                                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                            } label: {
+                                Text(tabs[idx])
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(selected ? Color(red: 0.04, green: 0.04, blue: 0.06) : Color(red: 0.72, green: 0.74, blue: 0.82))
+                                    .padding(.horizontal, 15)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(selected ? accent : cardFill))
+                                    .overlay(Capsule().stroke(selected ? accent : Color.white.opacity(0.09), lineWidth: 1))
                             }
-                            .padding(12)
-                            .obsidianCard(cornerRadius: 18, fill: cardFill)
-                            .onTapGesture {
-                                activeDetail = .playlist(pl)
-                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 165)
+                }
+
+                // Tab Content
+                ScrollView(showsIndicators: false) {
+                    switch selectedTab {
+                    case 0:
+                        songsTab(accent: accent)
+                    case 1:
+                        albumsTab(accent: accent, cardFill: cardFill)
+                    case 2:
+                        artistsTab(accent: accent, cardFill: cardFill)
+                    case 3:
+                        playlistsTab(accent: accent, cardFill: cardFill)
+                    default:
+                        foldersTab(accent: accent, cardFill: cardFill)
+                    }
                 }
             }
+            .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+
+            // Full-Screen Playlist / Liked Songs View (no modal popup)
+            if let pid = activePlaylistId {
+                playlistFullScreenView(
+                    playlistId: pid,
+                    accent: accent,
+                    cardFill: cardFill
+                )
+                .transition(.move(edge: .trailing))
+                .zIndex(20)
+            }
         }
-        .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+        .animation(.easeInOut(duration: 0.24), value: activePlaylistId)
         .sheet(isPresented: $showImporter) {
             AudioDocumentPicker { urls in app.importAudioFiles(urls) }
-        }
-        .sheet(item: $activeDetail) { target in
-            LibraryCollectionDetailSheet(target: target)
-                .environmentObject(app)
         }
         .alert("New Playlist", isPresented: $showNewPlaylist) {
             TextField("Playlist name", text: $newPlaylistName)
             Button("Create") {
-                app.createPlaylist(name: newPlaylistName)
+                let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { app.createPlaylist(name: name) }
                 newPlaylistName = ""
+            }
+            Button("Cancel", role: .cancel) { newPlaylistName = "" }
+        }
+        .alert("Rename Playlist", isPresented: $showRenameAlert) {
+            TextField("Playlist name", text: $renameText)
+            Button("Save") {
+                if let pl = activeCustomPlaylist {
+                    let clean = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty {
+                        app.renamePlaylist(playlistId: pl.id, newName: clean)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Delete \"\(activeCustomPlaylist?.name ?? "Playlist")\"?",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Playlist", role: .destructive) {
+                if let pl = activeCustomPlaylist {
+                    app.deletePlaylist(playlistId: pl.id)
+                    activePlaylistId = nil
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
     }
-}
 
-private struct LibraryCollectionDetailSheet: View {
-    @EnvironmentObject var app: AppState
-    @Environment(\.dismiss) private var dismiss
-    let target: LibraryDetailTarget
-    @State private var playlistTracks: [Track] = []
+    @ViewBuilder
+    private func songsTab(accent: Color) -> some View {
+        if app.filteredTracks.isEmpty {
+            emptyState(icon: "music.note", title: "No songs found", subtitle: "Import audio files or clear your search filter.")
+        } else {
+            LazyVStack(spacing: 2) {
+                ForEach(Array(app.filteredTracks.enumerated()), id: \.element.id) { idx, track in
+                    TrackRowView(
+                        track: track,
+                        isActive: app.currentTrack?.id == track.id,
+                        accent: accent,
+                        onTap: { app.playQueue(app.filteredTracks, startIndex: idx, source: "Library") },
+                        onLike: { app.toggleLike(track.id) },
+                        onPlayNext: { app.playNext(track) },
+                        onAddQueue: { app.addToQueue(track) },
+                        onViewAlbum: { albumName in
+                            onOpenDetail(.album(
+                                title: albumName,
+                                artist: track.artist,
+                                year: track.year,
+                                collectionId: nil,
+                                artworkUrl: track.artworkUri,
+                                initialOnline: true
+                            ))
+                        }
+                    )
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 165)
+        }
+    }
 
-    var body: some View {
-        let accent = app.accentTheme.primaryColor
-        let cardFill = app.accentTheme.cardColor
-        let info = resolveInfo()
-        let ambient = ambientColorForSeed(info.seed, fallback: accent)
+    @ViewBuilder
+    private func albumsTab(accent: Color, cardFill: Color) -> some View {
+        if mergedAlbums.isEmpty {
+            emptyState(icon: "square.stack", title: "No albums yet", subtitle: "Local albums and saved online releases appear here.")
+        } else {
+            LazyVGrid(columns: albumGridColumns, spacing: 12) {
+                ForEach(mergedAlbums) { album in
+                    VStack(alignment: .leading, spacing: 8) {
+                        ZStack(alignment: .bottomTrailing) {
+                            TrackArtworkView(
+                                urlString: album.artworkUrl,
+                                size: 152,
+                                cornerRadius: 14,
+                                accent: accent,
+                                seed: "\(album.artist):\(album.title)"
+                            )
+                            .frame(maxWidth: .infinity)
+                            if album.isOnlineSaved {
+                                Text("ONLINE")
+                                    .font(.system(size: 9, weight: .heavy))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(accent)
+                                    .clipShape(Capsule())
+                                    .padding(6)
+                            } else if album.trackCount > 0 {
+                                Text("\(album.trackCount)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(accent)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.75))
+                                    .clipShape(Capsule())
+                                    .padding(6)
+                            }
+                        }
+                        Text(album.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(album.artist)
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                            .lineLimit(1)
+                    }
+                    .padding(10)
+                    .obsidianCard(cornerRadius: 18, fill: cardFill)
+                    .onTapGesture {
+                        onOpenDetail(.album(
+                            title: album.title,
+                            artist: album.artist,
+                            year: album.year,
+                            collectionId: album.collectionId,
+                            artworkUrl: album.artworkUrl,
+                            initialOnline: true
+                        ))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 165)
+        }
+    }
 
-        VStack(spacing: 14) {
-            Capsule()
-                .fill(Color.white.opacity(0.22))
-                .frame(width: 38, height: 4)
-                .padding(.top, 10)
+    @ViewBuilder
+    private func artistsTab(accent: Color, cardFill: Color) -> some View {
+        if mergedArtists.isEmpty {
+            emptyState(icon: "person.2", title: "No artists yet", subtitle: "Local artists and followed artists appear here.")
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(mergedArtists) { artist in
+                    let tint = ambientColorForSeed(artist.name, fallback: accent)
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(LinearGradient(colors: [tint.opacity(0.36), app.accentTheme.elevatedColor], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 46, height: 46)
+                                .overlay(Circle().stroke(tint.opacity(0.45), lineWidth: 1))
+                            Text(String(artist.name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased())
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(artist.name)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            if artist.trackCount > 0 {
+                                Text("\(artist.albumCount) album\(artist.albumCount == 1 ? "" : "s") · \(artist.trackCount) songs")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                            } else {
+                                Text("Following")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(accent)
+                            }
+                        }
+                        Spacer()
+                        if artist.isFollowed {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundColor(accent)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                    }
+                    .padding(12)
+                    .obsidianCard(cornerRadius: 18, fill: cardFill)
+                    .onTapGesture {
+                        onOpenDetail(.artist(
+                            name: artist.name,
+                            appleArtistId: nil,
+                            initialOnline: true
+                        ))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 165)
+        }
+    }
 
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(cardFill)
-                RadialGradient(colors: [ambient.opacity(0.28), .clear], center: .topTrailing, startRadius: 10, endRadius: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    @ViewBuilder
+    private func playlistsTab(accent: Color, cardFill: Color) -> some View {
+        LazyVStack(spacing: 10) {
+            Button {
+                showNewPlaylist = true
+            } label: {
+                Label("New Playlist", systemImage: "plus.circle.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(accent)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            // Pinned Liked Songs playlist
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(LinearGradient(colors: [Color.pink.opacity(0.85), accent.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(.white)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Liked Songs")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("\(likedTracks.count) song\(likedTracks.count == 1 ? "" : "s")")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+            }
+            .padding(12)
+            .obsidianCard(cornerRadius: 18, fill: cardFill)
+            .onTapGesture {
+                openPlaylist("__liked__")
+            }
+
+            ForEach(app.playlists) { pl in
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(accent.opacity(0.14))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "music.note.list")
+                            .foregroundColor(accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(pl.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text("\(pl.trackCount) song\(pl.trackCount == 1 ? "" : "s")")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                }
+                .padding(12)
+                .obsidianCard(cornerRadius: 18, fill: cardFill)
+                .onTapGesture {
+                    openPlaylist(pl.id)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 165)
+    }
+
+    @ViewBuilder
+    private func foldersTab(accent: Color, cardFill: Color) -> some View {
+        let children = folderChildren(at: currentFolderPath)
+        let recursiveTracks = folderRecursiveTracks(at: currentFolderPath)
+        let segments = currentFolderPath.isEmpty ? [] : currentFolderPath.split(separator: "/").map(String.init)
+
+        LazyVStack(alignment: .leading, spacing: 10) {
+            // Breadcrumbs + Back
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if !currentFolderPath.isEmpty {
+                        Button {
+                            let parent = segments.dropLast().joined(separator: "/")
+                            currentFolderPath = parent
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .background(Color.white.opacity(0.09))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        currentFolderPath = ""
+                    } label: {
+                        Text("Root")
+                            .font(.system(size: 12, weight: currentFolderPath.isEmpty ? .bold : .medium))
+                            .foregroundColor(currentFolderPath.isEmpty ? .black : .white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(currentFolderPath.isEmpty ? accent : Color.white.opacity(0.08))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10))
+                            .foregroundColor(.gray)
+                        let target = segments.prefix(idx + 1).joined(separator: "/")
+                        let isLast = idx == segments.count - 1
+                        Button {
+                            currentFolderPath = target
+                        } label: {
+                            Text(seg)
+                                .font(.system(size: 12, weight: isLast ? .bold : .medium))
+                                .foregroundColor(isLast ? .black : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(isLast ? accent : Color.white.opacity(0.08))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !recursiveTracks.isEmpty {
+                HStack(spacing: 10) {
+                    Button {
+                        app.playQueue(recursiveTracks, startIndex: 0, source: currentFolderPath.isEmpty ? "Folders" : (segments.last ?? "Folder"))
+                    } label: {
+                        Label("Play All (\(recursiveTracks.count))", systemImage: "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(accent)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        app.playSmartShuffled(recursiveTracks, source: currentFolderPath.isEmpty ? "Folders" : (segments.last ?? "Folder"))
+                    } label: {
+                        Label("Shuffle", systemImage: "shuffle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.08))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if children.subfolders.isEmpty && children.tracks.isEmpty {
+                emptyState(icon: "folder", title: "Empty folder", subtitle: "No subfolders or audio files here.")
+            } else {
+                ForEach(children.subfolders, id: \.fullPath) { folder in
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(accent.opacity(0.14))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 18))
+                                .foregroundColor(accent)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(folder.name)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text("\(folder.count) song\(folder.count == 1 ? "" : "s")")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(red: 0.45, green: 0.47, blue: 0.56))
+                    }
+                    .padding(12)
+                    .obsidianCard(cornerRadius: 18, fill: cardFill)
+                    .onTapGesture {
+                        currentFolderPath = folder.fullPath
+                    }
+                }
+
+                ForEach(Array(children.tracks.enumerated()), id: \.element.id) { idx, track in
+                    TrackRowView(
+                        track: track,
+                        isActive: app.currentTrack?.id == track.id,
+                        accent: accent,
+                        onTap: { app.playQueue(children.tracks, startIndex: idx, source: segments.last ?? "Folder") },
+                        onLike: { app.toggleLike(track.id) },
+                        onPlayNext: { app.playNext(track) },
+                        onAddQueue: { app.addToQueue(track) },
+                        onViewAlbum: { albumName in
+                            onOpenDetail(.album(
+                                title: albumName,
+                                artist: track.artist,
+                                year: track.year,
+                                collectionId: nil,
+                                artworkUrl: track.artworkUri,
+                                initialOnline: true
+                            ))
+                        }
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 165)
+    }
+
+    @ViewBuilder
+    private func playlistFullScreenView(playlistId: String, accent: Color, cardFill: Color) -> some View {
+        let isLiked = playlistId == "__liked__"
+        let displayTitle = isLiked ? "Liked Songs" : (activeCustomPlaylist?.name ?? "Playlist")
+        let rows = isLiked ? likedTracks : activePlaylistTracks
+
+        VStack(spacing: 0) {
+            // Clean 44pt floating top bar
+            HStack(spacing: 10) {
+                LokalGlassCircleButton(systemName: "chevron.left", iconSize: 17) {
+                    activePlaylistId = nil
+                }
+                Text(displayTitle)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer()
+                if !isLiked, let pl = activeCustomPlaylist {
+                    Menu {
+                        Button {
+                            renameText = pl.name
+                            showRenameAlert = true
+                        } label: {
+                            Label("Rename Playlist", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("Delete Playlist", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.08))
+                            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                            .clipShape(Circle())
+                    }
+                }
+            }
+            .frame(height: 44)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 14) {
-                        TrackArtworkView(
-                            urlString: info.tracks.first(where: { $0.artworkUri != nil })?.artworkUri,
-                            size: 74,
-                            cornerRadius: 16,
-                            accent: accent,
-                            seed: info.seed
-                        )
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(info.eyebrow)
+                        ZStack {
+                            if isLiked {
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(LinearGradient(colors: [Color.pink.opacity(0.85), accent.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                    .frame(width: 82, height: 82)
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundColor(.white)
+                            } else {
+                                TrackArtworkView(
+                                    urlString: rows.first(where: { $0.artworkUri != nil })?.artworkUri,
+                                    size: 82,
+                                    cornerRadius: 18,
+                                    accent: accent,
+                                    seed: displayTitle
+                                )
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(isLiked ? "FAVOURITES" : "PLAYLIST")
                                 .font(.system(size: 10, weight: .heavy))
                                 .tracking(1.1)
                                 .foregroundColor(accent)
-                            Text(info.title)
-                                .font(.system(size: 20, weight: .bold))
+                            Text(displayTitle)
+                                .font(.system(size: 22, weight: .bold))
                                 .foregroundColor(.white)
                                 .lineLimit(2)
-                            Text(info.subtitle)
+                            Text("\(rows.count) song\(rows.count == 1 ? "" : "s")")
                                 .font(.system(size: 13))
-                                .foregroundColor(Color(red: 0.60, green: 0.62, blue: 0.70))
+                                .foregroundColor(Color(red: 0.62, green: 0.64, blue: 0.72))
                         }
+                        Spacer()
                     }
 
                     HStack(spacing: 10) {
                         Button {
-                            if !info.tracks.isEmpty {
-                                app.playQueue(info.tracks, startIndex: 0, source: info.title)
-                                dismiss()
-                            }
+                            if !rows.isEmpty { app.playQueue(rows, startIndex: 0, source: displayTitle) }
                         } label: {
                             Label("Play All", systemImage: "play.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.black)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 11)
                                 .background(accent)
                                 .clipShape(Capsule())
                         }
-                        .disabled(info.tracks.isEmpty)
+                        .buttonStyle(.plain)
+                        .disabled(rows.isEmpty)
 
                         Button {
-                            if !info.tracks.isEmpty {
-                                app.playSmartShuffled(info.tracks, source: info.title)
-                                dismiss()
-                            }
+                            if !rows.isEmpty { app.playSmartShuffled(rows, source: displayTitle) }
                         } label: {
-                            Label("Smart Shuffle", systemImage: "shuffle")
-                                .font(.system(size: 13, weight: .semibold))
+                            Label("Shuffle", systemImage: "shuffle")
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 11)
                                 .background(Color.white.opacity(0.08))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
                                 .clipShape(Capsule())
                         }
-                        .disabled(info.tracks.isEmpty)
+                        .buttonStyle(.plain)
+                        .disabled(rows.isEmpty)
                     }
-                }
-                .padding(16)
-            }
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(ambient.opacity(0.45), lineWidth: 1))
-            .padding(.horizontal, 16)
 
-            ScrollView(showsIndicators: false) {
-                if info.tracks.isEmpty {
-                    Text("No songs in this collection yet.")
-                        .foregroundColor(.gray)
-                        .padding(.top, 36)
-                } else {
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(info.tracks.enumerated()), id: \.offset) { idx, track in
-                            TrackRowView(
-                                track: track,
-                                isActive: app.currentTrack?.id == track.id,
-                                accent: accent,
-                                onTap: { app.playQueue(info.tracks, startIndex: idx, source: info.title) },
-                                onLike: { app.toggleLike(track.id) },
-                                onPlayNext: { app.playNext(track) },
-                                onAddQueue: { app.addToQueue(track) }
-                            )
+                    if rows.isEmpty {
+                        emptyState(
+                            icon: isLiked ? "heart" : "music.note.list",
+                            title: isLiked ? "No liked songs yet" : "Playlist is empty",
+                            subtitle: isLiked ? "Tap the heart on any song to save it here." : "Add songs from the player or library menu."
+                        )
+                    } else {
+                        LazyVStack(spacing: 4) {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { idx, track in
+                                HStack(spacing: 4) {
+                                    TrackRowView(
+                                        track: track,
+                                        isActive: app.currentTrack?.id == track.id,
+                                        accent: accent,
+                                        onTap: { app.playQueue(rows, startIndex: idx, source: displayTitle) },
+                                        onLike: { app.toggleLike(track.id) },
+                                        onPlayNext: { app.playNext(track) },
+                                        onAddQueue: { app.addToQueue(track) },
+                                        onViewAlbum: { albumName in
+                                            onOpenDetail(.album(
+                                                title: albumName,
+                                                artist: track.artist,
+                                                year: track.year,
+                                                collectionId: nil,
+                                                artworkUrl: track.artworkUri,
+                                                initialOnline: true
+                                            ))
+                                        }
+                                    )
+                                    if !isLiked {
+                                        Button {
+                                            app.removeTrackFromPlaylist(playlistId: playlistId, trackId: track.id) { updated in
+                                                activePlaylistTracks = updated
+                                            }
+                                        } label: {
+                                            Image(systemName: "minus.circle")
+                                                .font(.system(size: 17))
+                                                .foregroundColor(Color.white.opacity(0.5))
+                                                .frame(width: 34, height: 34)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 28)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 165)
             }
         }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
-        .onAppear {
-            if case .playlist(let pl) = target {
-                app.loadPlaylistTracks(pl.id) { loaded in
-                    playlistTracks = loaded
-                }
-            }
-        }
     }
 
-    private func resolveInfo() -> (eyebrow: String, title: String, subtitle: String, seed: String, tracks: [Track]) {
-        switch target {
-        case .album(let name, let artist, let tracks):
-            return ("ALBUM", name, "\(artist) · \(tracks.count) songs", "\(artist):\(name)", tracks)
-        case .artist(let name, let tracks):
-            let albums = Set(tracks.map { $0.album }).count
-            return ("ARTIST", name, "\(albums) album\(albums == 1 ? "" : "s") · \(tracks.count) songs", name, tracks)
-        case .playlist(let pl):
-            return ("PLAYLIST", pl.name, "\(playlistTracks.count) songs", pl.name, playlistTracks)
+    private func emptyState(icon: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 30))
+                .foregroundColor(.gray.opacity(0.7))
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white)
+            Text(subtitle)
+                .font(.system(size: 12))
+                .foregroundColor(.gray)
+                .multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
     }
 }
 

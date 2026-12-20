@@ -2,14 +2,21 @@ package com.lokal.music.nativeapp.ui.screens
 
 import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.LokalRadius
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.YouTubeMusicSignInDialog
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,7 +102,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.3.0, Rust Core & GPL-3.0 license",
+        "Version 3.4.0, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl"
     )
@@ -129,38 +136,31 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(palette.obsidianBg)
     ) {
-        // Compact Top Bar
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 14.dp)) {
+        // 1:1 Flutter Clean Settings Header (circular glass Back/Close chevron, NO bright accent "Done" button)
+        Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                    if (!isTablet && mobileDrillOpen) {
-                        IconButton(onClick = { mobileDrillOpen = false }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.ChevronLeft, "Back", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
-                        }
+                LokalGlassCircleButton(
+                    icon = Icons.Default.ChevronLeft,
+                    contentDescription = "Back",
+                    onClick = {
+                        if (!isTablet && mobileDrillOpen) mobileDrillOpen = false else onClose()
                     }
-                    Text(
-                        text = if (!isTablet && mobileDrillOpen) effectiveCategory.label else "Settings",
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontSize = LokalType.Display,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.accent)
-                        .clickable(onClick = onClose)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Text("Done", fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
-                }
+                )
+                Text(
+                    text = if (!isTablet && mobileDrillOpen) effectiveCategory.label else "Settings",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.6).sp,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -188,8 +188,7 @@ fun SettingsScreen(
                     unfocusedTextColor = palette.textPrimary
                 )
             )
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = palette.border)
+            Spacer(Modifier.height(6.dp))
         }
 
         // Master-Detail Split Preferences (Tablet side-by-side; Mobile clean drill-down)
@@ -847,6 +846,9 @@ fun SettingsScreen(
                                         )
                                     }
 
+                                    // Transfer Accounts & Keys (Flutter ↔ Native)
+                                    AccountsTransferCard(controller = controller)
+
                                     HorizontalDivider(color = palette.border)
                                     SettingsToggleRow(
                                         title = "Lokal Link LAN Auto-Discovery",
@@ -894,7 +896,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.3.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.4.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,
@@ -994,5 +996,185 @@ private fun <T> SettingsPillChoiceRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AccountsTransferCard(controller: PlayerController) {
+    val palette = LocalLokalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var showPasteDialog by remember { mutableStateOf(false) }
+    var pasteDraft by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    fun handleImport(rawJson: String) {
+        if (rawJson.isBlank()) return
+        busy = true
+        scope.launch {
+            val res = controller.importAccountsBundle(rawJson)
+            busy = false
+            res.onSuccess { r ->
+                statusIsError = false
+                statusMessage = if (r.imported.isEmpty()) {
+                    "Bundle loaded, but no non-empty credentials were found."
+                } else {
+                    "Imported: ${r.imported.joinToString(", ")}"
+                }
+                Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                statusIsError = true
+                statusMessage = err.message ?: "Import failed"
+                Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!text.isNullOrBlank()) handleImport(text)
+            } catch (e: Throwable) {
+                statusIsError = true
+                statusMessage = e.message ?: "Could not read file"
+            }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = controller.exportAccountsBundle()
+                res.onSuccess { json ->
+                    try {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
+                        statusIsError = false
+                        statusMessage = "Exported accounts & keys JSON successfully."
+                        Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
+                    } catch (e: Throwable) {
+                        statusIsError = true
+                        statusMessage = e.message ?: "Could not write file"
+                    }
+                }.onFailure { err ->
+                    statusIsError = true
+                    statusMessage = err.message ?: "Export failed"
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lokalSurface(cornerRadius = LokalRadius.Lg)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Transfer Accounts & Keys (Flutter ↔ Native)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+            Text(
+                "Import ListenBrainz, Last.fm, Spotify, YouTube Music, Kouzu, HTTP add-ons and server credentials from the Flutter app export, or export a bundle from Native.",
+                fontSize = LokalType.Small,
+                color = palette.textSecondary
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                enabled = !busy,
+                onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Import File", fontSize = LokalType.Small, maxLines = 1)
+            }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { showPasteDialog = true },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.ContentPaste, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Paste JSON", fontSize = LokalType.Small, maxLines = 1)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { exportLauncher.launch("lokal-accounts-keys.json") },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Export File", fontSize = LokalType.Small, maxLines = 1)
+            }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    scope.launch {
+                        controller.exportAccountsBundle().onSuccess { json ->
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Lokal Accounts Bundle", json))
+                            statusIsError = false
+                            statusMessage = "Copied accounts & keys JSON to clipboard."
+                            Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Copy JSON", fontSize = LokalType.Small, maxLines = 1)
+            }
+        }
+        statusMessage?.let { msg ->
+            Text(
+                msg,
+                fontSize = LokalType.Small,
+                color = if (statusIsError) palette.danger else palette.accent
+            )
+        }
+    }
+
+    if (showPasteDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteDialog = false },
+            containerColor = palette.surfaceElevated,
+            title = { Text("Paste Accounts & Keys JSON", color = palette.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = pasteDraft,
+                    onValueChange = { pasteDraft = it },
+                    placeholder = { Text("{\"format\":\"lokal-accounts-bundle\",...}") },
+                    minLines = 5,
+                    maxLines = 9,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val json = pasteDraft
+                    pasteDraft = ""
+                    showPasteDialog = false
+                    handleImport(json)
+                }) {
+                    Text("Import", color = palette.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteDialog = false }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
     }
 }

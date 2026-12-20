@@ -429,6 +429,329 @@ pub fn ytm_disconnect(db: &LibraryDb) -> Result<Value, String> {
     Ok(json!({ "connected": false }))
 }
 
+pub fn accounts_export_bundle(db: &LibraryDb) -> Result<Value, String> {
+    let get = |k: &str| db.get_setting(k).ok().flatten().unwrap_or_default();
+    let ytm_raw = get("ytm_cookies_json");
+    let ytm_cookies = if ytm_raw.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str::<Value>(&ytm_raw).unwrap_or_else(|_| Value::String(ytm_raw.clone()))
+    };
+    let addons: Vec<Value> = db
+        .list_http_addons()?
+        .into_iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "label": a.label,
+                "endpoint": a.endpoint,
+                "manifest_url": a.manifest_url,
+                "signing_key": a.signing_key,
+                "enabled": a.enabled,
+            })
+        })
+        .collect();
+    let servers: Vec<Value> = db
+        .list_network_servers()?
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "label": s.label,
+                "protocol": s.protocol,
+                "base_url": s.base_url,
+                "username": s.username,
+                "token": s.token,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "format": "lokal-accounts-bundle",
+        "version": 1,
+        "source": "lokal-native",
+        "exported_at": Utc::now().to_rfc3339(),
+        "accounts": {
+            "listenbrainz": {
+                "token": get("lb_token"),
+                "username": get("lb_username"),
+            },
+            "lastfm": {
+                "api_key": get("lastfm_api_key"),
+                "shared_secret": get("lastfm_shared_secret"),
+                "session_key": get("lastfm_session_key"),
+                "username": get("lastfm_username"),
+            },
+            "spotify": {
+                "cookie": get("spotify_cookie"),
+                "username": get("spotify_username"),
+                "auto_update_playlists": get("spotify_auto_update_playlists") == "true",
+                "sync_likes": get("spotify_sync_likes") == "true",
+            },
+            "ytm": {
+                "cookies": ytm_cookies,
+                "username": get("ytm_username"),
+                "visitor_data": get("ytm_visitor_data"),
+                "client_version": get("ytm_client_version"),
+            }
+        },
+        "sources": {
+            "kouzu_api_key": get("kouzu_api_key"),
+            "kouzu_enabled": get("kouzu_enabled") == "true",
+            "monochrome_enabled": get("monochrome_enabled") == "true",
+            "soundcloud_enabled": get("soundcloud_enabled") != "false",
+            "ytm_catalogue_enabled": get("ytm_catalogue_enabled") != "false",
+            "global_catalogue": get("global_catalogue"),
+            "source_priority": get("source_priority"),
+        },
+        "http_addons": addons,
+        "network_servers": servers,
+    }))
+}
+
+pub fn accounts_import_bundle(db: &LibraryDb, raw_json: &str) -> Result<Value, String> {
+    let data: Value = serde_json::from_str(raw_json.trim())
+        .map_err(|e| format!("Invalid accounts bundle JSON: {e}"))?;
+    let format = data.get("format").and_then(|v| v.as_str()).unwrap_or("");
+    let version = data.get("version").and_then(|v| v.as_i64()).unwrap_or(0);
+    if format != "lokal-accounts-bundle" || version != 1 {
+        return Err("Unsupported bundle format. Expected lokal-accounts-bundle v1.".to_string());
+    }
+
+    let mut imported: Vec<String> = Vec::new();
+    let get_str = |obj: &Value, keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(s) = obj.get(*k).and_then(|v| v.as_str()) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+
+    if let Some(accounts) = data.get("accounts") {
+        // ListenBrainz
+        if let Some(lb) = accounts.get("listenbrainz") {
+            let token = get_str(lb, &["token", "user_token", "userToken"]);
+            let user = get_str(lb, &["username", "user_name"]);
+            if !token.is_empty() {
+                db.set_setting("lb_token", &token)?;
+                db.set_setting("listenbrainz_connected", "true")?;
+                if !user.is_empty() {
+                    db.set_setting("lb_username", &user)?;
+                }
+                imported.push("ListenBrainz".to_string());
+            }
+        }
+        // Last.fm
+        if let Some(lf) = accounts.get("lastfm") {
+            let key = get_str(lf, &["api_key", "apiKey"]);
+            let secret = get_str(lf, &["shared_secret", "sharedSecret", "secret"]);
+            let sk = get_str(lf, &["session_key", "sessionKey", "sk"]);
+            let user = get_str(lf, &["username"]);
+            let mut touched = false;
+            if !key.is_empty() && !secret.is_empty() {
+                db.set_setting("lastfm_api_key", &key)?;
+                db.set_setting("lastfm_shared_secret", &secret)?;
+                touched = true;
+            }
+            if !sk.is_empty() {
+                db.set_setting("lastfm_session_key", &sk)?;
+                db.set_setting("lastfm_connected", "true")?;
+                if !user.is_empty() {
+                    db.set_setting("lastfm_username", &user)?;
+                }
+                touched = true;
+            }
+            if touched {
+                imported.push("Last.fm".to_string());
+            }
+        }
+        // Spotify
+        if let Some(sp) = accounts.get("spotify") {
+            let cookie = get_str(sp, &["cookie", "session_cookie", "sessionCookie"]);
+            let user = get_str(sp, &["username"]);
+            if !cookie.is_empty() {
+                db.set_setting("spotify_cookie", &cookie)?;
+                db.set_setting("spotify_connected", "true")?;
+                if !user.is_empty() {
+                    db.set_setting("spotify_username", &user)?;
+                }
+                if let Some(v) = sp.get("auto_update_playlists").and_then(|x| x.as_bool()) {
+                    db.set_setting("spotify_auto_update_playlists", if v { "true" } else { "false" })?;
+                }
+                if let Some(v) = sp.get("sync_likes").and_then(|x| x.as_bool()) {
+                    db.set_setting("spotify_sync_likes", if v { "true" } else { "false" })?;
+                }
+                imported.push("Spotify".to_string());
+            }
+        }
+        // YouTube Music
+        if let Some(ytm) = accounts.get("ytm").or_else(|| accounts.get("youtube_music")) {
+            let cookies_str = match ytm.get("cookies").or_else(|| ytm.get("cookies_json")) {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(Value::Object(map)) if !map.is_empty() => {
+                    serde_json::to_string(map).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            if !cookies_str.is_empty() {
+                db.set_setting("ytm_cookies_json", &cookies_str)?;
+                db.set_setting("ytm_connected", "true")?;
+                let user = get_str(ytm, &["username"]);
+                let vd = get_str(ytm, &["visitor_data", "visitorData"]);
+                let cv = get_str(ytm, &["client_version", "clientVersion"]);
+                if !user.is_empty() {
+                    db.set_setting("ytm_username", &user)?;
+                }
+                if !vd.is_empty() {
+                    db.set_setting("ytm_visitor_data", &vd)?;
+                }
+                if !cv.is_empty() {
+                    db.set_setting("ytm_client_version", &cv)?;
+                }
+                imported.push("YouTube Music".to_string());
+            }
+        }
+    }
+
+    if let Some(src) = data.get("sources") {
+        let kouzu_key = get_str(src, &["kouzu_api_key", "kouzuApiKey"]);
+        if !kouzu_key.is_empty() {
+            db.set_setting("kouzu_api_key", &kouzu_key)?;
+            let enabled = src.get("kouzu_enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            db.set_setting("kouzu_enabled", if enabled { "true" } else { "false" })?;
+            imported.push("Kouzu".to_string());
+        }
+        for (field, key) in [
+            ("monochrome_enabled", "monochrome_enabled"),
+            ("soundcloud_enabled", "soundcloud_enabled"),
+            ("ytm_catalogue_enabled", "ytm_catalogue_enabled"),
+        ] {
+            if let Some(v) = src.get(field).and_then(|x| x.as_bool()) {
+                db.set_setting(key, if v { "true" } else { "false" })?;
+            }
+        }
+        let global_cat = get_str(src, &["global_catalogue", "globalCatalogue"]);
+        if !global_cat.is_empty() {
+            db.set_setting("global_catalogue", &global_cat)?;
+        }
+        if let Some(prio) = src.get("source_priority").or_else(|| src.get("sourcePriority")) {
+            match prio {
+                Value::String(s) if !s.trim().is_empty() => {
+                    db.set_setting("source_priority", s.trim())?;
+                }
+                Value::Array(arr) => {
+                    let joined: Vec<String> = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !joined.is_empty() {
+                        db.set_setting("source_priority", &joined.join(","))?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // HTTP add-ons
+    if let Some(arr) = data.get("http_addons").and_then(|v| v.as_array()) {
+        let now = Utc::now().timestamp_millis();
+        let mut addon_count = 0usize;
+        for item in arr {
+            let endpoint = get_str(item, &["endpoint", "url"]);
+            if endpoint.is_empty() {
+                continue;
+            }
+            let id = {
+                let raw = get_str(item, &["id"]);
+                if raw.is_empty() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    raw
+                }
+            };
+            let label = {
+                let raw = get_str(item, &["label", "name"]);
+                if raw.is_empty() { "HTTP Add-on".to_string() } else { raw }
+            };
+            let manifest_url = {
+                let raw = get_str(item, &["manifest_url", "manifestUrl"]);
+                if raw.is_empty() { None } else { Some(raw) }
+            };
+            let signing_key = get_str(item, &["signing_key", "signingKey"]);
+            let enabled = item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let rec = crate::db::HttpAddonRecord {
+                id,
+                label,
+                endpoint,
+                manifest_url,
+                signing_key,
+                enabled,
+                created_at: now,
+            };
+            if db.upsert_http_addon(&rec).is_ok() {
+                addon_count += 1;
+            }
+        }
+        if addon_count > 0 {
+            imported.push(format!("{addon_count} HTTP add-on{}", if addon_count == 1 { "" } else { "s" }));
+        }
+    }
+
+    // Network servers
+    if let Some(arr) = data.get("network_servers").and_then(|v| v.as_array()) {
+        let now = Utc::now().timestamp_millis();
+        let mut srv_count = 0usize;
+        for item in arr {
+            let base_url = get_str(item, &["base_url", "baseUrl", "url"]);
+            let protocol = get_str(item, &["protocol"]);
+            if base_url.is_empty() || protocol.is_empty() {
+                continue;
+            }
+            let id = {
+                let raw = get_str(item, &["id"]);
+                if raw.is_empty() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    raw
+                }
+            };
+            let label = {
+                let raw = get_str(item, &["label", "name"]);
+                if raw.is_empty() { protocol.clone() } else { raw }
+            };
+            let username = get_str(item, &["username"]);
+            let token = get_str(item, &["token", "secret", "password"]);
+            let rec = crate::db::NetworkServerRecord {
+                id,
+                label,
+                protocol,
+                base_url,
+                username,
+                has_credentials: !token.is_empty(),
+                token,
+                last_synced_at: None,
+                track_count: 0,
+                created_at: now,
+            };
+            if db.upsert_network_server(&rec).is_ok() {
+                srv_count += 1;
+            }
+        }
+        if srv_count > 0 {
+            imported.push(format!("{srv_count} network server{}", if srv_count == 1 { "" } else { "s" }));
+        }
+    }
+
+    let count = imported.len();
+    Ok(json!({ "imported": imported, "count": count }))
+}
+
 // --- Combined Scrobble ---
 
 pub fn scrobble_event(
@@ -654,5 +977,56 @@ mod tests {
             hmac_sha256_hex(b"key", b"The quick brown fox jumps over the lazy dog"),
             "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
         );
+    }
+
+    #[test]
+    fn accounts_bundle_roundtrip_and_flutter_aliases() {
+        let src = LibraryDb::open(":memory:").unwrap();
+        src.set_setting("lb_token", "lb-tok-1").unwrap();
+        src.set_setting("lb_username", "alice").unwrap();
+        save_lastfm_api_keys(&src, "lf-key", "lf-sec").unwrap();
+        src.set_setting("lastfm_session_key", "lf-sk").unwrap();
+        src.set_setting("lastfm_username", "alice_fm").unwrap();
+        spotify_save_session(&src, "sp_dc=xyz", Some("alice_sp"), Some(true), Some(true)).unwrap();
+        ytm_save_session(&src, r#"{"SAPISID":"abc"}"#, Some("vd1"), Some("1.2"), Some("Alice YT")).unwrap();
+        src.set_setting("kouzu_api_key", "kz-secret").unwrap();
+        src.set_setting("kouzu_enabled", "true").unwrap();
+
+        let bundle = accounts_export_bundle(&src).unwrap();
+        let raw = serde_json::to_string(&bundle).unwrap();
+
+        let dst = LibraryDb::open(":memory:").unwrap();
+        let res = accounts_import_bundle(&dst, &raw).unwrap();
+        assert_eq!(res["count"], 5);
+        let st = accounts_status(&dst).unwrap();
+        assert!(st.listenbrainz_connected);
+        assert_eq!(st.listenbrainz_username, "alice");
+        assert!(st.lastfm_connected);
+        assert!(st.lastfm_has_api_keys);
+        assert_eq!(st.lastfm_username, "alice_fm");
+        assert!(st.spotify_connected);
+        assert_eq!(st.spotify_username, "alice_sp");
+        assert!(st.ytm_connected);
+        assert_eq!(st.ytm_username, "Alice YT");
+        assert_eq!(dst.get_setting("kouzu_api_key").unwrap().as_deref(), Some("kz-secret"));
+
+        // Flutter-shaped bundle with alias keys
+        let flutter_json = json!({
+            "format": "lokal-accounts-bundle",
+            "version": 1,
+            "accounts": {
+                "listenbrainz": { "user_token": "fl-lb", "username": "bob" },
+                "ytm": { "cookies": { "SAPISID": "s1" }, "visitorData": "vd2" }
+            },
+            "sources": { "kouzuApiKey": "fl-kz", "kouzu_enabled": true },
+            "http_addons": [{ "name": "My Addon", "url": "https://addon.example.com", "signingKey": "sig" }],
+            "network_servers": [{ "name": "Home NAS", "protocol": "subsonic", "baseUrl": "https://nas.local", "username": "u", "secret": "p" }]
+        }).to_string();
+        let dst2 = LibraryDb::open(":memory:").unwrap();
+        let res2 = accounts_import_bundle(&dst2, &flutter_json).unwrap();
+        assert_eq!(res2["count"], 5);
+        assert_eq!(dst2.list_http_addons().unwrap().len(), 1);
+        assert_eq!(dst2.list_network_servers().unwrap().len(), 1);
+        assert_eq!(dst2.get_setting("lb_token").unwrap().as_deref(), Some("fl-lb"));
     }
 }

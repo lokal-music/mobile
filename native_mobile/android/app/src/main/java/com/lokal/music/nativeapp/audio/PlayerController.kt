@@ -54,6 +54,7 @@ data class LokalUiState(
     val smartMixes: List<SmartMix> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val recap: RecapStats = RecapStats(0, 0.0, 0, 0, emptyList(), emptyList(), List(24) { 0 }),
+    val recapSummary: RecapSummary = RecapSummary(),
     val isScanning: Boolean = false,
     val scanStatus: String? = null,
 
@@ -123,6 +124,8 @@ data class LokalUiState(
 
     // Connected Accounts & YouTube Music / InnerTubeX Preferences
     val profileName: String = "Listener",
+    val profileAvatarPath: String? = null,
+    val savedOnlineAlbums: List<OnlineCatalogueAlbum> = emptyList(),
     val spotifyConnected: Boolean = false,
     val spotifyUsername: String = "",
     val youtubeMusicConnected: Boolean = false,
@@ -365,6 +368,8 @@ class PlayerController(
             val savedFollowedArtists = core.getSetting("followed_artists").orEmpty()
                 .split("||").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val savedProfileName = core.getSetting("profile_name")?.takeIf { it.isNotBlank() } ?: "Listener"
+            val savedProfileAvatar = core.getSetting("profile_avatar_path")?.takeIf { it.isNotBlank() && File(it).exists() }
+            val savedOnlineAlbums = parseSavedOnlineAlbums(core.getSetting("saved_online_albums_json"))
             val accountsStatus = core.accountsStatus()
             val onlineSourceConfig = core.sourcesGetConfig()
             val httpAddons = core.httpAddonsList()
@@ -383,6 +388,7 @@ class PlayerController(
             val mixes = core.smartMixes()
             val playlists = core.listPlaylists()
             val recap = core.recapStats()
+            val recapSummary = core.recapSummary()
             val sysVol = readSystemVolumeFraction()
 
             _state.update {
@@ -416,6 +422,8 @@ class PlayerController(
                     hiddenDiscoveryShelves = savedHiddenDiscovery,
                     followedArtists = savedFollowedArtists,
                     profileName = savedProfileName,
+                    profileAvatarPath = savedProfileAvatar,
+                    savedOnlineAlbums = savedOnlineAlbums,
                     accountsStatus = accountsStatus,
                     onlineSourceConfig = onlineSourceConfig,
                     httpAddons = httpAddons,
@@ -442,7 +450,8 @@ class PlayerController(
                     recentlyPlayed = recent,
                     smartMixes = mixes,
                     playlists = playlists,
-                    recap = recap
+                    recap = recap,
+                    recapSummary = recapSummary
                 )
             }
             if (linkAuto) {
@@ -466,10 +475,18 @@ class PlayerController(
         }
     }
 
+    private fun isEffectivelyPlaying(player: Player): Boolean =
+        player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _state.update { it.copy(isPlaying = isPlaying) }
+                val effective = isPlaying || isEffectivelyPlaying(player)
+                _state.update { it.copy(isPlaying = effective) }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                _state.update { it.copy(isPlaying = isEffectivelyPlaying(player)) }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -507,7 +524,9 @@ class PlayerController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     val dur = player.duration.takeIf { it > 0 } ?: _state.value.currentTrack?.durationMs ?: 0L
-                    _state.update { it.copy(durationMs = dur) }
+                    _state.update { it.copy(durationMs = dur, isPlaying = isEffectivelyPlaying(player)) }
+                } else if (playbackState == Player.STATE_BUFFERING) {
+                    _state.update { it.copy(isPlaying = isEffectivelyPlaying(player)) }
                 } else if (playbackState == Player.STATE_ENDED &&
                     _state.value.shuffleEnabled &&
                     _state.value.repeatMode == RepeatMode.ALL &&
@@ -673,15 +692,51 @@ class PlayerController(
         }
     }
 
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String, onDone: (List<Track>) -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            core.removeTrackFromPlaylist(playlistId, trackId)
+            val updatedPlaylists = core.listPlaylists()
+            val updatedTracks = core.playlistTracks(playlistId)
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(playlists = updatedPlaylists) }
+                onDone(updatedTracks)
+            }
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            core.renamePlaylist(playlistId, clean)
+            val updatedPlaylists = core.listPlaylists()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(playlists = updatedPlaylists) }
+            }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        scope.launch(Dispatchers.IO) {
+            core.deletePlaylist(playlistId)
+            val updatedPlaylists = core.listPlaylists()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(playlists = updatedPlaylists) }
+            }
+        }
+    }
+
     private fun refreshLibraryDerived() {
         val recent = core.recentlyPlayed()
         val mixes = core.smartMixes()
         val recap = core.recapStats()
+        val recapSummary = core.recapSummary()
         _state.update {
             it.copy(
                 recentlyPlayed = recent,
                 smartMixes = mixes,
-                recap = recap
+                recap = recap,
+                recapSummary = recapSummary
             )
         }
     }
@@ -1651,6 +1706,160 @@ class PlayerController(
         val clean = name.trim().ifBlank { "Listener" }
         _state.update { it.copy(profileName = clean) }
         scope.launch(Dispatchers.IO) { core.setSetting("profile_name", clean) }
+    }
+
+    fun updateProfile(name: String, avatarPath: String?) {
+        val clean = name.trim().ifBlank { "Listener" }
+        _state.update { it.copy(profileName = clean, profileAvatarPath = avatarPath) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("profile_name", clean)
+            core.setSetting("profile_avatar_path", avatarPath.orEmpty())
+        }
+    }
+
+    suspend fun exportAccountsBundle(): Result<String> = withContext(Dispatchers.IO) {
+        core.accountsExportBundle()
+    }
+
+    suspend fun importAccountsBundle(bundleJson: String): Result<AccountTransferResult> = withContext(Dispatchers.IO) {
+        val res = core.accountsImportBundle(bundleJson)
+        if (res.isSuccess) {
+            val accountsStatus = core.accountsStatus()
+            val onlineSourceConfig = core.sourcesGetConfig()
+            val httpAddons = core.httpAddonsList()
+            val networkServers = core.networkServersList()
+            _state.update {
+                it.copy(
+                    accountsStatus = accountsStatus,
+                    onlineSourceConfig = onlineSourceConfig,
+                    httpAddons = httpAddons,
+                    networkServers = networkServers,
+                    spotifyConnected = accountsStatus.spotifyConnected,
+                    spotifyUsername = accountsStatus.spotifyUsername,
+                    youtubeMusicConnected = accountsStatus.ytmConnected,
+                    youtubeMusicUsername = accountsStatus.ytmUsername,
+                    lastFmConnected = accountsStatus.lastfmConnected,
+                    lastFmUsername = accountsStatus.lastfmUsername,
+                    listenBrainzConnected = accountsStatus.listenbrainzConnected,
+                    listenBrainzUsername = accountsStatus.listenbrainzUsername
+                )
+            }
+        }
+        res
+    }
+
+    suspend fun fetchOnlineArtistPage(
+        artist: String,
+        knownTitles: List<String> = emptyList(),
+        appleArtistId: String? = null,
+        refresh: Boolean = false
+    ): Result<OnlineArtistPage> = withContext(Dispatchers.IO) {
+        core.fetchOnlineArtistPage(artist, knownTitles, appleArtistId, refresh)
+    }
+
+    suspend fun fetchOnlineAlbumPage(
+        title: String,
+        artist: String,
+        collectionId: String? = null,
+        refresh: Boolean = false
+    ): Result<OnlineAlbumPage> = withContext(Dispatchers.IO) {
+        core.fetchOnlineAlbumPage(title, artist, collectionId, refresh)
+    }
+
+    suspend fun playOnlineCatalogueTrack(
+        title: String,
+        artist: String,
+        album: String,
+        artworkUrl: String?,
+        durationMs: Long,
+        previewUrl: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val query = "$artist $title".trim()
+        val search = core.onlineSearchAll(query, limit = 8)
+        val match = search.tracks.firstOrNull {
+            it.title.equals(title, ignoreCase = true)
+        } ?: search.tracks.firstOrNull()
+        if (match != null) {
+            withContext(Dispatchers.Main) { playOnlineTrack(match) }
+            return@withContext true
+        }
+        if (!previewUrl.isNullOrBlank()) {
+            val preview = Track(
+                id = "preview:${artist.lowercase()}:${title.lowercase()}",
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = if (durationMs > 0) durationMs else 30_000L,
+                uri = previewUrl,
+                artworkUri = artworkUrl,
+                codec = "aac",
+                qualityTier = "Preview",
+                isRemoteStream = true
+            )
+            withContext(Dispatchers.Main) { playQueue(listOf(preview), 0, source = "Online Preview") }
+            return@withContext true
+        }
+        false
+    }
+
+    fun isAlbumSavedOnline(title: String, artist: String): Boolean {
+        return _state.value.savedOnlineAlbums.any {
+            it.title.equals(title, ignoreCase = true) && it.artist.equals(artist, ignoreCase = true)
+        }
+    }
+
+    fun toggleSaveOnlineAlbum(album: OnlineCatalogueAlbum) {
+        val current = _state.value.savedOnlineAlbums.toMutableList()
+        val idx = current.indexOfFirst {
+            it.title.equals(album.title, ignoreCase = true) && it.artist.equals(album.artist, ignoreCase = true)
+        }
+        if (idx >= 0) current.removeAt(idx) else current.add(0, album)
+        _state.update { it.copy(savedOnlineAlbums = current) }
+        scope.launch(Dispatchers.IO) {
+            val arr = JSONArray()
+            current.forEach { a ->
+                arr.put(
+                    JSONObject()
+                        .put("id", a.id)
+                        .put("title", a.title)
+                        .put("artist", a.artist)
+                        .put("artwork_url", a.artworkUrl)
+                        .put("release_date", a.releaseDate ?: JSONObject.NULL)
+                        .put("year", a.year ?: JSONObject.NULL)
+                        .put("track_count", a.trackCount ?: JSONObject.NULL)
+                        .put("kind", a.kind)
+                        .put("url", a.url)
+                )
+            }
+            core.setSetting("saved_online_albums_json", arr.toString())
+        }
+    }
+
+    private fun parseSavedOnlineAlbums(raw: String?): List<OnlineCatalogueAlbum> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        OnlineCatalogueAlbum(
+                            id = o.optString("id"),
+                            title = o.optString("title"),
+                            artist = o.optString("artist"),
+                            artworkUrl = o.optString("artwork_url"),
+                            releaseDate = if (o.isNull("release_date")) null else o.optString("release_date"),
+                            year = if (o.isNull("year")) null else o.optInt("year"),
+                            trackCount = if (o.isNull("track_count")) null else o.optInt("track_count"),
+                            kind = o.optString("kind", "album"),
+                            url = o.optString("url", "")
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     fun toggleDiscoveryProvider(providerId: String) {

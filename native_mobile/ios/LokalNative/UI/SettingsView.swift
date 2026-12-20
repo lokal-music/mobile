@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) private var dismiss
     @State private var showSourcesSheet: Bool = false
 
     var body: some View {
@@ -10,16 +11,23 @@ struct SettingsView: View {
         let maxHour = max(1, Int(app.recap.hourlyClock.max() ?? 1))
         let maxArtistPlays = max(UInt64(1), app.recap.topArtists.map { $0.playCount }.max() ?? 1)
 
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Recap & Settings")
-                        .font(.system(size: 30, weight: .bold))
-                        .foregroundColor(.white)
-                    Text("Local SQLite Analytics · Visual Theme · Audio")
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                LokalGlassCircleButton(systemName: "chevron.down", iconSize: 17) {
+                    dismiss()
                 }
+                Text("Settings")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundColor(.white)
+                Spacer()
+            }
+            .frame(height: 44)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
 
                 // Visual Listening Recap Card (Total Plays, Minutes, Artists, Ranked Bars & 24h Clock)
                 VStack(alignment: .leading, spacing: 14) {
@@ -283,7 +291,7 @@ struct SettingsView: View {
 
                 // About
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Lokal Native 3.3.0")
+                    Text("Lokal Native 3.4.0")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")
@@ -298,8 +306,9 @@ struct SettingsView: View {
                 .obsidianCard(cornerRadius: 20, fill: cardFill)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 8)
             .padding(.bottom, 165)
+            }
         }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
         .sheet(isPresented: $showSourcesSheet) {

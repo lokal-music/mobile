@@ -543,17 +543,17 @@ struct NowPlayingSheet: View {
 
     private func unboxedVolumeBar() -> some View {
         let clamped = max(0.0, min(1.0, Double(app.volume)))
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             GeometryReader { geo in
                 let w = max(1, geo.size.width)
-                let thumb: CGFloat = 11
+                let thumb: CGFloat = 9
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(Color.white.opacity(0.22))
-                        .frame(height: 4)
+                        .frame(height: 3)
                     Capsule()
                         .fill(Color.white.opacity(0.92))
-                        .frame(width: w * clamped, height: 4)
+                        .frame(width: w * clamped, height: 3)
                     Circle()
                         .fill(Color.white)
                         .frame(width: thumb, height: thumb)
@@ -583,12 +583,14 @@ struct NowPlayingSheet: View {
                 }
             } label: {
                 Image(systemName: app.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 14))
+                    .font(.system(size: 13))
                     .foregroundColor(Color.white.opacity(0.80))
-                    .frame(width: 24, height: 24)
+                    .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
         }
+        .frame(maxWidth: 205)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private func footerPillStrip(accent: Color) -> some View {
@@ -822,23 +824,39 @@ struct NowPlayingSheet: View {
         let currentFrac = isDraggingSlider ? dragFraction : min(1.0, max(0.0, Double(app.positionMs) / Double(dur)))
 
         VStack(spacing: 6) {
-            Slider(
-                value: Binding(
-                    get: { currentFrac },
-                    set: { newVal in
-                        isDraggingSlider = true
-                        dragFraction = newVal
-                    }
-                ),
-                in: 0...1,
-                onEditingChanged: { editing in
-                    if !editing {
-                        app.seek(to: Int64(dragFraction * Double(dur)))
-                        isDraggingSlider = false
-                    }
+            // Fixed-height custom scrubber so tapping/dragging NEVER shifts UI elements
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let thumb: CGFloat = isDraggingSlider ? 13 : 10
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.24))
+                        .frame(height: 3)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: w * currentFrac, height: 3)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: thumb, height: thumb)
+                        .offset(x: max(0, (w - thumb) * currentFrac))
                 }
-            )
-            .tint(.white)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let frac = max(0.0, min(1.0, Double(value.location.x / w)))
+                            isDraggingSlider = true
+                            dragFraction = frac
+                        }
+                        .onEnded { value in
+                            let frac = max(0.0, min(1.0, Double(value.location.x / w)))
+                            app.seek(to: Int64(frac * Double(dur)))
+                            isDraggingSlider = false
+                        }
+                )
+            }
+            .frame(height: 30)
 
             HStack {
                 Text(formatTimeMs(Int64(currentFrac * Double(dur))))

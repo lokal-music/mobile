@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod cast_dlna;
+pub mod catalogue;
 pub mod db;
 pub mod eq;
 pub mod ffi;
@@ -231,6 +232,23 @@ impl LokalCore {
                 let tracks = self.db.lock().playlist_tracks(playlist_id)?;
                 Ok(serde_json::to_value(tracks).map_err(|e| e.to_string())?)
             }
+            "remove_track_from_playlist" => {
+                let playlist_id = require_str(payload, "playlist_id")?;
+                let track_id = require_str(payload, "track_id")?;
+                self.db.lock().remove_track_from_playlist(playlist_id, track_id)?;
+                Ok(json!({ "removed": true }))
+            }
+            "rename_playlist" => {
+                let playlist_id = require_str(payload, "playlist_id")?;
+                let name = require_str(payload, "name")?;
+                self.db.lock().rename_playlist(playlist_id, name)?;
+                Ok(json!({ "renamed": true }))
+            }
+            "delete_playlist" => {
+                let playlist_id = require_str(payload, "playlist_id")?;
+                self.db.lock().delete_playlist(playlist_id)?;
+                Ok(json!({ "deleted": true }))
+            }
 
             // --- Settings ---
             "get_setting" => {
@@ -285,6 +303,14 @@ impl LokalCore {
                     .unwrap_or(5) as usize;
                 let stats = compute_recap(&self.db.lock(), top_limit)?;
                 Ok(serde_json::to_value(stats).map_err(|e| e.to_string())?)
+            }
+            "recap_summary" => {
+                let top_limit = payload
+                    .get("top_limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(5) as usize;
+                let summary = recap::compute_recap_summary(&self.db.lock(), top_limit)?;
+                Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
             }
 
             // --- Lyrics ---
@@ -427,6 +453,66 @@ impl LokalCore {
             "accounts_status" => {
                 let st = accounts::accounts_status(&self.db.lock())?;
                 serde_json::to_value(st).map_err(|e| e.to_string())
+            }
+            "accounts_export_bundle" => accounts::accounts_export_bundle(&self.db.lock()),
+            "accounts_import_bundle" => {
+                let raw = require_str(payload, "bundle_json")?;
+                accounts::accounts_import_bundle(&self.db.lock(), raw)
+            }
+            "fetch_apple_artist_visuals" => {
+                let artist_name = require_str(payload, "artist")?;
+                let known_titles: Vec<String> = payload
+                    .get("known_titles")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let force_refresh = payload
+                    .get("refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let vis = catalogue::fetch_apple_artist_visuals(
+                    &self.db.lock(),
+                    artist_name,
+                    &known_titles,
+                    force_refresh,
+                )?;
+                serde_json::to_value(vis).map_err(|e| e.to_string())
+            }
+            "fetch_online_artist_page" => {
+                let artist_name = require_str(payload, "artist")?;
+                let apple_artist_id = payload.get("apple_artist_id").and_then(|v| v.as_str());
+                let known_titles: Vec<String> = payload
+                    .get("known_titles")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let force_refresh = payload
+                    .get("refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let page = catalogue::fetch_online_artist_page(
+                    &self.db.lock(),
+                    artist_name,
+                    apple_artist_id,
+                    &known_titles,
+                    force_refresh,
+                )?;
+                serde_json::to_value(page).map_err(|e| e.to_string())
+            }
+            "fetch_online_album_page" => {
+                let title = require_str(payload, "title")?;
+                let artist = payload.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+                let collection_id = payload.get("collection_id").and_then(|v| v.as_str());
+                let force_refresh = payload
+                    .get("refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let page = catalogue::fetch_online_album_page(
+                    &self.db.lock(),
+                    title,
+                    artist,
+                    collection_id,
+                    force_refresh,
+                )?;
+                serde_json::to_value(page).map_err(|e| e.to_string())
             }
             "lb_connect" => {
                 let token = require_str(payload, "token")?;

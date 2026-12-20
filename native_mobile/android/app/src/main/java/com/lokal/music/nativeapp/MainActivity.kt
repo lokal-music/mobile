@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.model.DetailDestination
 import com.lokal.music.nativeapp.model.HomeMode
 import com.lokal.music.nativeapp.model.LayoutMode
 import com.lokal.music.nativeapp.model.PrimaryTab
@@ -123,7 +124,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
     val isTablet = when (state.layoutMode) {
         LayoutMode.TABLET -> true
         LayoutMode.MOBILE -> false
-        LayoutMode.ADAPTIVE -> config.screenWidthDp >= 768
+        LayoutMode.ADAPTIVE -> config.smallestScreenWidthDp >= 600
     }
 
     var currentTab by remember { mutableStateOf(PrimaryTab.HOME) }
@@ -133,7 +134,16 @@ private fun LokalNativeRoot(controller: PlayerController) {
     var nowPlayingExpanded by remember { mutableStateOf(false) }
     var pendingLibraryAlbum by remember { mutableStateOf<String?>(null) }
     var pendingLibraryArtist by remember { mutableStateOf<String?>(null) }
+    var detailStack by remember { mutableStateOf<List<DetailDestination>>(emptyList()) }
     var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
+
+    fun pushDetail(dest: DetailDestination) {
+        detailStack = detailStack + dest
+    }
+
+    fun popDetail() {
+        if (detailStack.isNotEmpty()) detailStack = detailStack.dropLast(1)
+    }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -159,6 +169,9 @@ private fun LokalNativeRoot(controller: PlayerController) {
 
     BackHandler(enabled = settingsOpen && !nowPlayingExpanded) {
         settingsOpen = false
+    }
+    BackHandler(enabled = detailStack.isNotEmpty() && !settingsOpen && !nowPlayingExpanded) {
+        popDetail()
     }
 
     val hazeState = rememberHazeState()
@@ -234,6 +247,15 @@ private fun LokalNativeRoot(controller: PlayerController) {
                         onScanLibrary = { requestScanWithPermission() },
                         onClose = { settingsOpen = false }
                     )
+                } else if (detailStack.isNotEmpty()) {
+                    MusicDetailScreen(
+                        destination = detailStack.last(),
+                        state = state,
+                        controller = controller,
+                        onBack = { popDetail() },
+                        onNavigate = { pushDetail(it) },
+                        onAddToPlaylist = { trackForAddToPlaylist = it }
+                    )
                 } else {
                     Crossfade(
                         targetState = currentTab,
@@ -254,9 +276,16 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 onAddToQueue = { controller.addToQueue(it) },
                                 onAddToPlaylist = { trackForAddToPlaylist = it },
                                 onOpenAlbum = { albumName ->
-                                    pendingLibraryAlbum = albumName
-                                    pendingLibraryArtist = null
-                                    currentTab = PrimaryTab.LIBRARY
+                                    val match = state.tracks.firstOrNull { it.album.equals(albumName, ignoreCase = true) }
+                                    pushDetail(
+                                        DetailDestination.Album(
+                                            title = match?.album ?: albumName,
+                                            artist = match?.artist.orEmpty(),
+                                            year = match?.year ?: 0,
+                                            artworkUrl = match?.artworkUri,
+                                            initialOnline = true
+                                        )
+                                    )
                                 },
                                 onToggleDiscoveryProvider = { controller.toggleDiscoveryProvider(it) },
                                 onToggleDiscoveryShelf = { controller.toggleDiscoveryShelf(it) },
@@ -277,7 +306,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 },
                                 onScanLibrary = { requestScanWithPermission() },
                                 onOpenSettings = { openSettings(SettingsCategory.LIBRARY) },
-                                onAddToPlaylist = { trackForAddToPlaylist = it }
+                                onAddToPlaylist = { trackForAddToPlaylist = it },
+                                onOpenDetail = { pushDetail(it) }
                             )
 
                             PrimaryTab.SEARCH -> SearchScreen(
@@ -288,15 +318,24 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 onOpenSources = { openSettings(SettingsCategory.SOURCES) },
                                 onAddToPlaylist = { trackForAddToPlaylist = it },
                                 onViewAlbum = { albumName ->
-                                    pendingLibraryAlbum = albumName
-                                    currentTab = PrimaryTab.LIBRARY
+                                    val match = state.tracks.firstOrNull { it.album.equals(albumName, ignoreCase = true) }
+                                    pushDetail(
+                                        DetailDestination.Album(
+                                            title = match?.album ?: albumName,
+                                            artist = match?.artist.orEmpty(),
+                                            year = match?.year ?: 0,
+                                            artworkUrl = match?.artworkUri,
+                                            initialOnline = true
+                                        )
+                                    )
                                 }
                             )
 
                             PrimaryTab.YOU -> YouRecapScreen(
                                 state = state,
                                 controller = controller,
-                                onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) }
+                                onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) },
+                                onOpenAccounts = { openSettings(SettingsCategory.ACCOUNTS) }
                             )
                         }
                     }
@@ -326,6 +365,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 nowPlayingExpanded = nowPlayingExpanded,
                 onSelectTab = {
                     settingsOpen = false
+                    detailStack = emptyList()
                     currentTab = it
                 },
                 onTogglePlayPause = { controller.togglePlayPause() },
@@ -415,16 +455,21 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     onNavigateToAlbum = { albumName ->
                         nowPlayingExpanded = false
                         settingsOpen = false
-                        pendingLibraryAlbum = albumName
-                        pendingLibraryArtist = null
-                        currentTab = PrimaryTab.LIBRARY
+                        val match = state.tracks.firstOrNull { it.album.equals(albumName, ignoreCase = true) }
+                        pushDetail(
+                            DetailDestination.Album(
+                                title = match?.album ?: albumName,
+                                artist = match?.artist ?: state.currentTrack?.artist.orEmpty(),
+                                year = match?.year ?: 0,
+                                artworkUrl = match?.artworkUri ?: state.currentTrack?.artworkUri,
+                                initialOnline = true
+                            )
+                        )
                     },
                     onNavigateToArtist = { artistName ->
                         nowPlayingExpanded = false
                         settingsOpen = false
-                        pendingLibraryArtist = artistName
-                        pendingLibraryAlbum = null
-                        currentTab = PrimaryTab.LIBRARY
+                        pushDetail(DetailDestination.Artist(name = artistName, initialOnline = true))
                     },
                     onAddToPlaylist = { trackForAddToPlaylist = it },
                     onOpenLinkTab = {

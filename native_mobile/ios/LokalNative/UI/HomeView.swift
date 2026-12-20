@@ -4,6 +4,7 @@ struct HomeView: View {
     @EnvironmentObject var app: AppState
     let onOpenDevices: () -> Void
     let onOpenRecap: () -> Void
+    var onOpenSettings: () -> Void = {}
     @State private var showImporter = false
 
     private var greeting: String {
@@ -28,37 +29,14 @@ struct HomeView: View {
 
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
-                // Editorial Header + Quick Scan + Live Lokal Link Pill
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 5) {
+                // 1:1 Flutter Clean Home Header
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
                         Text(greeting)
-                            .font(.system(size: 30, weight: .bold))
+                            .font(.system(size: 28, weight: .heavy))
                             .foregroundColor(.white)
-                        Text(losslessCount > 0 ? "\(app.tracks.count) songs · \(losslessCount) lossless" : "\(app.tracks.count) local songs")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color(red: 0.60, green: 0.62, blue: 0.70))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(cardFill)
-                            .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
-                            .clipShape(Capsule())
-                    }
-                    Spacer()
-
-                    HStack(spacing: 8) {
-                        Button {
-                            app.scanDocumentsLibrary()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(app.isScanning ? accent : Color(red: 0.65, green: 0.67, blue: 0.75))
-                                .frame(width: 36, height: 36)
-                                .background(cardFill)
-                                .overlay(Circle().stroke(Color.white.opacity(0.09), lineWidth: 1))
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-
+                            .lineLimit(1)
+                        Spacer()
                         Button(action: onOpenDevices) {
                             HStack(spacing: 6) {
                                 Circle()
@@ -76,7 +54,10 @@ struct HomeView: View {
                             .liquidGlass(cornerRadius: 20, highlight: desktopConnected ? .green : (desktopDiscovered ? accent : nil))
                         }
                         .buttonStyle(.plain)
+
+                        LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
                     }
+                    .frame(height: 44)
                 }
 
                 // Onboarding OR Hero "Continue Listening / Smart Shuffle All" Banner Card

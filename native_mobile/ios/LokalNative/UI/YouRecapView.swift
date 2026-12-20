@@ -1,171 +1,295 @@
 import SwiftUI
 
+/// 1:1 port of Flutter's `KonnektedYou` (`konnekted_you.dart`), keeping the top-right
+/// Settings wheel and omitting Flutter's bottom More/Settings links as requested.
 struct YouRecapView: View {
     @EnvironmentObject var app: AppState
     var onOpenDevices: () -> Void = {}
     var onOpenSettings: () -> Void = {}
+
+    private enum Period: String, CaseIterable, Identifiable {
+        case week = "Week"
+        case month = "Month"
+        case year = "Year"
+        var id: String { rawValue }
+    }
+
+    @State private var statsPeriod: Period = .week
     @State private var showSourcesSheet: Bool = false
+    @State private var showEditProfile: Bool = false
+    @State private var nameDraft: String = ""
+    @State private var showHistorySheet: Bool = false
+    @State private var showMilestonesSheet: Bool = false
+    @State private var storyPeriod: Period? = nil
+
+    private var displayName: String {
+        if !app.profileName.isEmpty && app.profileName != "Listener" { return app.profileName }
+        if !app.accountsStatus.lastfmUsername.isEmpty { return app.accountsStatus.lastfmUsername }
+        if !app.accountsStatus.listenbrainzUsername.isEmpty { return app.accountsStatus.listenbrainzUsername }
+        return "You"
+    }
+
+    private func stats(for period: Period) -> RecapStats {
+        switch period {
+        case .week: return app.recapSummary.week
+        case .month: return app.recapSummary.month
+        case .year: return app.recapSummary.year
+        }
+    }
+
+    private func formatHour(_ hour: Int?) -> String {
+        guard let hour else { return "—" }
+        let h12 = hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour)
+        return "\(h12) \(hour < 12 ? "AM" : "PM")"
+    }
+
+    private var milestones: [(id: String, title: String, detail: String, unlocked: Bool, progress: String)] {
+        let plays = max(app.recapSummary.allTime.totalPlays, app.recap.totalPlays)
+        let mins = Int(max(app.recapSummary.allTime.totalListeningMinutes, app.recap.totalListeningMinutes))
+        let streak = app.recapSummary.dayStreak
+        let lib = app.tracks.count
+        return [
+            ("plays_100", "100 Plays", "Listen to 100 songs.", plays >= 100, "\(plays) / 100"),
+            ("plays_500", "500 Plays", "Listen to 500 songs.", plays >= 500, "\(plays) / 500"),
+            ("hrs_10", "10 Hours", "Spend 600 minutes listening.", mins >= 600, "\(mins) / 600m"),
+            ("streak_7", "7-Day Streak", "Listen 7 days in a row.", streak >= 7, "\(streak) / 7d"),
+            ("lib_500", "500 Tracks", "Build a 500-song library.", lib >= 500, "\(lib) / 500"),
+            ("lib_1000", "1K Vault", "Build a 1,000-song library.", lib >= 1000, "\(lib) / 1000")
+        ]
+    }
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
         let cardFill = app.accentTheme.cardColor
-        let maxHour = max(1, Int(app.recap.hourlyClock.max() ?? 1))
-        let maxArtistPlays = max(UInt64(1), app.recap.topArtists.map(\.playCount).max() ?? 1)
+        let activeStats = stats(for: statsPeriod)
+        let unlocked = milestones.filter { $0.unlocked }
+        let weekMins = Int(app.recapSummary.week.totalListeningMinutes.rounded())
 
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Profile & Activity")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(red: 0.60, green: 0.62, blue: 0.70))
-                        Text("You")
-                            .font(.system(size: 30, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                    Spacer()
-                    Button(action: onOpenDevices) {
-                        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. _YouHeader (avatar + name + Edit + Settings wheel)
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 10) {
+                        ZStack {
                             Circle()
-                                .fill(app.remoteState.connected ? Color.green : (!app.discoveredDevices.isEmpty ? accent : Color.gray.opacity(0.6)))
-                                .frame(width: 7, height: 7)
-                            Image(systemName: "hifispeaker.2.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(app.remoteState.connected ? String(app.remoteState.deviceName.prefix(10)) : "Link")
-                                .font(.system(size: 11, weight: .bold))
+                                .fill(LinearGradient(colors: [accent, accent.opacity(0.62)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 44, height: 44)
+                            Text(String(displayName.prefix(1)).uppercased())
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundColor(.black)
                         }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .liquidGlass(cornerRadius: 20, highlight: app.remoteState.connected ? .green : nil)
-                    }
-                    .buttonStyle(.plain)
+                        .onTapGesture {
+                            nameDraft = app.profileName
+                            showEditProfile = true
+                        }
 
-                    Button(action: onOpenSettings) {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 18))
-                            .foregroundColor(Color(red: 0.65, green: 0.67, blue: 0.75))
-                            .frame(width: 38, height: 38)
-                            .background(cardFill)
-                            .clipShape(Circle())
+                        Text(displayName)
+                            .font(.system(size: 22, weight: .heavy))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        LokalGlassCircleButton(systemName: "pencil", iconSize: 17) {
+                            nameDraft = app.profileName
+                            showEditProfile = true
+                        }
+                        LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
                     }
-                    .buttonStyle(.plain)
+                    .frame(height: 44)
+
+                    HStack(spacing: 10) {
+                        headerStat(value: "\(weekMins)", label: "MINUTES THIS WEEK", cardFill: cardFill)
+                        headerStat(value: "\(app.recapSummary.dayStreak)", label: "DAY STREAK", cardFill: cardFill)
+                    }
                 }
 
-                // Listening Recap card
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("LISTENING RECAP")
-                            .font(.system(size: 10, weight: .heavy))
-                            .tracking(1.1)
-                            .foregroundColor(accent)
+                // 2. Devices card
+                Button(action: onOpenDevices) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(app.remoteState.connected ? accent.opacity(0.18) : Color.white.opacity(0.08))
+                                .frame(width: 38, height: 38)
+                            Image(systemName: "hifispeaker.2.fill")
+                                .font(.system(size: 16))
+                                .foregroundColor(app.remoteState.connected ? accent : .white)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.remoteState.connected ? app.remoteState.deviceName : "Devices & Lokal Link")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text(app.remoteState.connected ? "Connected over LAN · Tap to hand off" : "Find Lokal Desktop on your Wi-Fi")
+                                .font(.system(size: 12))
+                                .foregroundColor(.gray)
+                                .lineLimit(1)
+                        }
                         Spacer()
-                        Text("RUST SQLITE")
-                            .font(.system(size: 10, weight: .bold))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(.gray)
                     }
+                    .padding(14)
+                    .obsidianCard(cornerRadius: 18, fill: cardFill)
+                }
+                .buttonStyle(.plain)
 
+                // 3. RECAP carousel
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionLabel("RECAP")
+                    Text("Your week, month and year in music. Tap one for the story.")
+                        .font(.system(size: 13))
+                        .foregroundColor(.gray)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Period.allCases) { p in
+                                let st = stats(for: p)
+                                let topName = st.topArtists.first?.artist ?? ""
+                                let artUri = topName.isEmpty ? nil : app.tracks.first(where: { $0.artist.caseInsensitiveCompare(topName) == .orderedSame && $0.artworkUri != nil })?.artworkUri
+                                recapStoryCard(period: p, stats: st, artUri: artUri, accent: accent, cardFill: cardFill)
+                            }
+                        }
+                    }
+                }
+
+                // 4. STATS card with Week | Month | Year segmented picker
+                VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        metric("Plays", "\(app.recap.totalPlays)")
+                        sectionLabel("STATS")
                         Spacer()
-                        metric("Minutes", String(format: "%.0f", app.recap.totalListeningMinutes))
-                        Spacer()
-                        metric("Artists", "\(app.recap.uniqueArtists)")
-                        Spacer()
-                        metric("Tracks", "\(app.recap.uniqueTracks)")
+                        Picker("Period", selection: $statsPeriod) {
+                            ForEach(Period.allCases) { p in
+                                Text(p.rawValue).tag(p)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 185)
                     }
 
-                    if !app.recap.topArtists.isEmpty {
-                        Divider().background(Color.white.opacity(0.08))
-                        Text("Top Artists")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white)
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            statFigure("\(Int(activeStats.totalListeningMinutes.rounded()))", "MINUTES")
+                            Spacer()
+                            statFigure("\(activeStats.totalPlays)", "PLAYS")
+                            Spacer()
+                            statFigure(formatHour(activeStats.peakHour), "PEAK HOUR")
+                        }
 
-                        VStack(spacing: 10) {
-                            ForEach(Array(app.recap.topArtists.prefix(5).enumerated()), id: \.offset) { idx, artist in
-                                let ratio = max(0.12, Double(artist.playCount) / Double(maxArtistPlays))
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("\(idx + 1). \(artist.artist)")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(.white)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Text("\(artist.playCount) plays")
-                                            .font(.system(size: 11).monospacedDigit())
-                                            .foregroundColor(.gray)
-                                    }
-                                    GeometryReader { geo in
-                                        ZStack(alignment: .leading) {
-                                            Capsule().fill(Color.white.opacity(0.07))
-                                            Capsule()
-                                                .fill(idx == 0 ? accent : app.accentTheme.secondaryColor.opacity(0.8))
-                                                .frame(width: geo.size.width * ratio)
+                        if activeStats.totalPlays == 0 {
+                            Text("Your top artists and songs show up here once you’ve played some music.")
+                                .font(.system(size: 13))
+                                .foregroundColor(.gray)
+                        } else {
+                            if !activeStats.topArtists.isEmpty {
+                                topList("TOP ARTISTS", activeStats.topArtists.prefix(3).map { ($0.artist, "\($0.playCount) plays") }, accent: accent)
+                            }
+                            if !activeStats.topTracks.isEmpty {
+                                topList("TOP SONGS", activeStats.topTracks.prefix(3).map { ($0.title, $0.artist) }, accent: accent)
+                            }
+                            if let albums = activeStats.topAlbums, !albums.isEmpty {
+                                topList("TOP ALBUMS", albums.prefix(3).map { ($0.album, $0.artist) }, accent: accent)
+                            }
+                        }
+
+                        Divider().background(Color.white.opacity(0.08))
+                        Button {
+                            showHistorySheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .foregroundColor(accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Full history")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.white)
+                                    Text("Every song you’ve played, newest first.")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.gray)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.gray)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(16)
+                    .obsidianCard(cornerRadius: 20, fill: cardFill)
+                }
+
+                // 5. MILESTONES
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionLabel("MILESTONES")
+                        Spacer()
+                        Button("SEE ALL") { showMilestonesSheet = true }
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(accent)
+                    }
+
+                    if unlocked.isEmpty {
+                        Button { showMilestonesSheet = true } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "trophy")
+                                    .foregroundColor(accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("No badges yet")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.white)
+                                    Text("Your first one unlocks at 100 songs.")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.gray)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.gray)
+                            }
+                            .padding(14)
+                            .obsidianCard(cornerRadius: 18, fill: cardFill)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(unlocked, id: \.id) { m in
+                                    VStack(spacing: 6) {
+                                        ZStack {
+                                            Circle()
+                                                .fill(accent.opacity(0.20))
+                                                .frame(width: 58, height: 58)
+                                                .overlay(Circle().stroke(accent.opacity(0.40), lineWidth: 1))
+                                            Image(systemName: "trophy.fill")
+                                                .foregroundColor(accent)
+                                                .font(.system(size: 22))
                                         }
+                                        Text(m.title)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.gray)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.center)
                                     }
-                                    .frame(height: 6)
+                                    .frame(width: 76)
+                                    .onTapGesture { showMilestonesSheet = true }
                                 }
                             }
                         }
                     }
+                }
 
-                    Divider().background(Color.white.opacity(0.08))
-                    HStack {
-                        Text("24-Hour Listening Clock")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white)
-                        Spacer()
-                        Text("0h – 23h")
-                            .font(.system(size: 11))
-                            .foregroundColor(.gray)
-                    }
-
-                    HStack(alignment: .bottom, spacing: 3) {
-                        ForEach(0..<24, id: \.self) { hour in
-                            let count = hour < app.recap.hourlyClock.count ? Int(app.recap.hourlyClock[hour]) : 0
-                            let frac = max(0.08, Double(count) / Double(maxHour))
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(count > 0 ? accent : Color.white.opacity(0.08))
-                                .frame(height: 54.0 * frac)
+                // 6. ACCOUNTS chips (NO bottom Settings access!)
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionLabel("ACCOUNTS")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            accountChip("Last.fm", connected: app.accountsStatus.lastfmConnected, accent: accent, cardFill: cardFill) { showSourcesSheet = true }
+                            accountChip("ListenBrainz", connected: app.accountsStatus.listenbrainzConnected, accent: accent, cardFill: cardFill) { showSourcesSheet = true }
+                            accountChip("YouTube", connected: app.accountsStatus.ytmConnected, accent: accent, cardFill: cardFill) { showSourcesSheet = true }
+                            accountChip("Spotify", connected: app.accountsStatus.spotifyConnected, accent: accent, cardFill: cardFill) { showSourcesSheet = true }
                         }
                     }
-                    .frame(height: 56, alignment: .bottom)
                 }
-                .padding(18)
-                .obsidianCard(cornerRadius: 24, highlight: accent, fill: cardFill)
-
-                // Quick shortcuts
-                Button {
-                    showSourcesSheet = true
-                } label: {
-                    shortcutRow(
-                        icon: "cloud.fill",
-                        title: "Accounts, Sources & Servers",
-                        subtitle: "YouTube Music, Spotify, Last.fm, ListenBrainz, Kouzu, Subsonic/Jellyfin/WebDAV & Radio",
-                        accent: accent
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Button(action: onOpenDevices) {
-                    shortcutRow(
-                        icon: "hifispeaker.2.fill",
-                        title: "Devices & Lokal Link",
-                        subtitle: app.remoteState.connected ? "Connected to \(app.remoteState.deviceName)" : "Discover desktop peers on your Wi-Fi",
-                        accent: accent
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Button(action: onOpenSettings) {
-                    shortcutRow(
-                        icon: "slider.horizontal.3",
-                        title: "Settings & Appearance",
-                        subtitle: "Themes, artwork style, lyrics, speed & sleep timer",
-                        accent: accent
-                    )
-                }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -173,47 +297,213 @@ struct YouRecapView: View {
         }
         .background(app.accentTheme.backgroundColor.ignoresSafeArea())
         .sheet(isPresented: $showSourcesSheet) {
-            SourcesAndAccountsView()
-                .environmentObject(app)
-                .preferredColorScheme(.dark)
+            SourcesAndAccountsView().environmentObject(app).preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showHistorySheet) {
+            NavigationView {
+                List(app.recentlyPlayed) { tr in
+                    HStack(spacing: 12) {
+                        TrackArtworkView(urlString: tr.artworkUri, size: 42, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.album)")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tr.title).foregroundColor(.white).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                            Text(tr.artist).foregroundColor(.gray).font(.system(size: 12)).lineLimit(1)
+                        }
+                    }
+                    .listRowBackground(app.accentTheme.backgroundColor)
+                    .onTapGesture {
+                        if let idx = app.recentlyPlayed.firstIndex(where: { $0.id == tr.id }) {
+                            app.playQueue(app.recentlyPlayed, startIndex: idx, source: "History")
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .background(app.accentTheme.backgroundColor)
+                .navigationTitle("Recently Played")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showMilestonesSheet) {
+            NavigationView {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(milestones, id: \.id) { m in
+                            HStack(spacing: 12) {
+                                Image(systemName: "trophy.fill")
+                                    .foregroundColor(m.unlocked ? accent : .gray)
+                                    .font(.system(size: 20))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(m.title).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                                    Text(m.detail).font(.system(size: 12)).foregroundColor(.gray)
+                                }
+                                Spacer()
+                                Text(m.progress)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(m.unlocked ? accent : .gray)
+                            }
+                            .padding(14)
+                            .obsidianCard(cornerRadius: 16, fill: cardFill)
+                        }
+                    }
+                    .padding(16)
+                }
+                .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+                .navigationTitle("Milestones")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(item: $storyPeriod) { p in
+            let s = stats(for: p)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("\(p.rawValue.uppercased()) RECAP")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(accent)
+                Text("\(Int(s.totalListeningMinutes.rounded())) minutes")
+                    .font(.system(size: 32, weight: .heavy))
+                    .foregroundColor(.white)
+                Text("\(s.totalPlays) plays · \(s.uniqueArtists) artists · Peak \(formatHour(s.peakHour))")
+                    .font(.system(size: 13))
+                    .foregroundColor(.gray)
+                if !s.topArtists.isEmpty {
+                    topList("TOP ARTISTS", s.topArtists.prefix(5).map { ($0.artist, "\($0.playCount) plays") }, accent: accent)
+                }
+                if !s.topTracks.isEmpty {
+                    topList("TOP SONGS", s.topTracks.prefix(5).map { ($0.title, $0.artist) }, accent: accent)
+                }
+                Spacer()
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+            .preferredColorScheme(.dark)
+        }
+        .alert("Edit Profile", isPresented: $showEditProfile) {
+            TextField("Display name", text: $nameDraft)
+            Button("Save") { app.updateProfileName(nameDraft) }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
-    private func metric(_ label: String, _ value: String) -> some View {
-        VStack(spacing: 2) {
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .tracking(1.0)
+            .foregroundColor(.gray)
+    }
+
+    private func headerStat(value: String, label: String, cardFill: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.system(size: 20, weight: .bold).monospacedDigit())
+                .font(.system(size: 24, weight: .bold))
                 .foregroundColor(.white)
             Text(label)
-                .font(.system(size: 11))
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundColor(.gray)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .obsidianCard(cornerRadius: 18, fill: cardFill)
+    }
+
+    private func recapStoryCard(period: Period, stats: RecapStats, artUri: String?, accent: Color, cardFill: Color) -> some View {
+        let has = stats.totalPlays > 0
+        let headline = has ? "\(Int(stats.totalListeningMinutes.rounded())) min" : "Nothing yet"
+        let detail = has ? (stats.topArtists.first?.artist ?? "\(stats.totalPlays) plays") : "Play a few songs"
+        return ZStack(alignment: .topLeading) {
+            if let artUri, let url = URL(string: artUri) {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        image.resizable().scaledToFill()
+                    }
+                }
+                .frame(width: 156, height: 136)
+                .clipped()
+                LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.4), Color.black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(period.rawValue.uppercased())
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(artUri == nil ? accent : .white)
+                    Spacer()
+                    Image(systemName: "play.circle.fill")
+                        .foregroundColor(artUri == nil ? accent : .white)
+                }
+                Spacer()
+                Text(headline)
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color.white.opacity(0.78))
+                    .lineLimit(1)
+            }
+            .padding(14)
+        }
+        .frame(width: 156, height: 136)
+        .obsidianCard(cornerRadius: 20, fill: cardFill)
+        .onTapGesture { storyPeriod = period }
+    }
+
+    private func statFigure(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 22, weight: .bold))
+                .foregroundColor(.white)
+            Text(label)
+                .font(.system(size: 10, design: .monospaced))
                 .foregroundColor(.gray)
         }
     }
 
-    private func shortcutRow(icon: String, title: String, subtitle: String, accent: Color) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(accent.opacity(0.14))
-                    .frame(width: 40, height: 40)
-                Image(systemName: icon)
-                    .foregroundColor(accent)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundColor(.gray)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
+    private func topList(_ title: String, _ rows: [(String, String)], accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundColor(.gray)
+            ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
+                HStack(spacing: 8) {
+                    Text("\(idx + 1)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundColor(accent)
+                        .frame(width: 18, alignment: .leading)
+                    Text(row.0)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(row.1)
+                        .font(.system(size: 12))
+                        .foregroundColor(.gray)
+                        .lineLimit(1)
+                }
+            }
         }
-        .padding(14)
-        .obsidianCard(cornerRadius: 20, fill: app.accentTheme.cardColor)
+    }
+
+    private func accountChip(_ label: String, connected: Bool, accent: Color, cardFill: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(connected ? accent : Color.gray.opacity(0.6))
+                    .frame(width: 8, height: 8)
+                Text(label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                Text(connected ? "CONNECTED" : "CONNECT")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(connected ? accent : .gray)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .background(cardFill)
+            .overlay(Capsule().stroke(connected ? accent.opacity(0.4) : Color.white.opacity(0.1), lineWidth: 1))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

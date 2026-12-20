@@ -1,12 +1,16 @@
 package com.lokal.music.nativeapp.ui.screens
 
-import com.lokal.music.nativeapp.ui.theme.LokalType
-import com.lokal.music.nativeapp.ui.theme.LokalRadius
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,485 +22,841 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.model.MilestoneRecord
+import com.lokal.music.nativeapp.model.RecapStats
+import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
-import com.lokal.music.nativeapp.ui.theme.CalSansFontFamily
+import com.lokal.music.nativeapp.ui.components.TrackRow
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
+import com.lokal.music.nativeapp.ui.theme.LokalRadius
+import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.lokalSurface
+import java.io.File
+import java.text.NumberFormat
+import kotlin.math.roundToInt
 
-private enum class YouSubTab(val label: String) {
-    RECAP("Listening Recap"),
-    MILESTONES("Milestones"),
-    DESKTOP_LINK("Lokal Link v2")
+private enum class YouPeriod(val label: String) {
+    WEEK("Week"),
+    MONTH("Month"),
+    YEAR("Year")
 }
 
-private enum class RecapPeriodTab(val label: String) {
-    WEEKLY("Weekly"),
-    MONTHLY("Monthly"),
-    YEARLY("Yearly")
+private fun formatCount(n: Long): String = NumberFormat.getIntegerInstance().format(n)
+
+private fun formatHour(hour: Int?): String {
+    if (hour == null) return "—"
+    val h12 = when {
+        hour == 0 -> 12
+        hour > 12 -> hour - 12
+        else -> hour
+    }
+    val suffix = if (hour < 12) "AM" else "PM"
+    return "$h12 $suffix"
 }
 
+/**
+ * 1:1 port of Flutter's `KonnektedYou` (`konnekted_you.dart`), keeping the top-right
+ * Settings wheel and omitting Flutter's bottom More/Settings links as requested.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun YouRecapScreen(
     state: LokalUiState,
     controller: PlayerController,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenAccounts: () -> Unit = onOpenSettings
 ) {
     val palette = LocalLokalPalette.current
-    var subTab by remember { mutableStateOf(YouSubTab.RECAP) }
-    var period by remember { mutableStateOf(RecapPeriodTab.MONTHLY) }
-    var editingName by remember { mutableStateOf(false) }
-    var draftName by remember(state.profileName) { mutableStateOf(state.profileName) }
-    var storyOpen by remember { mutableStateOf(false) }
-    var storySlide by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    var statsPeriod by remember { mutableStateOf(YouPeriod.WEEK) }
+    var showEditProfile by remember { mutableStateOf(false) }
+    var showLinkSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var showMilestonesSheet by remember { mutableStateOf(false) }
+    var storyPeriod by remember { mutableStateOf<YouPeriod?>(null) }
 
-    val recap = state.recap
-    val maxHour = (recap.hourlyClock.maxOrNull() ?: 1).coerceAtLeast(1)
-    val losslessCount = remember(state.tracks) {
-        state.tracks.count { it.qualityTier.contains("Lossless", ignoreCase = true) }
-    }
-    val personality = remember(recap, losslessCount, state.tracks.size) {
+    val summary = state.recapSummary
+    val displayName = remember(state.profileName, state.lastFmUsername, state.listenBrainzUsername) {
         when {
-            losslessCount >= 20 -> "Lossless Archivist"
-            recap.hourlyClock.slice(21..23).sum() > recap.hourlyClock.slice(6..11).sum() -> "Midnight Audiophile"
-            recap.uniqueArtists >= 15 -> "Genre Explorer"
-            else -> "Studio Listener"
+            state.profileName.isNotBlank() && state.profileName != "Listener" -> state.profileName
+            state.lastFmUsername.isNotBlank() -> state.lastFmUsername
+            state.listenBrainzUsername.isNotBlank() -> state.listenBrainzUsername
+            else -> "You"
+        }
+    }
+    val initial = displayName.firstOrNull()?.uppercase() ?: "Y"
+
+    val weekMinutes = summary.week.totalListeningMinutes.roundToInt().toLong()
+    val statsFor: (YouPeriod) -> RecapStats = { p ->
+        when (p) {
+            YouPeriod.WEEK -> summary.week
+            YouPeriod.MONTH -> summary.month
+            YouPeriod.YEAR -> summary.year
+        }
+    }
+    val activeStats = statsFor(statsPeriod)
+
+    val allPlays = summary.allTime.totalPlays.coerceAtLeast(state.recap.totalPlays)
+    val allMinutes = summary.allTime.totalListeningMinutes.coerceAtLeast(state.recap.totalListeningMinutes)
+    val milestones = remember(allPlays, allMinutes, summary.dayStreak, state.tracks.size) {
+        listOf(
+            MilestoneRecord("first_100", "100 Plays", "Listen to 100 songs.", allPlays >= 100, "$allPlays / 100"),
+            MilestoneRecord("plays_500", "500 Plays", "Listen to 500 songs.", allPlays >= 500, "$allPlays / 500"),
+            MilestoneRecord("hrs_10", "10 Hours", "Spend 600 minutes listening.", allMinutes >= 600, "${allMinutes.roundToInt()} / 600m"),
+            MilestoneRecord("streak_7", "7-Day Streak", "Listen 7 days in a row.", summary.dayStreak >= 7, "${summary.dayStreak} / 7d"),
+            MilestoneRecord("lib_500", "500 Tracks", "Build a 500-song library.", state.tracks.size >= 500, "${state.tracks.size} / 500"),
+            MilestoneRecord("lib_1000", "1K Vault", "Build a 1,000-song library.", state.tracks.size >= 1000, "${state.tracks.size} / 1000")
+        )
+    }
+    val unlockedMilestones = remember(milestones) { milestones.filter { it.unlocked } }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.obsidianBg),
+        contentPadding = PaddingValues(bottom = 175.dp)
+    ) {
+        // 1. _YouHeader (avatar + name + Edit + Settings wheel) + 2 Stat Cards
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 16.dp, top = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(palette.accent, palette.accent.copy(alpha = 0.65f))
+                                )
+                            )
+                            .clickable { showEditProfile = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val avatarPath = state.profileAvatarPath
+                        if (!avatarPath.isNullOrBlank() && File(avatarPath).exists()) {
+                            AsyncImage(
+                                model = File(avatarPath),
+                                contentDescription = "Profile photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = initial,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.onAccent
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = displayName,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.7).sp,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    LokalGlassCircleButton(
+                        icon = Icons.Default.Edit,
+                        contentDescription = "Edit profile",
+                        onClick = { showEditProfile = true }
+                    )
+                    LokalGlassCircleButton(
+                        icon = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        onClick = onOpenSettings
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    YouHeaderStatCard(
+                        value = formatCount(weekMinutes),
+                        label = "MINUTES THIS WEEK",
+                        modifier = Modifier.weight(1f)
+                    )
+                    YouHeaderStatCard(
+                        value = formatCount(summary.dayStreak.toLong()),
+                        label = "DAY STREAK",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 2. LokalDevicesCard
+        item {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .lokalSurface(cornerRadius = 18.dp, highlightAccent = state.remoteState.connected)
+                    .clickable { showLinkSheet = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (state.remoteState.connected) palette.accent.copy(alpha = 0.16f) else palette.surfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Devices,
+                        contentDescription = null,
+                        tint = if (state.remoteState.connected) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.remoteState.connected) state.remoteState.deviceName.ifBlank { "Desktop Connected" } else "Devices & Lokal Link",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = when {
+                            state.remoteState.connected -> "Connected over LAN · Tap to hand off playback"
+                            state.discoveredDevices.isNotEmpty() -> "${state.discoveredDevices.size} device(s) found nearby"
+                            else -> "Find Lokal Desktop on your Wi-Fi"
+                        },
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        // 3. RECAP carousel
+        item {
+            YouSectionLabel("RECAP")
+            Text(
+                text = "Your week, month and year in music. Tap one for the story.",
+                fontSize = 13.sp,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                YouPeriod.entries.forEach { period ->
+                    val stats = statsFor(period)
+                    val topArtistName = stats.topArtists.firstOrNull()?.artist.orEmpty()
+                    val artistArt = remember(topArtistName, state.tracks) {
+                        if (topArtistName.isBlank()) null
+                        else state.tracks.firstOrNull {
+                            it.artist.equals(topArtistName, ignoreCase = true) && !it.artworkUri.isNullOrBlank()
+                        }?.artworkUri
+                    }
+                    YouRecapStoryCard(
+                        label = period.label.uppercase(),
+                        recap = stats,
+                        artistArt = artistArt,
+                        onClick = { storyPeriod = period }
+                    )
+                }
+            }
+        }
+
+        // 4. STATS section with Week | Month | Year segmented toggle
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "STATS",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.surfaceCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(50))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    YouPeriod.entries.forEach { p ->
+                        val active = p == statsPeriod
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) palette.accent else Color.Transparent)
+                                .clickable { statsPeriod = p }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = p.label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) palette.onAccent else palette.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .lokalSurface(cornerRadius = 20.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                ) {
+                    YouStatFigure(formatCount(activeStats.totalListeningMinutes.roundToInt().toLong()), "MINUTES", Modifier.weight(1f))
+                    YouStatFigure(formatCount(activeStats.totalPlays), "PLAYS", Modifier.weight(1f))
+                    YouStatFigure(formatHour(activeStats.peakHour), "PEAK HOUR", Modifier.weight(1f))
+                }
+
+                if (activeStats.totalPlays == 0L) {
+                    Text(
+                        text = "Your top artists and songs show up here once you’ve played some music.",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                    )
+                } else {
+                    if (activeStats.topArtists.isNotEmpty()) {
+                        YouTopList(
+                            title = "TOP ARTISTS",
+                            rows = activeStats.topArtists.take(3).map { it.artist to "${formatCount(it.playCount)} plays" }
+                        )
+                    }
+                    if (activeStats.topTracks.isNotEmpty()) {
+                        YouTopList(
+                            title = "TOP SONGS",
+                            rows = activeStats.topTracks.take(3).map { it.title to it.artist }
+                        )
+                    }
+                    if (activeStats.topAlbums.isNotEmpty()) {
+                        YouTopList(
+                            title = "TOP ALBUMS",
+                            rows = activeStats.topAlbums.take(3).map { it.album to it.artist }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = palette.border)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showHistorySheet = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Default.History, null, tint = palette.accent, modifier = Modifier.size(21.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Full history", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                        Text("Every song you’ve played, newest first.", fontSize = 12.sp, color = palette.textSecondary)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+
+        // 5. MILESTONES section
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "MILESTONES",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.textSecondary
+                )
+                Text(
+                    text = "SEE ALL",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clickable { showMilestonesSheet = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            if (unlockedMilestones.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .lokalSurface(cornerRadius = 20.dp)
+                        .clickable { showMilestonesSheet = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Default.EmojiEvents, null, tint = palette.accent, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("No badges yet", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                        Text("Your first one unlocks at 100 songs.", fontSize = 12.sp, color = palette.textSecondary)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    unlockedMilestones.forEach { m ->
+                        Column(
+                            modifier = Modifier
+                                .width(78.dp)
+                                .clickable { showMilestonesSheet = true },
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent.copy(alpha = 0.20f))
+                                    .border(1.dp, palette.accent.copy(alpha = 0.40f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.EmojiEvents, null, tint = palette.accent, modifier = Modifier.size(26.dp))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = m.title,
+                                fontSize = 11.sp,
+                                color = palette.textSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. ACCOUNTS status chips (NO bottom More/Settings links — Settings stays in top wheel!)
+        item {
+            YouSectionLabel("ACCOUNTS")
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                YouAccountChip("Last.fm", state.lastFmConnected, onOpenAccounts)
+                YouAccountChip("ListenBrainz", state.listenBrainzConnected, onOpenAccounts)
+                YouAccountChip("YouTube", state.youtubeMusicConnected, onOpenAccounts)
+                YouAccountChip("Spotify", state.spotifyConnected, onOpenAccounts)
+            }
         }
     }
 
-    val milestones = remember(state.tracks, recap, losslessCount) {
-        listOf(
-            MilestoneRecord(
-                id = "lossless",
-                title = "Lossless Vault",
-                detail = "Index 25 or more FLAC / ALAC / Hi-Res local tracks",
-                unlocked = losslessCount >= 25,
-                progressText = "$losslessCount / 25"
-            ),
-            MilestoneRecord(
-                id = "plays",
-                title = "Studio Rotation",
-                detail = "Reach 50 recorded plays in local SQLite history",
-                unlocked = recap.totalPlays >= 50,
-                progressText = "${recap.totalPlays} / 50"
-            ),
-            MilestoneRecord(
-                id = "artists",
-                title = "Wide Soundstage",
-                detail = "Listen to 10 distinct artists across your library",
-                unlocked = recap.uniqueArtists >= 10,
-                progressText = "${recap.uniqueArtists} / 10"
-            ),
-            MilestoneRecord(
-                id = "curator",
-                title = "Playlist Curator",
-                detail = "Create at least 1 custom playlist stored locally",
-                unlocked = state.playlists.isNotEmpty(),
-                progressText = "${state.playlists.size} / 1"
-            )
-        )
+    // Edit Profile Sheet
+    if (showEditProfile) {
+        var nameDraft by remember(state.profileName) { mutableStateOf(state.profileName) }
+        var pickedAvatar by remember(state.profileAvatarPath) { mutableStateOf(state.profileAvatarPath) }
+        val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            if (uri != null) {
+                try {
+                    val dest = File(context.filesDir, "you_avatar_${System.currentTimeMillis()}.jpg")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        dest.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                    pickedAvatar = dest.absolutePath
+                } catch (_: Throwable) {}
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showEditProfile = false },
+            containerColor = palette.surfaceElevated
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Edit profile", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text("This profile belongs to your phone. Linked accounts are not renamed.", fontSize = 13.sp, color = palette.textSecondary)
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!pickedAvatar.isNullOrBlank() && File(pickedAvatar!!).exists()) {
+                            AsyncImage(model = File(pickedAvatar!!), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else {
+                            Text(nameDraft.ifBlank { "Y" }.first().uppercase(), fontSize = 32.sp, fontWeight = FontWeight.Bold, color = palette.onAccent)
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    TextButton(onClick = { photoPicker.launch("image/*") }) { Text("Choose photo", color = palette.accent) }
+                    if (pickedAvatar != null) {
+                        TextButton(onClick = { pickedAvatar = null }) { Text("Reset photo", color = palette.textSecondary) }
+                    }
+                }
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it.take(40) },
+                    label = { Text("Display name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { showEditProfile = false }) { Text("Cancel", color = palette.textSecondary) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            controller.updateProfile(nameDraft, pickedAvatar)
+                            showEditProfile = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                    ) { Text("Save profile") }
+                }
+            }
+        }
     }
 
+    // Recap Story Sheet
+    storyPeriod?.let { p ->
+        val s = statsFor(p)
+        ModalBottomSheet(
+            onDismissRequest = { storyPeriod = null },
+            containerColor = palette.surfaceElevated
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("${p.label.uppercase()} RECAP", fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = palette.accent, letterSpacing = 1.2.sp)
+                Text(
+                    "${formatCount(s.totalListeningMinutes.roundToInt().toLong())} minutes",
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = palette.textPrimary
+                )
+                Text("${formatCount(s.totalPlays)} plays · ${s.uniqueArtists} artists · Peak ${formatHour(s.peakHour)}", fontSize = 13.sp, color = palette.textSecondary)
+                if (s.topArtists.isNotEmpty()) {
+                    YouTopList("TOP ARTISTS", s.topArtists.take(5).map { it.artist to "${it.playCount} plays" })
+                }
+                if (s.topTracks.isNotEmpty()) {
+                    YouTopList("TOP SONGS", s.topTracks.take(5).map { it.title to it.artist })
+                }
+            }
+        }
+    }
+
+    // Full History Sheet
+    if (showHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            containerColor = palette.surfaceElevated
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
+                Text("Recently played", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
+                    items(state.recentlyPlayed, key = { it.id }) { tr ->
+                        TrackRow(
+                            track = tr,
+                            isActive = state.currentTrack?.id == tr.id,
+                            isPlaying = state.isPlaying,
+                            onClick = { controller.playQueue(state.recentlyPlayed, state.recentlyPlayed.indexOf(tr), source = "History") },
+                            onToggleLike = { controller.toggleLike(tr.id) },
+                            onPlayNext = { controller.playNext(tr) },
+                            onAddToQueue = { controller.addToQueue(tr) },
+                            onAddToPlaylist = {}
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // All Milestones Sheet
+    if (showMilestonesSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMilestonesSheet = false },
+            containerColor = palette.surfaceElevated
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Milestones", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                milestones.forEach { m ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lokalSurface(cornerRadius = 16.dp, highlightAccent = m.unlocked)
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.EmojiEvents,
+                            null,
+                            tint = if (m.unlocked) palette.accent else palette.textMuted,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(m.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            Text(m.detail, fontSize = 12.sp, color = palette.textSecondary)
+                        }
+                        Text(m.progressText, fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = if (m.unlocked) palette.accent else palette.textMuted)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showLinkSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showLinkSheet = false },
+            containerColor = palette.surfaceElevated
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.85f)) {
+                LinkDevicesScreen(state = state, controller = controller)
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouSectionLabel(text: String) {
+    val palette = LocalLokalPalette.current
+    Text(
+        text = text.uppercase(),
+        fontFamily = DMMonoFontFamily,
+        fontSize = 11.sp,
+        letterSpacing = 1.sp,
+        fontWeight = FontWeight.Medium,
+        color = palette.textSecondary,
+        modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp)
+    )
+}
+
+@Composable
+private fun YouHeaderStatCard(value: String, label: String, modifier: Modifier = Modifier) {
+    val palette = LocalLokalPalette.current
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.obsidianBg)
+        modifier = modifier
+            .lokalSurface(cornerRadius = 18.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        // Clean Unified Profile Header + Sub-Tab Strip (matching Home & Library top-right Settings rhythm)
+        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+        Spacer(Modifier.height(2.dp))
+        Text(label, fontFamily = DMMonoFontFamily, fontSize = 10.sp, letterSpacing = 0.8.sp, color = palette.textSecondary)
+    }
+}
+
+@Composable
+private fun YouRecapStoryCard(
+    label: String,
+    recap: RecapStats,
+    artistArt: String?,
+    onClick: () -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    val has = recap.totalPlays > 0L
+    val headline = if (has) "${formatCount(recap.totalListeningMinutes.roundToInt().toLong())} min" else "Nothing yet"
+    val detail = if (has) recap.topArtists.firstOrNull()?.artist ?: "${formatCount(recap.totalPlays)} plays" else "Play a few songs"
+    val hasArt = !artistArt.isNullOrBlank()
+    val fg = if (hasArt) Color.White else palette.textPrimary
+    val sub = if (hasArt) Color.White.copy(alpha = 0.84f) else palette.textSecondary
+    val acc = if (hasArt) Color.White else palette.accent
+
+    Box(
+        modifier = Modifier
+            .width(156.dp)
+            .height(136.dp)
+            .lokalSurface(cornerRadius = 20.dp)
+            .clickable(onClick = onClick)
+    ) {
+        if (hasArt) {
+            AsyncImage(
+                model = artistArt,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0x87000000),
+                            0.4f to Color(0x6A000000),
+                            1.0f to Color(0xE0000000)
+                        )
+                    )
+            )
+        }
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(top = 14.dp)
+                .fillMaxSize()
+                .padding(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.profileName.trim().take(1).uppercase().ifBlank { "L" },
-                            fontFamily = CalSansFontFamily,
-                            fontSize = LokalType.Heading,
-                            color = palette.accent
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        if (editingName) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(
-                                    value = draftName,
-                                    onValueChange = { draftName = it },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f).height(48.dp)
-                                )
-                                IconButton(onClick = {
-                                    controller.setProfileName(draftName)
-                                    editingName = false
-                                }) {
-                                    Icon(Icons.Default.Check, "Save", tint = palette.accent)
-                                }
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = state.profileName,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontSize = LokalType.Display,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                IconButton(onClick = { editingName = true }, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Default.Edit, "Edit name", tint = palette.textMuted, modifier = Modifier.size(14.dp))
-                                }
-                            }
-                            Text(personality, fontSize = LokalType.Small, color = palette.textSecondary)
-                        }
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(palette.accent)
-                            .clickable {
-                                storySlide = 0
-                                storyOpen = true
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, null, tint = palette.onAccent, modifier = Modifier.size(14.dp))
-                        Text("Replay", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.onAccent)
-                    }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.Settings, "Settings", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-                    }
-                }
+                Text(label, fontFamily = DMMonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = acc, letterSpacing = 0.8.sp)
+                Icon(Icons.Default.PlayCircle, null, tint = acc, modifier = Modifier.size(20.dp))
             }
-
-            Spacer(Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(22.dp)
-            ) {
-                YouSubTab.entries.forEach { tab ->
-                    val active = subTab == tab
-                    val label = if (tab == YouSubTab.DESKTOP_LINK && state.remoteState.connected) {
-                        "Link (${state.remoteState.deviceName.take(10)})"
-                    } else tab.label
-                    Column(
-                        modifier = Modifier.clickable { subTab = tab },
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = LokalType.BodyLarge,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) palette.textPrimary else palette.textSecondary
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(if (active) 44.dp else 0.dp)
-                                .height(2.dp)
-                                .clip(CircleShape)
-                                .background(if (active) palette.accent else Color.Transparent)
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = palette.border)
-        }
-
-        // Tab Body
-        when (subTab) {
-            YouSubTab.RECAP -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 175.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    // Inline Unboxed KPI Strip + Period Switcher
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                KpiBlock("Minutes", "${recap.totalListeningMinutes.toInt()}")
-                                KpiBlock("Plays", "${recap.totalPlays}")
-                                KpiBlock("Artists", "${recap.uniqueArtists}")
-                                KpiBlock("Tracks", "${recap.uniqueTracks}")
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(palette.surfaceElevated)
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                RecapPeriodTab.entries.forEach { p ->
-                                    val active = period == p
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(if (active) palette.accent else Color.Transparent)
-                                            .clickable { period = p }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            p.label,
-                                            fontSize = LokalType.Small,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (active) palette.onAccent else palette.textSecondary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 24-Hour Rhythm Bar Chart
-                    item {
-                        HorizontalDivider(color = palette.border)
-                        Spacer(Modifier.height(14.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("24-Hour Rhythm", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
-                            Row(
-                                modifier = Modifier.fillMaxWidth().height(92.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                verticalAlignment = Alignment.Bottom
-                            ) {
-                                recap.hourlyClock.forEach { count ->
-                                    val frac = (count.toFloat() / maxHour.toFloat()).coerceIn(0.08f, 1f)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight(frac)
-                                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                            .background(if (count > 0) palette.accent else palette.border)
-                                    )
-                                }
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                listOf("00h", "06h", "12h", "18h", "23h").forEach { lbl ->
-                                    Text(lbl, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.textMuted)
-                                }
-                            }
-                        }
-                    }
-
-                    // Top Artists
-                    if (recap.topArtists.isNotEmpty()) {
-                        item {
-                            HorizontalDivider(color = palette.border)
-                            Spacer(Modifier.height(14.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Top Artists", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
-                                recap.topArtists.take(5).forEachIndexed { idx, artist ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Text("0${idx + 1}", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textMuted, modifier = Modifier.width(26.dp))
-                                            Text(artist.artist, fontSize = LokalType.BodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        Text("${artist.playCount}×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textSecondary)
-                                    }
-                                    HorizontalDivider(color = palette.border)
-                                }
-                            }
-                        }
-                    }
-
-                    // Top Tracks
-                    if (recap.topTracks.isNotEmpty()) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Top Tracks", style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
-                                recap.topTracks.take(5).forEach { top ->
-                                    val foundTrack = state.tracks.firstOrNull { it.id == top.trackId }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable(enabled = foundTrack != null) {
-                                                foundTrack?.let { controller.playQueue(listOf(it), 0, source = "Top Tracks") }
-                                            }
-                                            .padding(vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                                            TrackArtwork(artworkUri = foundTrack?.artworkUri, size = 36.dp, cornerRadius = LokalRadius.Sm, seed = top.title)
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(top.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(top.artist, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
-                                        Text("${top.playCount}×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textSecondary)
-                                    }
-                                    HorizontalDivider(color = palette.border)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            YouSubTab.MILESTONES -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 175.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    milestones.forEach { m ->
-                        item(key = m.id) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .lokalSurface(cornerRadius = LokalRadius.Lg, highlightAccent = m.unlocked)
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        Icon(
-                                            Icons.Default.EmojiEvents,
-                                            null,
-                                            tint = if (m.unlocked) palette.accent else palette.textMuted,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(m.title, style = MaterialTheme.typography.titleLarge, fontSize = LokalType.Title, color = palette.textPrimary)
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(m.detail, fontSize = LokalType.Body, color = palette.textSecondary)
-                                }
-                                Text(
-                                    m.progressText,
-                                    fontFamily = DMMonoFontFamily,
-                                    fontSize = LokalType.Small,
-                                    color = if (m.unlocked) palette.accent else palette.textMuted
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            YouSubTab.DESKTOP_LINK -> {
-                // Embeds the full real Lokal Link v2 LAN discovery, remote deck & 1-Tap Seamless Handoff!
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    LinkDevicesScreen(state = state, controller = controller)
-                }
-            }
+            Spacer(Modifier.weight(1f))
+            Text(headline, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            Text(detail, fontSize = 12.sp, color = sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
 
-    // Tap-through Replay Story Modal
-    if (storyOpen) {
-        val slides = listOf(
-            Triple("${period.label.uppercase()} REPLAY", "${recap.totalListeningMinutes.toInt()} minutes in lossless space.", "Across ${recap.totalPlays} plays, ${recap.uniqueArtists} artists, and ${recap.uniqueTracks} tracks."),
-            Triple("LISTENING ARCHETYPE", personality, "100% private local SQLite analytics on your device."),
-            Triple("TOP ARTIST", recap.topArtists.firstOrNull()?.artist ?: "Start listening", "${recap.topArtists.firstOrNull()?.playCount ?: 0} plays logged locally."),
-            Triple("MOST PLAYED TRACK", recap.topTracks.firstOrNull()?.title ?: "Play your library", recap.topTracks.firstOrNull()?.artist ?: "Your top track will appear here.")
-        )
-        val cur = slides[storySlide.coerceIn(0, slides.lastIndex)]
-        Dialog(
-            onDismissRequest = { storyOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
+@Composable
+private fun YouStatFigure(value: String, label: String, modifier: Modifier = Modifier) {
+    val palette = LocalLokalPalette.current
+    Column(modifier = modifier) {
+        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(label, fontFamily = DMMonoFontFamily, fontSize = 10.sp, color = palette.textSecondary, letterSpacing = 0.7.sp)
+    }
+}
+
+@Composable
+private fun YouTopList(title: String, rows: List<Pair<String, String>>) {
+    val palette = LocalLokalPalette.current
+    Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)) {
+        Text(title, fontFamily = DMMonoFontFamily, fontSize = 10.sp, color = palette.textSecondary, letterSpacing = 0.8.sp)
+        Spacer(Modifier.height(6.dp))
+        rows.forEachIndexed { i, (main, right) ->
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.85f))
-                    .clickable { storyOpen = false }
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 380.dp)
-                        .fillMaxWidth()
-                        .height(540.dp)
-                        .clip(RoundedCornerShape(LokalRadius.Sheet))
-                        .background(Brush.linearGradient(listOf(Color(0xFF1B1824), Color(0xFF0E0E12), Color(0xFF08080A))))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(LokalRadius.Sheet))
-                        .clickable {
-                            if (storySlide < slides.lastIndex) storySlide += 1 else storyOpen = false
-                        }
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-                            slides.indices.forEach { idx ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(3.dp)
-                                        .clip(CircleShape)
-                                        .background(if (idx <= storySlide) palette.accent else Color.White.copy(alpha = 0.20f))
-                                )
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(cur.first, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.65f))
-                            IconButton(onClick = { storyOpen = false }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.Close, "Close", tint = Color.White, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(cur.second, fontFamily = CalSansFontFamily, fontSize = LokalType.DisplayLarge, lineHeight = 34.sp, color = Color.White)
-                        Text(cur.third, fontSize = LokalType.BodyLarge, color = Color.White.copy(alpha = 0.74f))
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Lokal Replay", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.55f))
-                        Text(if (storySlide < slides.lastIndex) "Tap for next →" else "Done", fontSize = LokalType.Small, fontWeight = FontWeight.Medium, color = Color.White)
-                    }
-                }
+                Text(
+                    "${i + 1}",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 12.sp,
+                    color = palette.accent,
+                    modifier = Modifier.width(22.dp)
+                )
+                Text(
+                    main,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    right,
+                    fontSize = 12.sp,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
 }
 
 @Composable
-private fun KpiBlock(label: String, value: String) {
+private fun YouAccountChip(label: String, connected: Boolean, onClick: () -> Unit) {
     val palette = LocalLokalPalette.current
-    Column {
-        Text(value, fontFamily = CalSansFontFamily, fontSize = LokalType.DisplayLarge, color = palette.textPrimary)
-        Text(label, fontSize = LokalType.Small, color = palette.textSecondary)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(palette.surfaceCard)
+            .border(1.dp, if (connected) palette.accent.copy(alpha = 0.40f) else palette.border, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (connected) palette.accent else palette.textMuted)
+        )
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+        Text(
+            if (connected) "CONNECTED" else "CONNECT",
+            fontFamily = DMMonoFontFamily,
+            fontSize = 10.sp,
+            color = if (connected) palette.accent else palette.textSecondary,
+            letterSpacing = 0.6.sp
+        )
     }
 }

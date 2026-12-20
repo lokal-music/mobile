@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var selectedTab: Int = 0 // 0 = Home, 1 = Library, 2 = You, 3 = Search
     @State private var showDevicesSheet: Bool = false
     @State private var showSettingsSheet: Bool = false
+    @State private var detailStack: [DetailDestination] = []
     @State private var sheetProgress: CGFloat = 0
     @State private var draggingSheet: Bool = false
 
@@ -43,21 +44,45 @@ struct ContentView: View {
                     case 0:
                         HomeView(
                             onOpenDevices: { showDevicesSheet = true },
-                            onOpenRecap: { selectedTab = 2 }
+                            onOpenRecap: { selectedTab = 2 },
+                            onOpenSettings: { showSettingsSheet = true }
                         )
                     case 1:
-                        LibraryView()
+                        LibraryView(
+                            onOpenSettings: { showSettingsSheet = true },
+                            onOpenDetail: { detailStack.append($0) }
+                        )
                     case 2:
                         YouRecapView(
                             onOpenDevices: { showDevicesSheet = true },
                             onOpenSettings: { showSettingsSheet = true }
                         )
                     default:
-                        SearchView(onOpenSettings: { showSettingsSheet = true })
+                        SearchView(
+                            onOpenSettings: { showSettingsSheet = true },
+                            onOpenDetail: { detailStack.append($0) }
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(app.accentTheme.backgroundColor.ignoresSafeArea())
+
+                // Full-screen Album / Artist Detail Overlay (1:1 Flutter LokalMusicDetailPage)
+                if let top = detailStack.last {
+                    MusicDetailView(
+                        destination: top,
+                        onBack: {
+                            if !detailStack.isEmpty { detailStack.removeLast() }
+                        },
+                        onNavigate: { dest in
+                            detailStack.append(dest)
+                        }
+                    )
+                    .environmentObject(app)
+                    .id(top.id)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(2)
+                }
 
                 // Floating Liquid Glass Dock (`Home · Library · You` capsule + separate circular `Search` button)
                 VStack(spacing: 8) {
@@ -83,6 +108,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
+                .zIndex(5)
 
                 // Unified Finger-Driven Full Player Overlay
                 if app.showNowPlayingSheet || sheetProgress > 0.001 {
@@ -90,6 +116,7 @@ struct ContentView: View {
                         .opacity(0.60 * Double(sheetProgress))
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
+                        .zIndex(9)
 
                     NowPlayingSheet(
                         onCollapse: { setSheetOpen(false, travel: travel) },
@@ -111,8 +138,10 @@ struct ContentView: View {
                     .offset(y: (1 - sheetProgress) * travel)
                     .opacity(Double(min(1, sheetProgress / 0.12)))
                     .ignoresSafeArea()
+                    .zIndex(10)
                 }
             }
+            .animation(.easeInOut(duration: 0.24), value: detailStack.count)
             .onChange(of: app.showNowPlayingSheet) { open in
                 if !draggingSheet {
                     setSheetOpen(open, travel: travel)

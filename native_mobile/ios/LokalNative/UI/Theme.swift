@@ -153,19 +153,38 @@ struct TrackArtworkView: View {
     }
 }
 
-/// Edge-to-edge continuous blurred album-cover backdrop (never squeezed in the center).
+/// Edge-to-edge continuous blurred album-cover backdrop with smooth crossfade on track change.
 struct FullBleedBlurredBackdropView: View {
     let urlString: String?
     let ambient: Color
     let background: Color
     let isPlaying: Bool
 
+    @State private var activeUrl: String? = nil
+    @State private var previousUrl: String? = nil
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 background
 
-                if let urlStr = urlString, let url = URL(string: urlStr) {
+                if let prev = previousUrl, prev != activeUrl, let url = URL(string: prev) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width * 1.24, height: geo.size.height * 1.24)
+                                .blur(radius: 56)
+                                .saturation(1.32)
+                                .opacity(isPlaying ? 0.56 : 0.40)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                }
+
+                if let urlStr = activeUrl ?? urlString, let url = URL(string: urlStr) {
                     AsyncImage(url: url) { phase in
                         if case .success(let image) = phase {
                             image
@@ -177,6 +196,8 @@ struct FullBleedBlurredBackdropView: View {
                                 .opacity(isPlaying ? 0.62 : 0.44)
                         }
                     }
+                    .id(urlStr)
+                    .transition(.opacity)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                 }
@@ -192,8 +213,16 @@ struct FullBleedBlurredBackdropView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
+                .animation(.easeInOut(duration: 0.6), value: ambient)
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear { activeUrl = urlString }
+            .onChange(of: urlString) { newVal in
+                previousUrl = activeUrl
+                withAnimation(.easeInOut(duration: 0.6)) {
+                    activeUrl = newVal
+                }
+            }
         }
         .ignoresSafeArea()
     }
@@ -334,5 +363,27 @@ struct TrackRowView: View {
         if !track.album.isEmpty { parts.append(track.album) }
         if track.durationMs > 0 { parts.append(formatTimeMs(track.durationMs)) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Unified 44pt circular glass header button matching Flutter's `LokalGlassButton`.
+struct LokalGlassCircleButton: View {
+    let systemName: String
+    var tint: Color = .white
+    var size: CGFloat = 44
+    var iconSize: CGFloat = 19
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: size, height: size)
+                .background(Color.white.opacity(0.08))
+                .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
     }
 }

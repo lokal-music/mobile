@@ -17,6 +17,10 @@ final class AppState: ObservableObject {
     @Published var smartMixes: [SmartMix] = []
     @Published var playlists: [PlaylistModel] = []
     @Published var recap: RecapStats = .empty
+    @Published var recapSummary: RecapSummary = .empty
+    @Published var profileName: String = "Listener"
+    @Published var followedArtists: Set<String> = []
+    @Published var savedOnlineAlbums: [OnlineCatalogueAlbum] = []
     @Published var isScanning: Bool = false
     @Published var scanStatus: String? = nil
 
@@ -176,6 +180,13 @@ final class AppState: ObservableObject {
             let mixes = core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
             let pls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
             let recapStats = core.dispatchDecode(op: "recap_stats", payload: ["top_limit": 5], as: RecapStats.self) ?? .empty
+            let summary = core.dispatchDecode(op: "recap_summary", payload: ["top_limit": 5], as: RecapSummary.self) ?? .empty
+            let savedProfile = Self.getSettingSync("profile_name").flatMap { $0.isEmpty ? nil : $0 } ?? "Listener"
+            let savedFollowed = Set((Self.getSettingSync("followed_artists") ?? "").components(separatedBy: "||").filter { !$0.isEmpty })
+            let savedAlbums: [OnlineCatalogueAlbum] = {
+                guard let raw = Self.getSettingSync("saved_online_albums_json"), let d = raw.data(using: .utf8) else { return [] }
+                return (try? JSONDecoder().decode([OnlineCatalogueAlbum].self, from: d)) ?? []
+            }()
             let accStatus = core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
             let srcCfg = core.dispatchDecode(op: "sources_get_config", as: OnlineSourceConfig.self) ?? .defaultConfig
             let addonsList = core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
@@ -197,6 +208,10 @@ final class AppState: ObservableObject {
                 self.smartMixes = mixes
                 self.playlists = pls
                 self.recap = recapStats
+                self.recapSummary = summary
+                self.profileName = savedProfile
+                self.followedArtists = savedFollowed
+                self.savedOnlineAlbums = savedAlbums
                 self.accountsStatus = accStatus
                 self.onlineSourceConfig = srcCfg
                 self.httpAddons = addonsList
@@ -1730,6 +1745,192 @@ final class AppState: ObservableObject {
         case "alac", "m4a", "aac": return "audio/mp4"
         case "ogg", "opus": return "audio/ogg"
         default: return "audio/mpeg"
+        }
+    }
+
+    // MARK: - v3.4.0 Parity Helpers (Profile, Playlists CRUD, Transfer, Online Detail Pages)
+
+    func updateProfileName(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = clean.isEmpty ? "Listener" : clean
+        profileName = resolved
+        bgQueue.async {
+            _ = LokalCoreBridge.shared.dispatchRaw(op: "set_setting", payload: ["key": "profile_name", "value": resolved])
+        }
+    }
+
+    func toggleFollowArtist(_ artist: String) {
+        if let existing = followedArtists.first(where: { $0.caseInsensitiveCompare(artist) == .orderedSame }) {
+            followedArtists.remove(existing)
+        } else {
+            followedArtists.insert(artist)
+        }
+        let encoded = followedArtists.sorted().joined(separator: "||")
+        bgQueue.async {
+            _ = LokalCoreBridge.shared.dispatchRaw(op: "set_setting", payload: ["key": "followed_artists", "value": encoded])
+        }
+    }
+
+    func isAlbumSavedOnline(title: String, artist: String) -> Bool {
+        savedOnlineAlbums.contains {
+            $0.title.caseInsensitiveCompare(title) == .orderedSame &&
+            $0.artist.caseInsensitiveCompare(artist) == .orderedSame
+        }
+    }
+
+    func toggleSaveOnlineAlbum(_ album: OnlineCatalogueAlbum) {
+        if let idx = savedOnlineAlbums.firstIndex(where: {
+            $0.title.caseInsensitiveCompare(album.title) == .orderedSame &&
+            $0.artist.caseInsensitiveCompare(album.artist) == .orderedSame
+        }) {
+            savedOnlineAlbums.remove(at: idx)
+        } else {
+            savedOnlineAlbums.insert(album, at: 0)
+        }
+        let snapshot = savedOnlineAlbums
+        bgQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot), let str = String(data: data, encoding: .utf8) {
+                _ = LokalCoreBridge.shared.dispatchRaw(op: "set_setting", payload: ["key": "saved_online_albums_json", "value": str])
+            }
+        }
+    }
+
+    func removeTrackFromPlaylist(playlistId: String, trackId: String, completion: @escaping ([Track]) -> Void) {
+        bgQueue.async { [weak self] in
+            let core = LokalCoreBridge.shared
+            _ = core.dispatchRaw(op: "remove_track_from_playlist", payload: ["playlist_id": playlistId, "track_id": trackId])
+            let pls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
+            let trs = core.dispatchDecode(op: "playlist_tracks", payload: ["playlist_id": playlistId], as: [Track].self) ?? []
+            DispatchQueue.main.async {
+                self?.playlists = pls
+                completion(trs)
+            }
+        }
+    }
+
+    func renamePlaylist(playlistId: String, newName: String) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        bgQueue.async { [weak self] in
+            let core = LokalCoreBridge.shared
+            _ = core.dispatchRaw(op: "rename_playlist", payload: ["playlist_id": playlistId, "name": clean])
+            let pls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
+            DispatchQueue.main.async { self?.playlists = pls }
+        }
+    }
+
+    func deletePlaylist(playlistId: String) {
+        bgQueue.async { [weak self] in
+            let core = LokalCoreBridge.shared
+            _ = core.dispatchRaw(op: "delete_playlist", payload: ["playlist_id": playlistId])
+            let pls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
+            DispatchQueue.main.async { self?.playlists = pls }
+        }
+    }
+
+    func exportAccountsBundle(completion: @escaping (Result<String, Error>) -> Void) {
+        bgQueue.async {
+            let res = LokalCoreBridge.shared.dispatchRaw(op: "accounts_export_bundle")
+            DispatchQueue.main.async {
+                if res.ok, let dict = res.data as? [String: Any],
+                   let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]),
+                   let str = String(data: data, encoding: .utf8) {
+                    completion(.success(str))
+                } else {
+                    completion(.failure(NSError(domain: "Lokal", code: 1, userInfo: [NSLocalizedDescriptionKey: res.error ?? "Export failed"])))
+                }
+            }
+        }
+    }
+
+    func importAccountsBundle(_ bundleJson: String, completion: @escaping (Result<AccountTransferResult, Error>) -> Void) {
+        bgQueue.async { [weak self] in
+            let core = LokalCoreBridge.shared
+            let res = core.dispatchRaw(op: "accounts_import_bundle", payload: ["bundle_json": bundleJson])
+            guard res.ok, let dict = res.data as? [String: Any] else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "Lokal", code: 1, userInfo: [NSLocalizedDescriptionKey: res.error ?? "Import failed"])))
+                }
+                return
+            }
+            let imported = (dict["imported"] as? [String]) ?? []
+            let count = (dict["count"] as? Int) ?? imported.count
+            let accStatus = core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
+            let srcCfg = core.dispatchDecode(op: "sources_get_config", as: OnlineSourceConfig.self) ?? .defaultConfig
+            let addonsList = core.dispatchDecode(op: "http_addons_list", as: [HttpAddon].self) ?? []
+            let serversList = core.dispatchDecode(op: "network_servers_list", as: [NetworkServer].self) ?? []
+            DispatchQueue.main.async {
+                self?.accountsStatus = accStatus
+                self?.onlineSourceConfig = srcCfg
+                self?.httpAddons = addonsList
+                self?.networkServers = serversList
+                completion(.success(AccountTransferResult(imported: imported, count: count)))
+            }
+        }
+    }
+
+    func fetchOnlineArtistPage(artist: String, knownTitles: [String], appleArtistId: String? = nil, refresh: Bool = false, completion: @escaping (Result<OnlineArtistPage, Error>) -> Void) {
+        bgQueue.async {
+            var payload: [String: Any] = ["artist": artist, "known_titles": Array(knownTitles.prefix(60)), "refresh": refresh]
+            if let aid = appleArtistId, !aid.isEmpty { payload["apple_artist_id"] = aid }
+            if let page = LokalCoreBridge.shared.dispatchDecode(op: "fetch_online_artist_page", payload: payload, as: OnlineArtistPage.self) {
+                DispatchQueue.main.async { completion(.success(page)) }
+            } else {
+                DispatchQueue.main.async { completion(.failure(NSError(domain: "Lokal", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not load online artist page."]))) }
+            }
+        }
+    }
+
+    func fetchOnlineAlbumPage(title: String, artist: String, collectionId: String? = nil, refresh: Bool = false, completion: @escaping (Result<OnlineAlbumPage, Error>) -> Void) {
+        bgQueue.async {
+            var payload: [String: Any] = ["title": title, "artist": artist, "refresh": refresh]
+            if let cid = collectionId, !cid.isEmpty { payload["collection_id"] = cid }
+            if let page = LokalCoreBridge.shared.dispatchDecode(op: "fetch_online_album_page", payload: payload, as: OnlineAlbumPage.self) {
+                DispatchQueue.main.async { completion(.success(page)) }
+            } else {
+                DispatchQueue.main.async { completion(.failure(NSError(domain: "Lokal", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not load online album page."]))) }
+            }
+        }
+    }
+
+    func playOnlineCatalogueTrack(title: String, artist: String, album: String, artworkUrl: String?, durationMs: Int64, previewUrl: String?, completion: @escaping (Bool) -> Void) {
+        bgQueue.async { [weak self] in
+            let res = LokalCoreBridge.shared.dispatchRaw(op: "online_search_all", payload: ["query": "\(artist) \(title)", "limit": 8])
+            if let dict = res.data as? [String: Any],
+               let tracksArr = dict["tracks"],
+               let jsonData = try? JSONSerialization.data(withJSONObject: tracksArr),
+               let results = try? JSONDecoder().decode([OnlineTrack].self, from: jsonData),
+               let match = results.first(where: { $0.title.caseInsensitiveCompare(title) == .orderedSame }) ?? results.first {
+                DispatchQueue.main.async {
+                    self?.playOnlineTrack(match)
+                    completion(true)
+                }
+                return
+            }
+            if let prev = previewUrl, !prev.isEmpty {
+                let tr = Track(
+                    id: "preview:\(artist.lowercased()):\(title.lowercased())",
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    genre: "",
+                    durationMs: durationMs > 0 ? durationMs : 30000,
+                    uri: prev,
+                    artworkUri: artworkUrl,
+                    codec: "aac",
+                    qualityTier: "Preview",
+                    liked: false,
+                    playCount: 0,
+                    addedAt: 0,
+                    isRemoteStream: true
+                )
+                DispatchQueue.main.async {
+                    self?.playQueue([tr], startIndex: 0, source: "Online Preview")
+                    completion(true)
+                }
+                return
+            }
+            DispatchQueue.main.async { completion(false) }
         }
     }
 }

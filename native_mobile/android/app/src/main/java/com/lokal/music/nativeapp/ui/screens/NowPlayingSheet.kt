@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -251,9 +253,14 @@ fun NowPlayingFullSheet(
         controller.setFullscreenCoverMode(!state.fullscreenCoverMode)
     }
 
-    val ambientColor = remember(track?.id, palette.accent) {
+    val targetAmbientColor = remember(track?.id, palette.accent) {
         ambientColorForSeed(track?.let { "${it.artist}:${it.album}" }, palette.accent)
     }
+    val ambientColor by animateColorAsState(
+        targetValue = targetAmbientColor,
+        animationSpec = tween(durationMillis = 550),
+        label = "playerAmbientColor"
+    )
 
     // Space Mode (Fullscreen Cinema-Subtitle Lyrics Overlay)
     if (spaceModeOpen && hasSyncedLyrics && track != null) {
@@ -320,15 +327,22 @@ fun NowPlayingFullSheet(
                         onDoubleClick = { toggleFullscreenCover() }
                     )
             ) {
-                if (!track.artworkUri.isNullOrBlank()) {
-                    AsyncImage(
-                        model = track.artworkUri,
-                        contentDescription = track.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .scale(posterScale)
-                    )
+                Crossfade(
+                    targetState = track.artworkUri,
+                    animationSpec = tween(durationMillis = 550),
+                    label = "fullscreenPosterCrossfade",
+                    modifier = Modifier.fillMaxSize()
+                ) { uri ->
+                    if (!uri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = uri,
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .scale(posterScale)
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -1006,7 +1020,12 @@ private fun PlayerTimeline(
     val displayPosMs = (progressRatio * duration).toLong()
     val remainingMs = (duration - displayPosMs).coerceAtLeast(0L)
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         if (state.seekbarStyle == SeekbarStyle.WAVEFORM) {
             val peaks = remember(track.id) { deterministicWaveformPeaks("${track.id}:${track.title}", 48) }
             Row(
@@ -1048,19 +1067,62 @@ private fun PlayerTimeline(
                 }
             }
         } else {
-            Slider(
-                value = progressRatio,
-                onValueChange = { dragRatio = it },
-                onValueChangeFinished = {
-                    dragRatio?.let { onSeek((it * duration).toLong()) }
-                    dragRatio = null
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+            // Fixed-height custom hairline scrubber so tapping/dragging NEVER shifts sibling UI elements
+            var dragging by remember(track.id) { mutableStateOf(false) }
+            val thumbSize by animateDpAsState(if (dragging) 13.dp else 10.dp, label = "seekThumb")
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .pointerInput(track.id, duration) {
+                        detectTapGestures { offset ->
+                            val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            onSeek((r * duration).toLong())
+                        }
+                    }
+                    .pointerInput(track.id, duration) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragging = true },
+                            onDragEnd = {
+                                dragging = false
+                                dragRatio?.let { onSeek((it * duration).toLong()) }
+                                dragRatio = null
+                            },
+                            onDragCancel = {
+                                dragging = false
+                                dragRatio = null
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                val trackW = maxWidth
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.24f))
                 )
-            )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressRatio)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = ((trackW - thumbSize) * progressRatio).coerceAtLeast(0.dp))
+                        .size(thumbSize)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                )
+            }
         }
 
         Row(
@@ -1246,72 +1308,77 @@ private fun CompactVolumeBar(
     onToggleMute: () -> Unit
 ) {
     var dragging by remember { mutableStateOf(false) }
-    val thumbSize by animateDpAsState(if (dragging) 14.dp else 10.dp, label = "volThumb")
+    val thumbSize by animateDpAsState(if (dragging) 11.dp else 9.dp, label = "volThumb")
     val clamped = volume.coerceIn(0f, 1f)
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(24.dp)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onVolumeChange(frac)
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragging = true },
-                        onDragEnd = { dragging = false },
-                        onDragCancel = { dragging = false },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                .fillMaxWidth(0.62f)
+                .widthIn(min = 164.dp, max = 212.dp)
+                .height(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                             onVolumeChange(frac)
                         }
-                    )
-                },
-            contentAlignment = Alignment.CenterStart
-        ) {
-            val trackW = maxWidth
-            Box(
+                    }
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragging = true },
+                            onDragEnd = { dragging = false },
+                            onDragCancel = { dragging = false },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onVolumeChange(frac)
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                val trackW = maxWidth
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clamped)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.92f))
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = ((trackW - thumbSize) * clamped).coerceAtLeast(0.dp))
+                        .size(thumbSize)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                )
+            }
+            Icon(
+                imageVector = if (clamped <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = "Mute/Unmute",
+                tint = Color.White.copy(alpha = 0.78f),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(clamped)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.92f))
-            )
-            Box(
-                modifier = Modifier
-                    .offset(x = ((trackW - thumbSize) * clamped).coerceAtLeast(0.dp))
-                    .size(thumbSize)
-                    .clip(CircleShape)
-                    .background(Color.White)
+                    .size(16.dp)
+                    .clickable(onClick = onToggleMute)
             )
         }
-        Icon(
-            imageVector = if (clamped <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-            contentDescription = "Mute/Unmute",
-            tint = Color.White.copy(alpha = 0.78f),
-            modifier = Modifier
-                .size(18.dp)
-                .clickable(onClick = onToggleMute)
-        )
     }
 }
 

@@ -32,6 +32,7 @@ import 'package:flick/data/repositories/folder_repository.dart';
 import 'package:flick/data/repositories/song_repository.dart';
 import 'package:flick/providers/library_scanner_provider.dart';
 import 'package:flick/providers/songs_provider.dart';
+import 'package:flick/services/accounts_key_export_service.dart';
 import 'package:flick/services/alac_converter_service.dart';
 import 'package:flick/services/album_art_service.dart';
 import 'package:flick/services/fingerprint_cache_service.dart';
@@ -57,6 +58,56 @@ String _bytes(int bytes) {
 
 void _say(BuildContext context, String message) {
   if (context.mounted) LokalToast.show(context, message);
+}
+
+Future<void> _exportAccountsForNative(BuildContext context) async {
+  final choice = await showLokalSettingsSheet<String>(
+    context: context,
+    title: lokalText('Export accounts & keys'),
+    builder: (sheetContext) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const LokalSettingsNotice(
+          warning: true,
+          text:
+              'This export contains unencrypted tokens, cookies and API keys. '
+              'Import it directly into Lokal Native and delete the exported file afterward.',
+        ),
+        const SizedBox(height: 16),
+        LokalSettingsActionButton(
+          label: lokalText('Save / Share JSON file'),
+          icon: Icons.ios_share_rounded,
+          expand: true,
+          onPressed: () => Navigator.of(sheetContext).pop('file'),
+        ),
+        const SizedBox(height: 10),
+        LokalSettingsActionButton(
+          label: lokalText('Copy JSON to clipboard'),
+          icon: Icons.copy_rounded,
+          primary: false,
+          expand: true,
+          onPressed: () => Navigator.of(sheetContext).pop('copy'),
+        ),
+      ],
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+  const exporter = AccountsKeyExportService();
+  try {
+    if (choice == 'copy') {
+      await exporter.copyToClipboard();
+      if (context.mounted) {
+        _say(context, lokalText('Accounts & keys JSON copied to clipboard.'));
+      }
+    } else {
+      await exporter.writeAndShareFile(context);
+    }
+  } catch (error) {
+    if (context.mounted) {
+      _say(context, lokalText('Export failed: {error}', args: {'error': '$error'}));
+    }
+  }
 }
 
 Future<bool> _confirm(
@@ -158,6 +209,14 @@ List<LokalSettingsSection> dataSettings(
         label: lokalText('Last.fm'),
         description: lokalText('Scrobbling and Discovery'),
         child: LastFmSettingsTile(),
+      ),
+      LokalSettingLink(
+        label: lokalText('Export accounts & keys for Lokal Native'),
+        description: lokalText(
+          'Transfer your saved tokens, API keys, HTTP add-ons and server credentials to Lokal Native.',
+        ),
+        icon: Icons.key_rounded,
+        onTap: () => unawaited(_exportAccountsForNative(context)),
       ),
     ],
   ),

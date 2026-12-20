@@ -3,6 +3,7 @@ import SwiftUI
 struct SearchView: View {
     @EnvironmentObject var app: AppState
     var onOpenSettings: () -> Void = {}
+    var onOpenDetail: (DetailDestination) -> Void = { _ in }
 
     private enum Scope: String, CaseIterable, Identifiable {
         case all = "All"
@@ -34,25 +35,13 @@ struct SearchView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Unified Local Index")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(red: 0.60, green: 0.62, blue: 0.70))
-                        Text("Search")
-                            .font(.system(size: 30, weight: .bold))
-                            .foregroundColor(.white)
-                    }
+                    Text("Search")
+                        .font(.system(size: 26, weight: .heavy))
+                        .foregroundColor(.white)
                     Spacer()
-                    Button(action: onOpenSettings) {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 18))
-                            .foregroundColor(Color(red: 0.65, green: 0.67, blue: 0.75))
-                            .frame(width: 38, height: 38)
-                            .background(cardFill)
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
+                    LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
                 }
+                .frame(height: 44)
 
                 // Search bar
                 HStack(spacing: 10) {
@@ -257,7 +246,14 @@ struct SearchView: View {
                             .padding(10)
                             .obsidianCard(cornerRadius: 16, fill: cardFill)
                             .onTapGesture {
-                                app.playQueue(album.tracks, startIndex: 0, source: album.album)
+                                onOpenDetail(.album(
+                                    title: album.album,
+                                    artist: album.artist,
+                                    year: album.tracks.first?.year ?? 0,
+                                    collectionId: nil,
+                                    artworkUrl: album.artworkUri,
+                                    initialOnline: true
+                                ))
                             }
                         }
                     }
@@ -296,7 +292,11 @@ struct SearchView: View {
                             .padding(10)
                             .obsidianCard(cornerRadius: 16, fill: cardFill)
                             .onTapGesture {
-                                app.playQueue(list, startIndex: 0, source: artistName)
+                                onOpenDetail(.artist(
+                                    name: artistName,
+                                    appleArtistId: nil,
+                                    initialOnline: true
+                                ))
                             }
                         }
                     }

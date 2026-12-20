@@ -24,6 +24,10 @@ pub struct Track {
     pub play_count: i64,
     pub last_played_at: Option<i64>,
     pub added_at: i64,
+    #[serde(default)]
+    pub folder_path: String,
+    #[serde(default)]
+    pub year: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +44,10 @@ pub struct TrackInput {
     pub sample_rate_hz: Option<u32>,
     pub bit_depth: Option<u16>,
     pub bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    pub folder_path: Option<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +205,9 @@ impl LibraryDb {
         )
         .map_err(|e| format!("failed to initialize schema: {e}"))?;
 
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0", []);
+
         Ok(Self { conn })
     }
 
@@ -245,8 +256,8 @@ impl LibraryDb {
                 INSERT INTO tracks (
                     id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                     codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                    liked, play_count, last_played_at, added_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, 0, NULL, ?14)
+                    liked, play_count, last_played_at, added_at, folder_path, year
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, 0, NULL, ?14, ?15, ?16)
                 ON CONFLICT(uri) DO UPDATE SET
                     title = excluded.title,
                     artist = excluded.artist,
@@ -258,7 +269,9 @@ impl LibraryDb {
                     sample_rate_hz = excluded.sample_rate_hz,
                     bit_depth = excluded.bit_depth,
                     bitrate_kbps = excluded.bitrate_kbps,
-                    quality_tier = excluded.quality_tier
+                    quality_tier = excluded.quality_tier,
+                    folder_path = CASE WHEN excluded.folder_path != '' THEN excluded.folder_path ELSE tracks.folder_path END,
+                    year = CASE WHEN excluded.year > 0 THEN excluded.year ELSE tracks.year END
                 ",
                 params![
                     id,
@@ -274,7 +287,9 @@ impl LibraryDb {
                     input.bit_depth,
                     input.bitrate_kbps,
                     tier,
-                    now
+                    now,
+                    input.folder_path.as_deref().unwrap_or("").trim().trim_end_matches('/'),
+                    input.year.unwrap_or(0).max(0)
                 ],
             )
             .map_err(|e| format!("upsert track error: {e}"))?;
@@ -292,7 +307,7 @@ impl LibraryDb {
                 "
                 SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                        codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                       liked, play_count, last_played_at, added_at
+                       liked, play_count, last_played_at, added_at, folder_path, year
                 FROM tracks
                 ORDER BY added_at DESC, title COLLATE NOCASE ASC
                 LIMIT ?1 OFFSET ?2
@@ -322,7 +337,7 @@ impl LibraryDb {
                 "
                 SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                        codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                       liked, play_count, last_played_at, added_at
+                       liked, play_count, last_played_at, added_at, folder_path, year
                 FROM tracks
                 WHERE title LIKE ?1 ESCAPE '\\'
                    OR artist LIKE ?1 ESCAPE '\\'
@@ -437,7 +452,7 @@ impl LibraryDb {
                 "
                 SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                        codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                       liked, play_count, last_played_at, added_at
+                       liked, play_count, last_played_at, added_at, folder_path, year
                 FROM tracks
                 WHERE last_played_at IS NOT NULL
                 ORDER BY last_played_at DESC
@@ -492,7 +507,7 @@ impl LibraryDb {
             "
             SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                    codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                   liked, play_count, last_played_at, added_at
+                   liked, play_count, last_played_at, added_at, folder_path, year
             FROM tracks
             WHERE liked = 1 OR play_count > 0
             ORDER BY liked DESC, play_count DESC, added_at DESC
@@ -512,7 +527,7 @@ impl LibraryDb {
             "
             SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                    codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                   liked, play_count, last_played_at, added_at
+                   liked, play_count, last_played_at, added_at, folder_path, year
             FROM tracks
             WHERE quality_tier IN ('Hi-Res Lossless', 'Lossless')
             ORDER BY CASE WHEN quality_tier = 'Hi-Res Lossless' THEN 0 ELSE 1 END, play_count DESC
@@ -542,7 +557,7 @@ impl LibraryDb {
             "
             SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                    codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
-                   liked, play_count, last_played_at, added_at
+                   liked, play_count, last_played_at, added_at, folder_path, year
             FROM tracks
             WHERE play_count = 0
             ORDER BY added_at ASC
@@ -638,7 +653,7 @@ impl LibraryDb {
                 "
                 SELECT t.id, t.title, t.artist, t.album, t.genre, t.duration_ms, t.uri, t.artwork_uri,
                        t.codec, t.sample_rate_hz, t.bit_depth, t.bitrate_kbps, t.quality_tier,
-                       t.liked, t.play_count, t.last_played_at, t.added_at
+                       t.liked, t.play_count, t.last_played_at, t.added_at, t.folder_path, t.year
                 FROM tracks t
                 INNER JOIN playlist_tracks pt ON pt.track_id = t.id
                 WHERE pt.playlist_id = ?1
@@ -653,6 +668,37 @@ impl LibraryDb {
 
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("playlist_tracks map: {e}"))
+    }
+
+    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+                params![playlist_id, track_id],
+            )
+            .map_err(|e| format!("remove_track_from_playlist: {e}"))?;
+        Ok(())
+    }
+
+    pub fn rename_playlist(&self, playlist_id: &str, new_name: &str) -> Result<(), String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err("Playlist name cannot be empty.".to_string());
+        }
+        self.conn
+            .execute(
+                "UPDATE playlists SET name = ?1 WHERE id = ?2",
+                params![trimmed, playlist_id],
+            )
+            .map_err(|e| format!("rename_playlist: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])
+            .map_err(|e| format!("delete_playlist: {e}"))?;
+        Ok(())
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
@@ -934,6 +980,8 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         play_count: row.get(14)?,
         last_played_at: row.get(15)?,
         added_at: row.get(16)?,
+        folder_path: row.get::<_, String>(17).unwrap_or_default(),
+        year: row.get::<_, i32>(18).unwrap_or(0),
     })
 }
 

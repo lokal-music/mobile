@@ -31,6 +31,7 @@ import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.model.OnlineTrack
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.morneye.MorneyeResult
+import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.components.TrackRow
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
@@ -128,24 +129,28 @@ fun SearchScreen(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 175.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header
+        // 1:1 Flutter clean Search Header
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        if (hasEnabledAddons) "Local Index + Morneye Add-ons" else "Unified Local Index",
-                        fontSize = LokalType.Small,
-                        color = palette.textSecondary
-                    )
-                    Text("Search", style = MaterialTheme.typography.headlineLarge, color = palette.textPrimary)
-                }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Default.Settings, "Settings", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-                }
+                Text(
+                    "Search",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.8).sp,
+                    color = palette.textPrimary
+                )
+                LokalGlassCircleButton(
+                    icon = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    onClick = onOpenSettings
+                )
             }
         }
 
