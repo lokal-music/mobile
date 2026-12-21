@@ -137,20 +137,26 @@ struct LyricsLine: Codable, Equatable, Identifiable {
     let text: String
     let words: [LyricsWord]
     var isBacking: Bool = false
+    /// Optional per-line extras. The core does not send them yet, so they stay nil and the UI shows nothing.
+    var translation: String? = nil
+    var romanization: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case startMs = "start_ms"
         case endMs = "end_ms"
         case text, words
         case isBacking = "is_backing"
+        case translation, romanization
     }
 
-    init(startMs: Int64, endMs: Int64?, text: String, words: [LyricsWord], isBacking: Bool = false) {
+    init(startMs: Int64, endMs: Int64?, text: String, words: [LyricsWord], isBacking: Bool = false, translation: String? = nil, romanization: String? = nil) {
         self.startMs = startMs
         self.endMs = endMs
         self.text = text
         self.words = words
         self.isBacking = isBacking
+        self.translation = translation
+        self.romanization = romanization
     }
 
     init(from decoder: Decoder) throws {
@@ -160,6 +166,8 @@ struct LyricsLine: Codable, Equatable, Identifiable {
         text = try c.decode(String.self, forKey: .text)
         words = (try? c.decode([LyricsWord].self, forKey: .words)) ?? []
         isBacking = (try? c.decode(Bool.self, forKey: .isBacking)) ?? false
+        translation = try? c.decodeIfPresent(String.self, forKey: .translation)
+        romanization = try? c.decodeIfPresent(String.self, forKey: .romanization)
     }
 }
 
