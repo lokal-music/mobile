@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellati
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -126,5 +128,52 @@ fun Modifier.swipeToSkip(
             val p = state.progress
             rotationZ = (state.translationX / (state.widthPx.coerceAtLeast(1f))) * 6f
             alpha = 1f - 0.55f * p
+        }
+}
+
+
+/**
+ * Swipe to skip WITHOUT moving anything: for the full-bleed cover, where sliding the whole screen looks wrong.
+ * The artwork crossfades instead (like Flutter's full cover); this only decides next/previous.
+ */
+fun Modifier.swipeToSkipInPlace(
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onCommitted: () -> Unit = {},
+    flingThresholdDpPerSec: Float = 550f
+): Modifier = composed {
+    val latestNext by rememberUpdatedState(onNext)
+    val latestPrev by rememberUpdatedState(onPrevious)
+    val latestCommitted by rememberUpdatedState(onCommitted)
+    var widthPx by remember { mutableStateOf(1f) }
+    this
+        .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+        .pointerInput(Unit) {
+            val flingThresholdPx = flingThresholdDpPerSec * density
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var raw = 0f
+                val slopped = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                    change.consume()
+                    raw = overSlop
+                }
+                if (slopped != null) {
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(slopped.uptimeMillis, slopped.position)
+                    val completed = horizontalDrag(slopped.id) { change ->
+                        raw += change.positionChange().x
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        change.consume()
+                    }
+                    val vx = if (completed) tracker.calculateVelocity().x else 0f
+                    val fast = abs(vx) > flingThresholdPx
+                    if (abs(raw) > widthPx * 0.22f || fast) {
+                        val dir = if (fast) sign(vx) else sign(raw)
+                        latestCommitted()
+                        // Finger moving right = back; left = forward.
+                        if (dir < 0f) latestNext() else latestPrev()
+                    }
+                }
+            }
         }
 }

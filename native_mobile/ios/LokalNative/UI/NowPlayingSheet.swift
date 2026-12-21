@@ -352,12 +352,16 @@ struct NowPlayingSheet: View {
                                 .saturation(1.15)
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .clipped()
+                                .id("fc-blur-" + urlStr)
+                                .transition(.opacity)
 
                             fullCoverImage(urlString: urlStr, width: geo.size.width, height: bannerH)
                                 .frame(width: geo.size.width, height: bannerH)
                                 .mask(
                                     LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom)
                                 )
+                                .id("fc-art-" + urlStr)
+                                .transition(.opacity)
                         }
                         LinearGradient(
                             stops: [
@@ -373,6 +377,7 @@ struct NowPlayingSheet: View {
                         )
                         .opacity(clearViewHidden ? 0.14 : 1.0)
                     }
+                    .animation(.easeInOut(duration: 0.8), value: track.artworkUri)
                     .ignoresSafeArea()
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.25)) { clearViewHidden.toggle() }
@@ -586,6 +591,12 @@ struct NowPlayingSheet: View {
                         isPullingDown = false
                         let estVelDown = (value.predictedEndTranslation.height - value.translation.height) * 4.0
                         onDragDismissEnd(estVelDown)
+                    } else if isFullscreenCover, overlayPanel == .none, activeSubSheet == nil,
+                              abs(value.translation.width) > 80,
+                              abs(value.translation.width) > abs(value.translation.height) * 1.5 {
+                        // Full cover never slides the screen: the artwork crossfades, this only skips.
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        if value.translation.width < 0 { app.nextTrack() } else { app.previousTrack() }
                     }
                 }
         )

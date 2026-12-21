@@ -125,6 +125,7 @@ import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
 import com.lokal.music.nativeapp.ui.components.rememberVsyncPositionMs
 import com.lokal.music.nativeapp.ui.components.sheetPullDown
 import com.lokal.music.nativeapp.ui.components.swipeToSkip
+import com.lokal.music.nativeapp.ui.components.swipeToSkipInPlace
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
 import com.lokal.music.nativeapp.ui.components.RotatingCd
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
@@ -275,6 +276,13 @@ fun NowPlayingFullSheet(
         onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
     )
 
+    // Full-bleed cover: no sliding screen, the artwork crossfades (Flutter behaviour).
+    val inPlaceSwipeModifier = Modifier.swipeToSkipInPlace(
+        onNext = { controller.nextTrack() },
+        onPrevious = { controller.previousTrack() },
+        onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    )
+
     val lyricsPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -404,7 +412,7 @@ fun NowPlayingFullSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(swipeModifier)
+                    .then(inPlaceSwipeModifier)
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -414,7 +422,7 @@ fun NowPlayingFullSheet(
             ) {
                 Crossfade(
                     targetState = track.artworkUri,
-                    animationSpec = tween(durationMillis = 520),
+                    animationSpec = tween(durationMillis = 800),
                     label = "fullscreenPosterCrossfade",
                     modifier = Modifier.fillMaxSize()
                 ) { uri ->
