@@ -420,46 +420,41 @@ fun NowPlayingFullSheet(
                 ) { uri ->
                     if (!uri.isNullOrBlank()) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val coverSize = maxWidth * 0.92f
-                            // Heavy ambient blur of the same cover fills the screen, so the sharp cover's
-                            // edges never show against it (Apple Music full-cover look).
+                            // Same construction as Flutter's FullBleedArtworkFrame and BitChord's sleeve:
+                            // the cover runs edge to edge from the very top, one banner tall
+                            // (width + status bar + 56dp), and dissolves over its bottom 42% along a
+                            // smootherStep curve into an artwork-coloured blur behind it.
+                            val statusTop = with(androidx.compose.ui.platform.LocalDensity.current) {
+                                WindowInsets.statusBars.getTop(this).toDp()
+                            }
+                            val bannerHeight = minOf(maxHeight, maxWidth + statusTop + 56.dp)
                             AsyncImage(
                                 model = uri,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { scaleX = 1.5f; scaleY = 1.5f }
+                                    .graphicsLayer { scaleX = 1.6f; scaleY = 1.6f }
                                     .let { m ->
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(80.dp)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(90.dp)
                                         else m.alpha(0.5f)
                                     }
                             )
-                            // The sharp cover, every edge dissolved by two multiplied fades.
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .padding(top = 64.dp)
-                                    .size(coverSize)
+                                    .fillMaxWidth()
+                                    .height(bannerHeight)
                                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                                     .drawWithContent {
                                         drawContent()
+                                        val stops = Array(17) { i ->
+                                            val t = i / 16f
+                                            val smoother = t * t * t * (t * (t * 6f - 15f) + 10f)
+                                            (0.58f + 0.42f * t) to Color.Black.copy(alpha = 1f - smoother)
+                                        }
                                         drawRect(
-                                            brush = Brush.horizontalGradient(
-                                                0.00f to Color.Transparent,
-                                                0.12f to Color.Black,
-                                                0.88f to Color.Black,
-                                                1.00f to Color.Transparent
-                                            ),
-                                            blendMode = BlendMode.DstIn
-                                        )
-                                        drawRect(
-                                            brush = Brush.verticalGradient(
-                                                0.00f to Color.Transparent,
-                                                0.12f to Color.Black,
-                                                0.88f to Color.Black,
-                                                1.00f to Color.Transparent
-                                            ),
+                                            brush = Brush.verticalGradient(0f to Color.Black, *stops),
                                             blendMode = BlendMode.DstIn
                                         )
                                     }
@@ -472,6 +467,7 @@ fun NowPlayingFullSheet(
                                         .fillMaxSize()
                                         .scale(posterScale)
                                 )
+                            }
                             }
                         }
                     }

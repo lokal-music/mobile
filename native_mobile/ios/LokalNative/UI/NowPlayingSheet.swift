@@ -278,6 +278,17 @@ struct NowPlayingSheet: View {
         return app.activeOutputIconName
     }
 
+    /// Opaque until 58% of the banner, then dissolves to clear along a smootherStep curve (BitChord's artworkBottomFade).
+    private static func coverFadeStops() -> [Gradient.Stop] {
+        var stops: [Gradient.Stop] = [Gradient.Stop(color: Color.black, location: 0.0)]
+        for i in 0...16 {
+            let t: Double = Double(i) / 16.0
+            let smoother: Double = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+            stops.append(Gradient.Stop(color: Color.black.opacity(1.0 - smoother), location: 0.58 + 0.42 * t))
+        }
+        return stops
+    }
+
     @ViewBuilder
     private func fullCoverImage(urlString: String, width: CGFloat, height: CGFloat) -> some View {
         let cachedOrLocal: UIImage? = {
@@ -326,28 +337,27 @@ struct NowPlayingSheet: View {
             // + vertically mirrored heavily blurred reflection extending down behind all controls.
             if isFullscreenCover, let track = track {
                 GeometryReader { geo in
-                    let coverSize = geo.size.width * 0.92
+                    // Same construction as Flutter's FullBleedArtworkFrame and BitChord's sleeve:
+                    // the cover runs edge to edge from the very top, one banner tall
+                    // (width + status bar + 56), and dissolves over its bottom 42% along a
+                    // smootherStep curve into an artwork-coloured blur behind it.
+                    let topInset = max(geo.safeAreaInsets.top, 44)
+                    let bannerH = min(geo.size.height, geo.size.width + topInset + 56)
+                    let fadeStops = Self.coverFadeStops()
                     ZStack(alignment: .top) {
                         if let urlStr = track.artworkUri {
-                            // Heavy ambient blur of the same cover fills the whole screen, so no edge of
-                            // the sharp cover is ever visible against it (Apple Music full-cover look).
                             fullCoverImage(urlString: urlStr, width: geo.size.width, height: geo.size.height)
-                                .scaleEffect(1.5)
-                                .blur(radius: 80)
+                                .scaleEffect(1.6)
+                                .blur(radius: 90)
                                 .saturation(1.15)
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .clipped()
 
-                            // The sharp cover, its edges dissolved by a blurred mask.
-                            fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
+                            fullCoverImage(urlString: urlStr, width: geo.size.width, height: bannerH)
+                                .frame(width: geo.size.width, height: bannerH)
                                 .mask(
-                                    RoundedRectangle(cornerRadius: 36, style: .continuous)
-                                        .fill(Color.black)
-                                        .padding(22)
-                                        .blur(radius: 20)
+                                    LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom)
                                 )
-                                .frame(width: coverSize, height: coverSize)
-                                .padding(.top, 64)
                         }
                         LinearGradient(
                             stops: [
