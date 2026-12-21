@@ -476,7 +476,6 @@ fun NowPlayingFullSheet(
                                         .scale(posterScale)
                                 )
                             }
-                            }
                         }
                     }
                 }
