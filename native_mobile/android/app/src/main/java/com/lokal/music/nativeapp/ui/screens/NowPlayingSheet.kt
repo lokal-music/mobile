@@ -473,7 +473,6 @@ fun NowPlayingFullSheet(
                                         .scale(posterScale)
                                 )
                             }
-                            }
                         }
                     }
                 }
