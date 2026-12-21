@@ -420,81 +420,59 @@ fun NowPlayingFullSheet(
                 ) { uri ->
                     if (!uri.isNullOrBlank()) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val coverSize = maxWidth
-                            val topOffset = 58.dp
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                // Subtle blurred mirrored top strip under status bar & header pill
-                                Box(
+                            val coverSize = maxWidth * 0.92f
+                            // Heavy ambient blur of the same cover fills the screen, so the sharp cover's
+                            // edges never show against it (Apple Music full-cover look).
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { scaleX = 1.5f; scaleY = 1.5f }
+                                    .let { m ->
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(80.dp)
+                                        else m.alpha(0.5f)
+                                    }
+                            )
+                            // The sharp cover, every edge dissolved by two multiplied fades.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 64.dp)
+                                    .size(coverSize)
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.12f to Color.Black,
+                                                0.88f to Color.Black,
+                                                1.00f to Color.Transparent
+                                            ),
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.12f to Color.Black,
+                                                0.88f to Color.Black,
+                                                1.00f to Color.Transparent
+                                            ),
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(topOffset)
-                                        .clipToBounds()
-                                ) {
-                                    AsyncImage(
-                                        model = uri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .graphicsLayer { scaleY = -1f }
-                                            .let { m ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(40.dp)
-                                                else m.alpha(0.55f)
-                                            }
-                                    )
-                                }
-                                // Full-width uncropped 1:1 album cover with feathered top/bottom edges
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(coverSize)
-                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    0.00f to Color.Transparent,
-                                                    0.08f to Color.Black,
-                                                    0.84f to Color.Black,
-                                                    1.00f to Color.Transparent
-                                                ),
-                                                blendMode = BlendMode.DstIn
-                                            )
-                                        }
-                                ) {
-                                    AsyncImage(
-                                        model = uri,
-                                        contentDescription = track.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .scale(posterScale)
-                                    )
-                                }
-                                // Bottom mirror blur reflection extending seamlessly over lower controls
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                        .clipToBounds()
-                                ) {
-                                    AsyncImage(
-                                        model = uri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                scaleY = -1f
-                                                scaleX = 1.08f
-                                            }
-                                            .let { m ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(54.dp)
-                                                else m.alpha(0.45f)
-                                            }
-                                    )
-                                }
+                                        .fillMaxSize()
+                                        .scale(posterScale)
+                                )
+                            }
                             }
                         }
                     }

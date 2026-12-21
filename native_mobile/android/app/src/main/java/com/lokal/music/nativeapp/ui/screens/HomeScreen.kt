@@ -329,8 +329,12 @@ fun HomeScreen(
                 item {
                     AppleCoverFlow(
                         albums = coverFlowAlbums,
+                        // One queue for the whole Cover Flow: previous/next walk the covers in order.
                         onPlayAlbum = { album ->
-                            onPlayTracks(album.tracks, 0, album.album)
+                            val pairs = coverFlowAlbums.mapNotNull { a -> a.tracks.firstOrNull()?.let { a to it } }
+                            val idx = pairs.indexOfFirst { it.first.key == album.key }.coerceAtLeast(0)
+                            if (pairs.isEmpty()) onPlayTracks(album.tracks, 0, album.album)
+                            else onPlayTracks(pairs.map { it.second }, idx, "Cover Flow")
                         },
                         onPlayTrackFromAlbum = { track, albumTracks, albumName ->
                             val idx = albumTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)

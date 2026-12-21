@@ -326,40 +326,28 @@ struct NowPlayingSheet: View {
             // + vertically mirrored heavily blurred reflection extending down behind all controls.
             if isFullscreenCover, let track = track {
                 GeometryReader { geo in
-                    let coverSize = geo.size.width
-                    let topStripH: CGFloat = 68
+                    let coverSize = geo.size.width * 0.92
                     ZStack(alignment: .top) {
                         if let urlStr = track.artworkUri {
-                            VStack(spacing: 0) {
-                                // Subtle blurred mirrored top strip under status bar
-                                fullCoverImage(urlString: urlStr, width: geo.size.width, height: coverSize)
-                                    .scaleEffect(x: 1, y: -1)
-                                    .frame(width: geo.size.width, height: topStripH)
-                                    .clipped()
-                                    .blur(radius: 40)
+                            // Heavy ambient blur of the same cover fills the whole screen, so no edge of
+                            // the sharp cover is ever visible against it (Apple Music full-cover look).
+                            fullCoverImage(urlString: urlStr, width: geo.size.width, height: geo.size.height)
+                                .scaleEffect(1.5)
+                                .blur(radius: 80)
+                                .saturation(1.15)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
 
-                                // Uncropped 1:1 album cover with feathered top/bottom edges
-                                fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
-                                    .mask(
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: .clear, location: 0.00),
-                                                .init(color: .black, location: 0.08),
-                                                .init(color: .black, location: 0.84),
-                                                .init(color: .clear, location: 1.00)
-                                            ],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-
-                                // Bottom mirror blur reflection extending behind all controls
-                                fullCoverImage(urlString: urlStr, width: geo.size.width * 1.08, height: max(200, geo.size.height - topStripH - coverSize))
-                                    .scaleEffect(x: 1, y: -1)
-                                    .frame(width: geo.size.width, height: max(200, geo.size.height - topStripH - coverSize))
-                                    .clipped()
-                                    .blur(radius: 50)
-                            }
+                            // The sharp cover, its edges dissolved by a blurred mask.
+                            fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
+                                .mask(
+                                    RoundedRectangle(cornerRadius: 36, style: .continuous)
+                                        .fill(Color.black)
+                                        .padding(22)
+                                        .blur(radius: 20)
+                                )
+                                .frame(width: coverSize, height: coverSize)
+                                .padding(.top, 64)
                         }
                         LinearGradient(
                             stops: [

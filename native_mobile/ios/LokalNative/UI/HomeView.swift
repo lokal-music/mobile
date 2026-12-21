@@ -54,6 +54,20 @@ struct HomeView: View {
         app.tracks.filter { $0.qualityTier.lowercased().contains("lossless") }.count
     }
 
+    /// One queue for the whole Cover Flow: previous/next walk the covers in order.
+    private func playCoverFlowQueue(from album: CoverFlowAlbum) {
+        let pairs: [(CoverFlowAlbum, Track)] = app.albumsForCoverFlow.compactMap { a in
+            guard let t = a.tracks.first else { return nil }
+            return (a, t)
+        }
+        guard !pairs.isEmpty else {
+            app.playQueue(album.tracks, startIndex: 0, source: album.album)
+            return
+        }
+        let idx = pairs.firstIndex(where: { $0.0.key == album.key }) ?? 0
+        app.playQueue(pairs.map { $0.1 }, startIndex: idx, source: "Cover Flow")
+    }
+
     var body: some View {
         let accent = app.accentTheme.primaryColor
         let cardFill = app.accentTheme.cardColor
@@ -187,14 +201,14 @@ struct HomeView: View {
                             accent: accent,
                             cardColor: cardFill,
                             onPlayAlbum: { album in
-                                app.playQueue(album.tracks, startIndex: 0, source: album.album)
+                                playCoverFlowQueue(from: album)
                             },
                             onPlayTrack: { track, list, albumName in
                                 let idx = list.firstIndex(where: { $0.id == track.id }) ?? 0
                                 app.playQueue(list, startIndex: idx, source: albumName)
                             },
                             onSelectAlbum: { album in
-                                app.playQueue(album.tracks, startIndex: 0, source: album.album)
+                                playCoverFlowQueue(from: album)
                             }
                         )
                         .padding(.horizontal, -16)
