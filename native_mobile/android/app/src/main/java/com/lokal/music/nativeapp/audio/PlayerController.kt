@@ -27,6 +27,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.lokal.music.nativeapp.cast.CastManager
 import com.lokal.music.nativeapp.core.LokalCoreClient
+import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.model.*
 import java.io.File
 import kotlinx.coroutines.*
@@ -519,6 +520,7 @@ class PlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 val detail = error.cause?.message ?: error.errorCodeName
+                LokalDiagnostics.error("Player", "PlaybackException code=${error.errorCodeName}: $detail", error)
                 _state.update {
                     it.copy(
                         isPlaying = false,
@@ -2591,6 +2593,7 @@ class PlayerController(
             var finalBitDepth: Int? = null
 
             fun fail(msg: String) {
+                LokalDiagnostics.warn("Online", "playOnlineTrack(${track.sourceId}/${track.id}) failed: $msg")
                 scope.launch(Dispatchers.Main) {
                     _state.update { it.copy(playbackError = msg) }
                     onError(msg)

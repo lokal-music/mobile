@@ -1,9 +1,28 @@
 import SwiftUI
+import UIKit
+
+private struct ExportedLogFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct LogShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var showSourcesSheet: Bool = false
+    @State private var hasCrashReport: Bool = DiagnosticsLogger.shared.hasCrashReport
+    @State private var exportedLogItem: ExportedLogFile? = nil
+    @State private var logsStatusNote: String? = nil
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
@@ -289,9 +308,9 @@ struct SettingsView: View {
                 .padding(16)
                 .obsidianCard(cornerRadius: 20, fill: cardFill)
 
-                // About
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Lokal Native 3.7.0")
+                // About & Diagnostics
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Lokal Native 3.7.1")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")
@@ -300,6 +319,87 @@ struct SettingsView: View {
                     Text("License: GPL-3.0 · Bundle ID: app.lokal.mobile.native")
                         .font(.system(size: 12))
                         .foregroundColor(.gray)
+
+                    Divider().background(Color.white.opacity(0.08)).padding(.vertical, 4)
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "ladybug.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(accent)
+                        Text("Diagnostics & Crash Logs")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+
+                    if hasCrashReport {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.orange)
+                            Text("Previous crash report captured")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.orange)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.14))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.orange.opacity(0.45), lineWidth: 1))
+                        .cornerRadius(8)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            if let url = DiagnosticsLogger.shared.exportToTempFile(stateSummary: buildStateSummary()) {
+                                exportedLogItem = ExportedLogFile(url: url)
+                            } else {
+                                logsStatusNote = "Failed to export logs"
+                            }
+                        } label: {
+                            Text("Export Logs")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let report = DiagnosticsLogger.shared.buildExportReport(stateSummary: buildStateSummary())
+                            UIPasteboard.general.string = String(report.suffix(120_000))
+                            logsStatusNote = "Copied to clipboard"
+                        } label: {
+                            Text("Copy Logs")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.08))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            DiagnosticsLogger.shared.clearLogs()
+                            hasCrashReport = false
+                            logsStatusNote = "Logs cleared"
+                        } label: {
+                            Text("Clear")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.gray)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let note = logsStatusNote {
+                        Text(note)
+                            .font(.system(size: 11))
+                            .foregroundColor(accent)
+                    }
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -316,6 +416,26 @@ struct SettingsView: View {
                 .environmentObject(app)
                 .preferredColorScheme(.dark)
         }
+        .sheet(item: $exportedLogItem) { item in
+            LogShareSheet(url: item.url)
+        }
+    }
+
+    private func buildStateSummary() -> String {
+        var lines: [String] = [
+            "Playing: \(app.isPlaying) | Queue: \(app.queue.count) | Index: \(app.currentIndex)",
+            "Output: \(app.activeOutputDeviceName)"
+        ]
+        if let t = app.currentTrack {
+            lines.append("Track: \(t.title) — \(t.artist) | codec=\(t.codec) quality=\(t.qualityTier) remote=\(t.isRemoteStream)")
+            lines.append("Artwork: \(DiagnosticsLogger.shared.redactUri(t.artworkUri))")
+        } else {
+            lines.append("Track: <none>")
+        }
+        if let err = app.playbackError, !err.isEmpty {
+            lines.append("Last playbackError: \(err)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func recapMetric(_ label: String, _ value: String) -> some View {

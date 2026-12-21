@@ -9,8 +9,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +55,8 @@ private enum class YouPeriod(val label: String) {
 
 private fun formatCount(n: Long): String = NumberFormat.getIntegerInstance().format(n)
 
+private fun safeMinutes(v: Double): Long = if (v.isFinite()) v.roundToInt().toLong() else 0L
+
 private fun formatHour(hour: Int?): String {
     if (hour == null) return "—"
     val h12 = when {
@@ -69,7 +72,7 @@ private fun formatHour(hour: Int?): String {
  * 1:1 port of Flutter's `KonnektedYou` (`konnekted_you.dart`), keeping the top-right
  * Settings wheel and omitting Flutter's bottom More/Settings links as requested.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YouRecapScreen(
     state: LokalUiState,
@@ -96,7 +99,7 @@ fun YouRecapScreen(
     }
     val initial = displayName.firstOrNull()?.uppercase() ?: "Y"
 
-    val weekMinutes = summary.week.totalListeningMinutes.roundToInt().toLong()
+    val weekMinutes = safeMinutes(summary.week.totalListeningMinutes)
     val statsFor: (YouPeriod) -> RecapStats = { p ->
         when (p) {
             YouPeriod.WEEK -> summary.week
@@ -112,7 +115,7 @@ fun YouRecapScreen(
         listOf(
             MilestoneRecord("first_100", "100 Plays", "Listen to 100 songs.", allPlays >= 100, "$allPlays / 100"),
             MilestoneRecord("plays_500", "500 Plays", "Listen to 500 songs.", allPlays >= 500, "$allPlays / 500"),
-            MilestoneRecord("hrs_10", "10 Hours", "Spend 600 minutes listening.", allMinutes >= 600, "${allMinutes.roundToInt()} / 600m"),
+            MilestoneRecord("hrs_10", "10 Hours", "Spend 600 minutes listening.", allMinutes >= 600, "${safeMinutes(allMinutes)} / 600m"),
             MilestoneRecord("streak_7", "7-Day Streak", "Listen 7 days in a row.", summary.dayStreak >= 7, "${summary.dayStreak} / 7d"),
             MilestoneRecord("lib_500", "500 Tracks", "Build a 500-song library.", state.tracks.size >= 500, "${state.tracks.size} / 500"),
             MilestoneRecord("lib_1000", "1K Vault", "Build a 1,000-song library.", state.tracks.size >= 1000, "${state.tracks.size} / 1000")
@@ -120,338 +123,338 @@ fun YouRecapScreen(
     }
     val unlockedMilestones = remember(milestones) { milestones.filter { it.unlocked } }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.obsidianBg),
-        contentPadding = PaddingValues(bottom = 175.dp)
+            .background(palette.obsidianBg)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 175.dp)
     ) {
         // 1. _YouHeader (avatar + name + Edit + Settings wheel) + 2 Stat Cards
-        item {
-            Column(
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp)
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 12.dp)
+                    .height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(palette.accent, palette.accent.copy(alpha = 0.65f))
+                            )
+                        )
+                        .clickable { showEditProfile = true },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(palette.accent, palette.accent.copy(alpha = 0.65f))
-                                )
-                            )
-                            .clickable { showEditProfile = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val avatarPath = state.profileAvatarPath
-                        if (!avatarPath.isNullOrBlank() && File(avatarPath).exists()) {
-                            AsyncImage(
-                                model = File(avatarPath),
-                                contentDescription = "Profile photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Text(
-                                text = initial,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.onAccent
-                            )
-                        }
+                    val avatarPath = state.profileAvatarPath
+                    if (!avatarPath.isNullOrBlank() && File(avatarPath).exists()) {
+                        AsyncImage(
+                            model = File(avatarPath),
+                            contentDescription = "Profile photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = initial,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onAccent
+                        )
                     }
-
-                    Text(
-                        text = displayName,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.7).sp,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    LokalGlassCircleButton(
-                        icon = Icons.Default.Edit,
-                        contentDescription = "Edit profile",
-                        onClick = { showEditProfile = true }
-                    )
-                    LokalGlassCircleButton(
-                        icon = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        onClick = onOpenSettings
-                    )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = displayName,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.7).sp,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    YouHeaderStatCard(
-                        value = formatCount(weekMinutes),
-                        label = "MINUTES THIS WEEK",
-                        modifier = Modifier.weight(1f)
-                    )
-                    YouHeaderStatCard(
-                        value = formatCount(summary.dayStreak.toLong()),
-                        label = "DAY STREAK",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                LokalGlassCircleButton(
+                    icon = Icons.Default.Edit,
+                    contentDescription = "Edit profile",
+                    onClick = { showEditProfile = true }
+                )
+                LokalGlassCircleButton(
+                    icon = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    onClick = onOpenSettings
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                YouHeaderStatCard(
+                    value = formatCount(weekMinutes),
+                    label = "MINUTES THIS WEEK",
+                    modifier = Modifier.weight(1f)
+                )
+                YouHeaderStatCard(
+                    value = formatCount(summary.dayStreak.toLong()),
+                    label = "DAY STREAK",
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
         // 2. RECAP carousel
-        item {
-            YouSectionLabel("RECAP")
+        YouSectionLabel("RECAP")
+        Text(
+            text = "Your week, month and year in music. Tap one for the story.",
+            fontSize = 13.sp,
+            color = palette.textSecondary,
+            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            YouPeriod.entries.forEach { period ->
+                val stats = statsFor(period)
+                val topArtistName = stats.topArtists.firstOrNull()?.artist.orEmpty()
+                val artistArt = remember(topArtistName, state.tracks) {
+                    if (topArtistName.isBlank()) null
+                    else state.tracks.firstOrNull {
+                        it.artist.equals(topArtistName, ignoreCase = true) && !it.artworkUri.isNullOrBlank()
+                    }?.artworkUri
+                }
+                YouRecapStoryCard(
+                    label = period.label.uppercase(),
+                    recap = stats,
+                    artistArt = artistArt,
+                    onClick = { storyPeriod = period }
+                )
+            }
+        }
+
+        // 4. STATS section with Week | Month | Year segmented toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
-                text = "Your week, month and year in music. Tap one for the story.",
-                fontSize = 13.sp,
-                color = palette.textSecondary,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+                text = "STATS",
+                fontFamily = DMMonoFontFamily,
+                fontSize = 11.sp,
+                letterSpacing = 1.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary
             )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.surfaceCard)
+                    .border(1.dp, palette.border, RoundedCornerShape(50))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                YouPeriod.entries.forEach { p ->
+                    val active = p == statsPeriod
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (active) palette.accent else Color.Transparent)
+                            .clickable { statsPeriod = p }
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = p.label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) palette.onAccent else palette.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .lokalSurface(cornerRadius = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+            ) {
+                YouStatFigure(formatCount(safeMinutes(activeStats.totalListeningMinutes)), "MINUTES", Modifier.weight(1f))
+                YouStatFigure(formatCount(activeStats.totalPlays), "PLAYS", Modifier.weight(1f))
+                YouStatFigure(formatHour(activeStats.peakHour), "PEAK HOUR", Modifier.weight(1f))
+            }
+
+            if (activeStats.totalPlays == 0L) {
+                Text(
+                    text = "Your top artists and songs show up here once you’ve played some music.",
+                    fontSize = 13.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                )
+            } else {
+                if (activeStats.topArtists.isNotEmpty()) {
+                    YouTopList(
+                        title = "TOP ARTISTS",
+                        rows = activeStats.topArtists.take(3).map { it.artist to "${formatCount(it.playCount)} plays" }
+                    )
+                }
+                if (activeStats.topTracks.isNotEmpty()) {
+                    YouTopList(
+                        title = "TOP SONGS",
+                        rows = activeStats.topTracks.take(3).map { it.title to it.artist }
+                    )
+                }
+                if (activeStats.topAlbums.isNotEmpty()) {
+                    YouTopList(
+                        title = "TOP ALBUMS",
+                        rows = activeStats.topAlbums.take(3).map { it.album to it.artist }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = palette.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showHistorySheet = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Default.History, null, tint = palette.accent, modifier = Modifier.size(21.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Full history", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    Text("Every song you’ve played, newest first.", fontSize = 12.sp, color = palette.textSecondary)
+                }
+                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        // 5. MILESTONES section
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "MILESTONES",
+                fontFamily = DMMonoFontFamily,
+                fontSize = 11.sp,
+                letterSpacing = 1.sp,
+                color = palette.textSecondary
+            )
+            Text(
+                text = "SEE ALL",
+                fontFamily = DMMonoFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.accent,
+                modifier = Modifier
+                    .clickable { showMilestonesSheet = true }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+
+        if (unlockedMilestones.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .lokalSurface(cornerRadius = 20.dp)
+                    .clickable { showMilestonesSheet = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Default.EmojiEvents, null, tint = palette.accent, modifier = Modifier.size(22.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("No badges yet", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    Text("Your first one unlocks at 100 songs.", fontSize = 12.sp, color = palette.textSecondary)
+                }
+                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
+            }
+        } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                YouPeriod.entries.forEach { period ->
-                    val stats = statsFor(period)
-                    val topArtistName = stats.topArtists.firstOrNull()?.artist.orEmpty()
-                    val artistArt = remember(topArtistName, state.tracks) {
-                        if (topArtistName.isBlank()) null
-                        else state.tracks.firstOrNull {
-                            it.artist.equals(topArtistName, ignoreCase = true) && !it.artworkUri.isNullOrBlank()
-                        }?.artworkUri
-                    }
-                    YouRecapStoryCard(
-                        label = period.label.uppercase(),
-                        recap = stats,
-                        artistArt = artistArt,
-                        onClick = { storyPeriod = period }
-                    )
-                }
-            }
-        }
-
-        // 4. STATS section with Week | Month | Year segmented toggle
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "STATS",
-                    fontFamily = DMMonoFontFamily,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textSecondary
-                )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.surfaceCard)
-                        .border(1.dp, palette.border, RoundedCornerShape(50))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    YouPeriod.entries.forEach { p ->
-                        val active = p == statsPeriod
+                unlockedMilestones.forEach { m ->
+                    Column(
+                        modifier = Modifier
+                            .width(78.dp)
+                            .clickable { showMilestonesSheet = true },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (active) palette.accent else Color.Transparent)
-                                .clickable { statsPeriod = p }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                                .size(60.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent.copy(alpha = 0.20f))
+                                .border(1.dp, palette.accent.copy(alpha = 0.40f), CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = p.label,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (active) palette.onAccent else palette.textSecondary
-                            )
+                            Icon(Icons.Default.EmojiEvents, null, tint = palette.accent, modifier = Modifier.size(26.dp))
                         }
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .lokalSurface(cornerRadius = 20.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                ) {
-                    YouStatFigure(formatCount(activeStats.totalListeningMinutes.roundToInt().toLong()), "MINUTES", Modifier.weight(1f))
-                    YouStatFigure(formatCount(activeStats.totalPlays), "PLAYS", Modifier.weight(1f))
-                    YouStatFigure(formatHour(activeStats.peakHour), "PEAK HOUR", Modifier.weight(1f))
-                }
-
-                if (activeStats.totalPlays == 0L) {
-                    Text(
-                        text = "Your top artists and songs show up here once you’ve played some music.",
-                        fontSize = 13.sp,
-                        color = palette.textSecondary,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
-                    )
-                } else {
-                    if (activeStats.topArtists.isNotEmpty()) {
-                        YouTopList(
-                            title = "TOP ARTISTS",
-                            rows = activeStats.topArtists.take(3).map { it.artist to "${formatCount(it.playCount)} plays" }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = m.title,
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
                         )
-                    }
-                    if (activeStats.topTracks.isNotEmpty()) {
-                        YouTopList(
-                            title = "TOP SONGS",
-                            rows = activeStats.topTracks.take(3).map { it.title to it.artist }
-                        )
-                    }
-                    if (activeStats.topAlbums.isNotEmpty()) {
-                        YouTopList(
-                            title = "TOP ALBUMS",
-                            rows = activeStats.topAlbums.take(3).map { it.album to it.artist }
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = palette.border)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showHistorySheet = true }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Default.History, null, tint = palette.accent, modifier = Modifier.size(21.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Full history", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                        Text("Every song you’ve played, newest first.", fontSize = 12.sp, color = palette.textSecondary)
-                    }
-                    Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-
-        // 5. MILESTONES section
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "MILESTONES",
-                    fontFamily = DMMonoFontFamily,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp,
-                    color = palette.textSecondary
-                )
-                Text(
-                    text = "SEE ALL",
-                    fontFamily = DMMonoFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.accent,
-                    modifier = Modifier
-                        .clickable { showMilestonesSheet = true }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-
-            if (unlockedMilestones.isEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .lokalSurface(cornerRadius = 20.dp)
-                        .clickable { showMilestonesSheet = true }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Default.EmojiEvents, null, tint = palette.accent, modifier = Modifier.size(22.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("No badges yet", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                        Text("Your first one unlocks at 100 songs.", fontSize = 12.sp, color = palette.textSecondary)
-                    }
-                    Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(20.dp))
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    unlockedMilestones.forEach { m ->
-                        Column(
-                            modifier = Modifier
-                                .width(78.dp)
-                                .clickable { showMilestonesSheet = true },
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(60.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.accent.copy(alpha = 0.20f))
-                                    .border(1.dp, palette.accent.copy(alpha = 0.40f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.EmojiEvents, null, tint = palette.accent, modifier = Modifier.size(26.dp))
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = m.title,
-                                fontSize = 11.sp,
-                                color = palette.textSecondary,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2
-                            )
-                        }
                     }
                 }
             }
         }
 
         // 6. ACCOUNTS status chips (NO bottom More/Settings links — Settings stays in top wheel!)
-        item {
-            YouSectionLabel("ACCOUNTS")
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        YouSectionLabel("ACCOUNTS")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                YouAccountChip("Last.fm", state.lastFmConnected, onOpenAccounts)
-                YouAccountChip("ListenBrainz", state.listenBrainzConnected, onOpenAccounts)
-                YouAccountChip("YouTube", state.youtubeMusicConnected, onOpenAccounts)
-                YouAccountChip("Spotify", state.spotifyConnected, onOpenAccounts)
+                YouAccountChip("Last.fm", state.lastFmConnected, onOpenAccounts, modifier = Modifier.weight(1f))
+                YouAccountChip("ListenBrainz", state.listenBrainzConnected, onOpenAccounts, modifier = Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                YouAccountChip("YouTube", state.youtubeMusicConnected, onOpenAccounts, modifier = Modifier.weight(1f))
+                YouAccountChip("Spotify", state.spotifyConnected, onOpenAccounts, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -543,7 +546,7 @@ fun YouRecapScreen(
             ) {
                 Text("${p.label.uppercase()} RECAP", fontFamily = DMMonoFontFamily, fontSize = 11.sp, color = palette.accent, letterSpacing = 1.2.sp)
                 Text(
-                    "${formatCount(s.totalListeningMinutes.roundToInt().toLong())} minutes",
+                    "${formatCount(safeMinutes(s.totalListeningMinutes))} minutes",
                     fontSize = 30.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = palette.textPrimary
@@ -568,12 +571,12 @@ fun YouRecapScreen(
             Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
                 Text("Recently played", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
-                    items(state.recentlyPlayed, key = { it.id }) { tr ->
+                    itemsIndexed(state.recentlyPlayed, key = { idx, tr -> "${idx}_${tr.id}" }) { idx, tr ->
                         TrackRow(
                             track = tr,
                             isActive = state.currentTrack?.id == tr.id,
                             isPlaying = state.isPlaying,
-                            onClick = { controller.playQueue(state.recentlyPlayed, state.recentlyPlayed.indexOf(tr), source = "History") },
+                            onClick = { controller.playQueue(state.recentlyPlayed, idx, source = "History") },
                             onToggleLike = { controller.toggleLike(tr.id) },
                             onPlayNext = { controller.playNext(tr) },
                             onAddToQueue = { controller.addToQueue(tr) },
@@ -664,7 +667,7 @@ private fun YouRecapStoryCard(
 ) {
     val palette = LocalLokalPalette.current
     val has = recap.totalPlays > 0L
-    val headline = if (has) "${formatCount(recap.totalListeningMinutes.roundToInt().toLong())} min" else "Nothing yet"
+    val headline = if (has) "${formatCount(safeMinutes(recap.totalListeningMinutes))} min" else "Nothing yet"
     val detail = if (has) recap.topArtists.firstOrNull()?.artist ?: "${formatCount(recap.totalPlays)} plays" else "Play a few songs"
     val hasArt = !artistArt.isNullOrBlank()
     val fg = if (hasArt) Color.White else palette.textPrimary
@@ -771,17 +774,17 @@ private fun YouTopList(title: String, rows: List<Pair<String, String>>) {
 }
 
 @Composable
-private fun YouAccountChip(label: String, connected: Boolean, onClick: () -> Unit) {
+private fun YouAccountChip(label: String, connected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val palette = LocalLokalPalette.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(palette.surfaceCard)
             .border(1.dp, if (connected) palette.accent.copy(alpha = 0.40f) else palette.border, RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
@@ -789,13 +792,22 @@ private fun YouAccountChip(label: String, connected: Boolean, onClick: () -> Uni
                 .clip(CircleShape)
                 .background(if (connected) palette.accent else palette.textMuted)
         )
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
         Text(
-            if (connected) "CONNECTED" else "CONNECT",
+            label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        Text(
+            if (connected) "ON" else "CONNECT",
             fontFamily = DMMonoFontFamily,
-            fontSize = 10.sp,
+            fontSize = 9.sp,
             color = if (connected) palette.accent else palette.textSecondary,
-            letterSpacing = 0.6.sp
+            letterSpacing = 0.5.sp,
+            maxLines = 1
         )
     }
 }

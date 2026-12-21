@@ -303,6 +303,7 @@ fun MobileGlassDock(
         val shownTabIdx = (dragIdx ?: lastValidIdx.intValue).coerceIn(0, mainTabs.lastIndex)
         val latestOnSelectTab by rememberUpdatedState(onSelectTab)
         val latestSelectedTab by rememberUpdatedState(activeTab)
+        val expandInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .offset(x = capsuleLeft, y = capsuleTop)
@@ -360,7 +361,7 @@ fun MobileGlassDock(
                         }
                     } else {
                         base.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = expandInteraction,
                             indication = null,
                             onClick = onExpandDock
                         )

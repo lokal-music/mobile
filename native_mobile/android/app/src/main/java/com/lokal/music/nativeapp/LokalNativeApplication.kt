@@ -2,6 +2,7 @@ package com.lokal.music.nativeapp
 
 import android.app.Application
 import com.lokal.music.nativeapp.core.LokalCoreClient
+import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.morneye.MorneyePackages
 import java.io.File
 
@@ -13,8 +14,15 @@ class LokalNativeApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        LokalDiagnostics.install(this)
         core = LokalCoreClient()
         val dbFile = File(filesDir, "lokal_native.db")
-        core.init(dbFile.absolutePath)
+        try {
+            core.init(dbFile.absolutePath)
+            LokalDiagnostics.info("Core", "Rust core initialized at ${dbFile.name}")
+        } catch (t: Throwable) {
+            LokalDiagnostics.error("Core", "Rust core init failed", t)
+            throw t
+        }
     }
 }

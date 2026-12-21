@@ -166,6 +166,7 @@ final class AppState: ObservableObject {
         }
         engine.onPlaybackError = { [weak self] msg in
             guard let self else { return }
+            DiagnosticsLogger.shared.log(level: "ERROR", tag: "Player", message: msg)
             self.isPlaying = false
             self.playbackError = msg
         }
@@ -1852,6 +1853,7 @@ final class AppState: ObservableObject {
             var finalBr: Int? = nil
 
             func fail(_ msg: String) {
+                DiagnosticsLogger.shared.log(level: "WARN", tag: "Online", message: "playOnlineTrack(\(online.sourceId)/\(online.id)) failed: \(msg)")
                 DispatchQueue.main.async {
                     self.playbackError = msg
                     onError(msg)

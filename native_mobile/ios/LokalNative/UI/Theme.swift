@@ -6,7 +6,7 @@ import UIKit
 final class LokalImageCache {
     static let shared = LokalImageCache()
     private let cache = NSCache<NSString, UIImage>()
-    private var inFlight = Set<String>()
+    private var inFlight: [String: [(UIImage?) -> Void]] = [:]
     private let lock = NSLock()
 
     private init() {
@@ -23,27 +23,76 @@ final class LokalImageCache {
             completion?(hit)
             return
         }
-        guard let url = URL(string: urlString) else {
-            completion?(nil)
+
+        lock.lock()
+        if inFlight[urlString] != nil {
+            if let completion {
+                inFlight[urlString]?.append(completion)
+            }
+            lock.unlock()
             return
         }
-        lock.lock()
-        let already = inFlight.contains(urlString)
-        if !already { inFlight.insert(urlString) }
+        inFlight[urlString] = completion.map { [$0] } ?? []
         lock.unlock()
-        if already { return }
 
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            let img = data.flatMap { UIImage(data: $0) }
-            if let img, let self {
-                self.cache.setObject(img, forKey: urlString as NSString)
+        func finish(_ img: UIImage?) {
+            if let img {
+                cache.setObject(img, forKey: urlString as NSString)
             }
-            self?.lock.lock()
-            self?.inFlight.remove(urlString)
-            self?.lock.unlock()
+            lock.lock()
+            let callbacks = inFlight.removeValue(forKey: urlString) ?? []
+            lock.unlock()
             DispatchQueue.main.async {
-                completion?(img)
+                for cb in callbacks {
+                    cb(img)
+                }
             }
+        }
+
+        // Local file path fast path (never send local paths through URLSession).
+        if urlString.hasPrefix("file://") || urlString.hasPrefix("/") {
+            let path: String
+            if urlString.hasPrefix("file://"), let u = URL(string: urlString) {
+                path = u.path
+            } else {
+                path = urlString
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let img = UIImage(contentsOfFile: path)
+                if img == nil {
+                    DiagnosticsLogger.shared.log(
+                        level: "WARN",
+                        tag: "Artwork",
+                        message: "Local cover decode failed: \(DiagnosticsLogger.shared.redactUri(urlString))"
+                    )
+                }
+                finish(img)
+            }
+            return
+        }
+
+        guard let url = URL(string: urlString) else {
+            DiagnosticsLogger.shared.log(
+                level: "WARN",
+                tag: "Artwork",
+                message: "Invalid cover URL: \(DiagnosticsLogger.shared.redactUri(urlString))"
+            )
+            finish(nil)
+            return
+        }
+
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            let img = data.flatMap { UIImage(data: $0) }
+            if img == nil {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let reason = error?.localizedDescription ?? "HTTP \(status) decode-failed"
+                DiagnosticsLogger.shared.log(
+                    level: "WARN",
+                    tag: "Artwork",
+                    message: "Cover load failed (\(reason)): \(DiagnosticsLogger.shared.redactUri(urlString))"
+                )
+            }
+            finish(img)
         }.resume()
     }
 
@@ -241,38 +290,14 @@ struct FullBleedBlurredBackdropView: View {
             ZStack {
                 background
 
-                if let prev = previousUrl, prev != activeUrl, let url = URL(string: prev) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width * 1.24, height: geo.size.height * 1.24)
-                                .blur(radius: 56)
-                                .saturation(1.32)
-                                .opacity(0.56)
-                        }
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+                if let prev = previousUrl, prev != activeUrl {
+                    backdropImageLayer(urlString: prev, width: geo.size.width, height: geo.size.height, opacity: 0.56)
                 }
 
-                if let urlStr = activeUrl ?? urlString, let url = URL(string: urlStr) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width * 1.24, height: geo.size.height * 1.24)
-                                .blur(radius: 56)
-                                .saturation(1.32)
-                                .opacity(0.60)
-                        }
-                    }
-                    .id(urlStr)
-                    .transition(.opacity)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+                if let urlStr = activeUrl ?? urlString {
+                    backdropImageLayer(urlString: urlStr, width: geo.size.width, height: geo.size.height, opacity: 0.60)
+                        .id(urlStr)
+                        .transition(.opacity)
                 }
 
                 // Seamless full-width color wash & obsidian vertical transition (constant on play/pause!)
@@ -299,6 +324,41 @@ struct FullBleedBlurredBackdropView: View {
         }
         .ignoresSafeArea()
     }
+
+    @ViewBuilder
+    private func backdropImageLayer(urlString: String, width: CGFloat, height: CGFloat, opacity: Double) -> some View {
+        let localOrCached: UIImage? = {
+            if let hit = LokalImageCache.shared.image(for: urlString) { return hit }
+            if urlString.hasPrefix("file://"), let u = URL(string: urlString) { return UIImage(contentsOfFile: u.path) }
+            if urlString.hasPrefix("/") { return UIImage(contentsOfFile: urlString) }
+            return nil
+        }()
+        if let uiImg = localOrCached {
+            Image(uiImage: uiImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width * 1.24, height: height * 1.24)
+                .blur(radius: 56)
+                .saturation(1.32)
+                .opacity(opacity)
+                .frame(width: width, height: height)
+                .clipped()
+        } else if let url = URL(string: urlString) {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width * 1.24, height: height * 1.24)
+                        .blur(radius: 56)
+                        .saturation(1.32)
+                        .opacity(opacity)
+                }
+            }
+            .frame(width: width, height: height)
+            .clipped()
+        }
+    }
 }
 
 /// Full-cover artwork container backed by `LokalImageCache` so swiping never flashes blank frames.
@@ -310,10 +370,11 @@ struct ResponsiveTrackArtworkView: View {
     var showBorder: Bool = true
 
     @State private var loadedImage: UIImage? = nil
+    @State private var loadedForUrl: String? = nil
 
     var body: some View {
         let tint = ambientColorForSeed(seed, fallback: accent)
-        let displayed = LokalImageCache.shared.image(for: urlString) ?? loadedImage
+        let displayed = LokalImageCache.shared.image(for: urlString) ?? (loadedForUrl == urlString ? loadedImage : nil)
         ZStack {
             LinearGradient(
                 colors: [tint.opacity(0.36), Color(red: 0.11, green: 0.11, blue: 0.17), Color(red: 0.06, green: 0.06, blue: 0.09)],
@@ -337,28 +398,28 @@ struct ResponsiveTrackArtworkView: View {
                 .stroke(Color.white.opacity(showBorder ? 0.12 : 0.0), lineWidth: 1)
         )
         .onAppear {
-            if let s = urlString, !s.isEmpty {
-                if let hit = LokalImageCache.shared.image(for: s) {
-                    loadedImage = hit
-                } else {
-                    LokalImageCache.shared.load(urlString: s) { img in
-                        if let img { loadedImage = img }
-                    }
-                }
-            }
+            loadArtwork(urlString)
         }
         .onChange(of: urlString) { newVal in
-            guard let s = newVal, !s.isEmpty else {
-                loadedImage = nil
-                return
-            }
-            if let hit = LokalImageCache.shared.image(for: s) {
-                loadedImage = hit
-            } else {
-                LokalImageCache.shared.load(urlString: s) { img in
-                    if let img { loadedImage = img }
-                }
-            }
+            loadArtwork(newVal)
+        }
+    }
+
+    private func loadArtwork(_ raw: String?) {
+        guard let s = raw, !s.isEmpty else {
+            loadedImage = nil
+            loadedForUrl = nil
+            return
+        }
+        if let hit = LokalImageCache.shared.image(for: s) {
+            loadedImage = hit
+            loadedForUrl = s
+            return
+        }
+        LokalImageCache.shared.load(urlString: s) { img in
+            guard urlString == s else { return }
+            loadedImage = img
+            loadedForUrl = img == nil ? nil : s
         }
     }
 }

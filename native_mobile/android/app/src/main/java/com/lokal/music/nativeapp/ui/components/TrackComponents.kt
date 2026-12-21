@@ -37,9 +37,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
-import coil.compose.AsyncImagePainter
-import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
+import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.model.formatTrackSpec
@@ -113,18 +112,12 @@ fun ResponsiveTrackArtwork(
             .crossfade(false)
             .build()
     }
-    val painter = rememberAsyncImagePainter(model = request)
-    val isSuccess = painter.state is AsyncImagePainter.State.Success
-    var lastGoodPainter by remember { mutableStateOf<Painter?>(null) }
+    var previousPainter by remember { mutableStateOf<Painter?>(null) }
+    var hasLoadedCurrent by remember(artworkUri) { mutableStateOf(false) }
     LaunchedEffect(artworkUri) {
         if (artworkUri.isNullOrBlank()) {
-            lastGoodPainter = null
-        }
-    }
-    LaunchedEffect(painter.state) {
-        val st = painter.state
-        if (st is AsyncImagePainter.State.Success) {
-            lastGoodPainter = st.painter
+            previousPainter = null
+            hasLoadedCurrent = false
         }
     }
 
@@ -143,7 +136,7 @@ fun ResponsiveTrackArtwork(
             .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.14f), shape) else m },
         contentAlignment = Alignment.Center
     ) {
-        if (!isSuccess && lastGoodPainter == null) {
+        if (!hasLoadedCurrent && previousPainter == null) {
             Icon(
                 imageVector = Icons.Default.Album,
                 contentDescription = null,
@@ -152,21 +145,32 @@ fun ResponsiveTrackArtwork(
             )
         }
         // Keep previous cover visible while the new URI loads (prevents blank flash on track change).
-        if (request != null && !isSuccess && lastGoodPainter != null) {
+        if (request != null && !hasLoadedCurrent && previousPainter != null) {
             Image(
-                painter = lastGoodPainter!!,
+                painter = previousPainter!!,
                 contentDescription = null,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()
             )
         }
-        // Always compose the Coil Image so AsyncImagePainter receives layout constraints and triggers loading!
+        // Render AsyncImage directly at full alpha=1f so Coil's ConstraintsSizeResolver measures & loads reliably.
         if (request != null) {
-            Image(
-                painter = painter,
+            AsyncImage(
+                model = request,
                 contentDescription = null,
                 contentScale = contentScale,
-                alpha = if (isSuccess) 1f else 0f,
+                onSuccess = { st ->
+                    hasLoadedCurrent = true
+                    previousPainter = st.painter
+                },
+                onError = { err ->
+                    hasLoadedCurrent = false
+                    previousPainter = null
+                    LokalDiagnostics.warn(
+                        "Artwork",
+                        "Cover load failed: ${err.result.throwable.message ?: err.result.throwable.javaClass.simpleName} uri=${LokalDiagnostics.redactUri(artworkUri)}"
+                    )
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

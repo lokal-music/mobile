@@ -4,6 +4,10 @@ import SwiftUI
 struct LokalNativeApp: App {
     @StateObject private var appState = AppState()
 
+    init() {
+        DiagnosticsLogger.shared.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

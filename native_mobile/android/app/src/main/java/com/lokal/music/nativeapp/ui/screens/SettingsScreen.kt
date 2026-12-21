@@ -16,7 +16,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.YouTubeMusicSignInDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +47,7 @@ import com.lokal.music.nativeapp.R
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.core.LokalCoreBridge
+import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
@@ -102,9 +105,9 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.7.0, Rust Core & GPL-3.0 license",
+        "Version 3.7.1, diagnostics, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
-        "about version rust license gpl"
+        "about version rust license gpl logs crash diagnostics export"
     )
 }
 
@@ -874,6 +877,57 @@ fun SettingsScreen(
 
                         SettingsCategory.ABOUT -> {
                             item {
+                                val aboutContext = LocalContext.current
+                                val aboutScope = rememberCoroutineScope()
+                                var hasCrash by remember { mutableStateOf(LokalDiagnostics.hasCrashReport(aboutContext)) }
+                                var exportingLogs by remember { mutableStateOf(false) }
+
+                                fun buildStateSummary(): String {
+                                    val t = state.currentTrack
+                                    return buildString {
+                                        appendLine("Playing: ${state.isPlaying} | Queue: ${state.queue.size} | Index: ${state.currentIndex}")
+                                        appendLine("Output: ${state.activeOutputDeviceName} (${state.activeOutputRouteType})")
+                                        if (t != null) {
+                                            appendLine("Track: ${t.title} — ${t.artist} | codec=${t.codec} quality=${t.qualityTier} remote=${t.isRemoteStream}")
+                                            appendLine("Artwork: ${LokalDiagnostics.redactUri(t.artworkUri)}")
+                                        } else {
+                                            appendLine("Track: <none>")
+                                        }
+                                        if (!state.playbackError.isNullOrBlank()) {
+                                            appendLine("Last playbackError: ${state.playbackError}")
+                                        }
+                                    }
+                                }
+
+                                val createLogDocLauncher = rememberLauncherForActivityResult(
+                                    contract = ActivityResultContracts.CreateDocument("text/plain")
+                                ) { uri: Uri? ->
+                                    if (uri != null) {
+                                        exportingLogs = true
+                                        val summary = buildStateSummary()
+                                        aboutScope.launch {
+                                            val result = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val report = LokalDiagnostics.buildExportReport(aboutContext, summary)
+                                                    val bytes = report.toByteArray(Charsets.UTF_8)
+                                                    aboutContext.contentResolver.openOutputStream(uri)?.use { out ->
+                                                        out.write(bytes)
+                                                    } ?: error("Could not open output stream")
+                                                    bytes.size
+                                                }
+                                            }
+                                            exportingLogs = false
+                                            result.onSuccess { size ->
+                                                val kb = (size / 1024).coerceAtLeast(1)
+                                                Toast.makeText(aboutContext, "Logs exported (${kb} KB)", Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                LokalDiagnostics.error("Diagnostics", "Export logs failed", err)
+                                                Toast.makeText(aboutContext, "Export failed: ${err.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                         Image(
@@ -883,7 +937,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.7.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.7.1", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,
@@ -896,6 +950,89 @@ fun SettingsScreen(
                                         fontSize = LokalType.Body,
                                         color = palette.textSecondary
                                     )
+
+                                    // Diagnostics & Crash Logs Card
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .lokalSurface(cornerRadius = 16.dp)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Default.BugReport, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                            Text("Diagnostics & Crash Logs", fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                        }
+                                        if (hasCrash) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFFFFB74D).copy(alpha = 0.14f))
+                                                    .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.Warning, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(16.dp))
+                                                Text(
+                                                    "Previous crash report captured",
+                                                    fontSize = LokalType.Small,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = Color(0xFFFFB74D)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "Exports the last crash stack trace, runtime breadcrumbs, playback errors, and app logcat (secrets & cookies redacted).",
+                                            fontSize = LokalType.Small,
+                                            color = palette.textSecondary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    createLogDocLauncher.launch("lokal-native-logs-${LokalDiagnostics.fileTimestamp()}.txt")
+                                                },
+                                                enabled = !exportingLogs,
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                            ) {
+                                                Text(if (exportingLogs) "Exporting…" else "Export Logs (.txt)", maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val summary = buildStateSummary()
+                                                    aboutScope.launch {
+                                                        val tail = withContext(Dispatchers.IO) {
+                                                            val report = LokalDiagnostics.buildExportReport(aboutContext, summary)
+                                                            if (report.length > 120_000) report.takeLast(120_000) else report
+                                                        }
+                                                        val cm = aboutContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                        cm.setPrimaryClip(ClipData.newPlainText("Lokal Native Logs", tail))
+                                                        Toast.makeText(aboutContext, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            ) {
+                                                Text("Copy Logs", maxLines = 1)
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    LokalDiagnostics.clearLogs(aboutContext)
+                                                    hasCrash = false
+                                                    Toast.makeText(aboutContext, "Diagnostic logs cleared", Toast.LENGTH_SHORT).show()
+                                                }
+                                            ) {
+                                                Text("Clear", color = palette.textSecondary, maxLines = 1)
+                                            }
+                                        }
+                                    }
+
                                     Text("License: GPL-3.0 · Package: com.lokal.music.native", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textMuted)
                                 }
                             }
