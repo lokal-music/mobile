@@ -1,21 +1,69 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::accounts::percent_encode;
 use crate::db::LibraryDb;
 
 const ITUNES_BASE: &str = "https://itunes.apple.com";
-const CACHE_TTL_MS: i64 = 15 * 60 * 1000;
-const VISUALS_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+pub const CACHE_TTL_MS: i64 = 15 * 60 * 1000;
+pub const VISUALS_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+const NEGATIVE_VISUALS_TTL_MS: i64 = 20 * 60 * 1000;
 
-fn http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(12))
-        .build()
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(4))
+            .timeout_read(Duration::from_secs(6))
+            .build()
+    })
+}
+
+fn html_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(4))
+            .timeout_read(Duration::from_secs(8))
+            .build()
+    })
+}
+
+fn mem_cache() -> &'static Mutex<HashMap<String, (i64, String)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, String)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn read_mem_cached(key: &str, ttl_ms: i64) -> Option<String> {
+    let now = Utc::now().timestamp_millis();
+    let map = mem_cache().lock().ok()?;
+    let (ts, val) = map.get(key)?;
+    if now - *ts <= ttl_ms {
+        Some(val.clone())
+    } else {
+        None
+    }
+}
+
+fn write_mem_cached(key: &str, val: String) {
+    if let Ok(mut map) = mem_cache().lock() {
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.insert(key.to_string(), (Utc::now().timestamp_millis(), val));
+    }
+}
+
+pub fn read_db_cached<T: for<'de> Deserialize<'de>>(db: &LibraryDb, key: &str, ttl_ms: i64) -> Option<T> {
+    read_cached(db, key, ttl_ms)
+}
+
+pub fn write_db_cached<T: Serialize>(db: &LibraryDb, key: &str, value: &T) {
+    write_cached(db, key, value);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,58 +393,24 @@ fn write_cached<T: Serialize>(db: &LibraryDb, key: &str, data: &T) {
     }
 }
 
-pub fn fetch_apple_artist_visuals(
-    db: &LibraryDb,
-    artist_name: &str,
-    known_titles: &[String],
-    force_refresh: bool,
-) -> Result<Option<AppleArtistVisuals>, String> {
-    let key_norm = normalize_key(artist_name);
-    if key_norm.is_empty() {
-        return Ok(None);
+fn fetch_apple_visuals_html_network(artist_id: &str, page_url: &str) -> Option<AppleArtistVisuals> {
+    let neg_key = format!("apple_visuals_miss:{artist_id}");
+    if read_mem_cached(&neg_key, NEGATIVE_VISUALS_TTL_MS).is_some() {
+        return None;
     }
-    let cache_key = format!("apple_visuals_v1:{key_norm}");
-    if !force_refresh && let Some(cached) = read_cached::<AppleArtistVisuals>(db, &cache_key, VISUALS_TTL_MS) {
-        return Ok(Some(cached));
-    }
-
-    let Some((artist_id, _name, artist_link)) = resolve_itunes_artist(artist_name)? else {
-        return Ok(None);
-    };
-
-    // When caller provides known local track/album titles, verify candidate identity.
-    let expected: HashSet<String> = known_titles
-        .iter()
-        .map(|s| normalize_key(s))
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !expected.is_empty() {
-        let songs = lookup_artist_items(&artist_id, "song", 25);
-        let mut verified = songs.iter().any(|s| {
-            let t = normalize_key(s.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
-            let c = normalize_key(s.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
-            expected.contains(&t) || expected.contains(&c)
-        });
-        if !verified {
-            let albums = lookup_artist_items(&artist_id, "album", 40);
-            verified = albums.iter().any(|a| {
-                let c = normalize_key(a.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
-                expected.contains(&c)
-            });
-        }
-        if !verified {
-            return Ok(None);
+    let hit_key = format!("apple_visuals_hit:{artist_id}");
+    if let Some(raw) = read_mem_cached(&hit_key, VISUALS_TTL_MS) {
+        if let Ok(vis) = serde_json::from_str::<AppleArtistVisuals>(&raw) {
+            return Some(vis);
         }
     }
-
-    let page_url = if artist_link.starts_with("https://music.apple.com/") {
-        artist_link
+    let url = if page_url.starts_with("https://music.apple.com/") {
+        page_url.to_string()
     } else {
         format!("https://music.apple.com/us/artist/{artist_id}")
     };
-
-    let html = http_agent()
-        .get(&page_url)
+    let html = html_agent()
+        .get(&url)
         .set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15")
         .set("Accept", "text/html,application/xhtml+xml")
         .call()
@@ -405,19 +419,60 @@ pub fn fetch_apple_artist_visuals(
         .unwrap_or_default();
 
     let Some(mut visuals) = parse_apple_artist_visuals(&html) else {
-        return Ok(None);
+        write_mem_cached(&neg_key, String::new());
+        return None;
     };
-    visuals.artist_id = artist_id;
-    write_cached(db, &cache_key, &visuals);
-    Ok(Some(visuals))
+    visuals.artist_id = artist_id.to_string();
+    if let Ok(s) = serde_json::to_string(&visuals) {
+        write_mem_cached(&hit_key, s);
+    }
+    Some(visuals)
 }
 
-fn fetch_lastfm_bio(db: &LibraryDb, artist_name: &str) -> Option<String> {
-    let api_key = db.get_setting("lastfm_api_key").ok().flatten().filter(|s| !s.is_empty())?;
+/// Lock-free Apple artist visuals lookup (caller handles DB cache read/write).
+pub fn fetch_apple_artist_visuals_network(
+    artist_name: &str,
+    known_titles: &[String],
+) -> Result<Option<AppleArtistVisuals>, String> {
+    let key_norm = normalize_key(artist_name);
+    if key_norm.is_empty() {
+        return Ok(None);
+    }
+    let Some((artist_id, _name, artist_link)) = resolve_itunes_artist(artist_name)? else {
+        return Ok(None);
+    };
+    let expected: HashSet<String> = known_titles
+        .iter()
+        .map(|s| normalize_key(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !expected.is_empty() {
+        let (songs, albums) = std::thread::scope(|s| {
+            let s_h = s.spawn(|| lookup_artist_items(&artist_id, "song", 25));
+            let a_h = s.spawn(|| lookup_artist_items(&artist_id, "album", 40));
+            (s_h.join().unwrap_or_default(), a_h.join().unwrap_or_default())
+        });
+        let verified = songs.iter().any(|s| {
+            let t = normalize_key(s.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
+            let c = normalize_key(s.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
+            expected.contains(&t) || expected.contains(&c)
+        }) || albums.iter().any(|a| {
+            let c = normalize_key(a.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
+            expected.contains(&c)
+        });
+        if !verified {
+            return Ok(None);
+        }
+    }
+    Ok(fetch_apple_visuals_html_network(&artist_id, &artist_link))
+}
+
+fn fetch_lastfm_bio_with_key(api_key: Option<&str>, artist_name: &str) -> Option<String> {
+    let api_key = api_key.filter(|s| !s.is_empty())?;
     let url = format!(
         "https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&artist={}&api_key={}&format=json",
         percent_encode(artist_name),
-        percent_encode(&api_key)
+        percent_encode(api_key)
     );
     let data = http_agent().get(&url).call().ok()?.into_json::<Value>().ok()?;
     let summary = data
@@ -429,33 +484,23 @@ fn fetch_lastfm_bio(db: &LibraryDb, artist_name: &str) -> Option<String> {
     if summary.is_empty() {
         return None;
     }
-    // Strip Last.fm trailing <a href="...">Read more...</a>
     let cleaned = if let Some(idx) = summary.find("<a ") {
         summary[..idx].trim()
     } else {
         summary
     };
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned.to_string())
-    }
+    if cleaned.is_empty() { None } else { Some(cleaned.to_string()) }
 }
 
-pub fn fetch_online_artist_page(
-    db: &LibraryDb,
+/// Lock-free, parallelized online artist page fetch (1–2 RTTs instead of 6–8 serial RTTs).
+pub fn fetch_online_artist_page_network(
     artist_name: &str,
     apple_artist_id: Option<&str>,
-    known_titles: &[String],
-    force_refresh: bool,
+    lastfm_api_key: Option<&str>,
 ) -> Result<OnlineArtistPage, String> {
     let key_norm = normalize_key(artist_name);
     if key_norm.is_empty() {
         return Err("Artist name is required.".to_string());
-    }
-    let cache_key = format!("artist_page_v1:{key_norm}");
-    if !force_refresh && let Some(cached) = read_cached::<OnlineArtistPage>(db, &cache_key, CACHE_TTL_MS) {
-        return Ok(cached);
     }
 
     let resolved = if let Some(id) = apple_artist_id.filter(|s| !s.trim().is_empty()) {
@@ -480,71 +525,82 @@ pub fn fetch_online_artist_page(
         None => (None, String::new()),
     };
 
+    let (raw_songs, raw_albums, visuals, biography) = std::thread::scope(|s| {
+        let bio_h = s.spawn(|| fetch_lastfm_bio_with_key(lastfm_api_key, artist_name));
+        let (songs_res, albums_res, vis_res) = if let Some(ref id) = artist_id {
+            let s_h = s.spawn(|| lookup_artist_items(id, "song", 25));
+            let a_h = s.spawn(|| lookup_artist_items(id, "album", 100));
+            let v_h = s.spawn(|| fetch_apple_visuals_html_network(id, &page_url));
+            (
+                s_h.join().unwrap_or_default(),
+                a_h.join().unwrap_or_default(),
+                v_h.join().ok().flatten(),
+            )
+        } else {
+            (Vec::new(), Vec::new(), None)
+        };
+        (songs_res, albums_res, vis_res, bio_h.join().ok().flatten())
+    });
+
     let mut top_songs = Vec::new();
+    for item in raw_songs {
+        if item.get("wrapperType").and_then(|v| v.as_str()) != Some("track") {
+            continue;
+        }
+        let title = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let raw_art = item.get("artworkUrl100").and_then(|v| v.as_str()).unwrap_or("");
+        top_songs.push(OnlineCatalogueTrack {
+            title: title.to_string(),
+            artist: item.get("artistName").and_then(|v| v.as_str()).unwrap_or(artist_name).to_string(),
+            album: item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            duration_ms: item.get("trackTimeMillis").and_then(|v| v.as_i64()).unwrap_or(0),
+            artwork_url: upscale_itunes_art(raw_art, 600),
+            track_number: item.get("trackNumber").and_then(|v| v.as_i64()).map(|n| n as i32),
+            disc_number: item.get("discNumber").and_then(|v| v.as_i64()).map(|n| n as i32),
+            preview_url: item.get("previewUrl").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            itunes_id: item.get("trackId").and_then(|v| v.as_i64()).map(|n| n.to_string()),
+        });
+    }
+
     let mut albums = Vec::new();
     let mut seen_album_ids = HashSet::new();
     let mut seen_album_keys = HashSet::new();
-
-    if let Some(ref id) = artist_id {
-        for item in lookup_artist_items(id, "song", 25) {
-            if item.get("wrapperType").and_then(|v| v.as_str()) != Some("track") {
-                continue;
-            }
-            let title = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if title.is_empty() {
-                continue;
-            }
-            let raw_art = item.get("artworkUrl100").and_then(|v| v.as_str()).unwrap_or("");
-            top_songs.push(OnlineCatalogueTrack {
-                title: title.to_string(),
-                artist: item.get("artistName").and_then(|v| v.as_str()).unwrap_or(artist_name).to_string(),
-                album: item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                duration_ms: item.get("trackTimeMillis").and_then(|v| v.as_i64()).unwrap_or(0),
-                artwork_url: upscale_itunes_art(raw_art, 600),
-                track_number: item.get("trackNumber").and_then(|v| v.as_i64()).map(|n| n as i32),
-                disc_number: item.get("discNumber").and_then(|v| v.as_i64()).map(|n| n as i32),
-                preview_url: item.get("previewUrl").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                itunes_id: item.get("trackId").and_then(|v| v.as_i64()).map(|n| n.to_string()),
-            });
+    for item in raw_albums {
+        if item.get("wrapperType").and_then(|v| v.as_str()) != Some("collection") {
+            continue;
         }
-
-        for item in lookup_artist_items(id, "album", 100) {
-            if item.get("wrapperType").and_then(|v| v.as_str()) != Some("collection") {
-                continue;
-            }
-            let title = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if title.is_empty() {
-                continue;
-            }
-            let col_id = item.get("collectionId").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_default();
-            let col_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(artist_name);
-            let rel_date = item.get("releaseDate").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let dedupe_key = format!("{}|{}|{}", normalize_key(title), normalize_key(col_artist), rel_date.as_deref().unwrap_or(""));
-            if (!col_id.is_empty() && !seen_album_ids.insert(col_id.clone())) || !seen_album_keys.insert(dedupe_key) {
-                continue;
-            }
-            let track_count = item.get("trackCount").and_then(|v| v.as_i64()).map(|n| n as i32);
-            let is_feature = normalize_key(col_artist) != key_norm && !normalize_key(col_artist).starts_with(&key_norm);
-            let raw_art = item.get("artworkUrl100").and_then(|v| v.as_str()).unwrap_or("");
-            albums.push(OnlineCatalogueAlbum {
-                id: col_id,
-                title: title.to_string(),
-                artist: col_artist.to_string(),
-                artwork_url: upscale_itunes_art(raw_art, 600),
-                year: parse_year(rel_date.as_deref()),
-                release_date: rel_date,
-                track_count,
-                kind: classify_release_kind(title, track_count, is_feature).to_string(),
-                url: item.get("collectionViewUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            });
+        let title = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
         }
-        albums.sort_by(|a, b| b.year.unwrap_or(0).cmp(&a.year.unwrap_or(0)));
+        let col_id = item.get("collectionId").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_default();
+        let col_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(artist_name);
+        let rel_date = item.get("releaseDate").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let dedupe_key = format!("{}|{}|{}", normalize_key(title), normalize_key(col_artist), rel_date.as_deref().unwrap_or(""));
+        if (!col_id.is_empty() && !seen_album_ids.insert(col_id.clone())) || !seen_album_keys.insert(dedupe_key) {
+            continue;
+        }
+        let track_count = item.get("trackCount").and_then(|v| v.as_i64()).map(|n| n as i32);
+        let is_feature = normalize_key(col_artist) != key_norm && !normalize_key(col_artist).starts_with(&key_norm);
+        let raw_art = item.get("artworkUrl100").and_then(|v| v.as_str()).unwrap_or("");
+        albums.push(OnlineCatalogueAlbum {
+            id: col_id,
+            title: title.to_string(),
+            artist: col_artist.to_string(),
+            artwork_url: upscale_itunes_art(raw_art, 600),
+            year: parse_year(rel_date.as_deref()),
+            release_date: rel_date,
+            track_count,
+            kind: classify_release_kind(title, track_count, is_feature).to_string(),
+            url: item.get("collectionViewUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        });
     }
+    albums.sort_by(|a, b| b.year.unwrap_or(0).cmp(&a.year.unwrap_or(0)));
 
-    let visuals = fetch_apple_artist_visuals(db, artist_name, known_titles, force_refresh).ok().flatten();
-    let biography = fetch_lastfm_bio(db, artist_name);
-
-    let page = OnlineArtistPage {
+    Ok(OnlineArtistPage {
         artist: artist_name.to_string(),
         artist_id,
         hero_url: visuals.as_ref().and_then(|v| v.hero_url.clone()),
@@ -555,29 +611,19 @@ pub fn fetch_online_artist_page(
         url: page_url,
         top_songs,
         albums,
-    };
-
-    if !page.top_songs.is_empty() || !page.albums.is_empty() || page.hero_url.is_some() {
-        write_cached(db, &cache_key, &page);
-    }
-    Ok(page)
+    })
 }
 
-pub fn fetch_online_album_page(
-    db: &LibraryDb,
+/// Lock-free online album page fetch (caller handles DB cache read/write).
+pub fn fetch_online_album_page_network(
     title: &str,
     artist: &str,
     collection_id: Option<&str>,
-    force_refresh: bool,
 ) -> Result<OnlineAlbumPage, String> {
     let title_key = normalize_key(title);
     let artist_key = normalize_key(artist);
     if title_key.is_empty() {
         return Err("Album title is required.".to_string());
-    }
-    let cache_key = format!("album_page_v1:{artist_key}:{title_key}");
-    if !force_refresh && let Some(cached) = read_cached::<OnlineAlbumPage>(db, &cache_key, CACHE_TTL_MS) {
-        return Ok(cached);
     }
 
     let mut resolved_col_id = collection_id.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string());
@@ -668,7 +714,7 @@ pub fn fetch_online_album_page(
 
     let mut more_by_artist = Vec::new();
     if let Some(ref aid) = artist_id {
-        for item in lookup_artist_items(aid, "album", 20) {
+        for item in lookup_artist_items(aid, "album", 16) {
             if item.get("wrapperType").and_then(|v| v.as_str()) != Some("collection") {
                 continue;
             }
@@ -695,7 +741,7 @@ pub fn fetch_online_album_page(
         more_by_artist.truncate(12);
     }
 
-    let page = OnlineAlbumPage {
+    Ok(OnlineAlbumPage {
         title: album_title,
         artist: album_artist,
         collection_id: Some(col_id),
@@ -707,8 +753,70 @@ pub fn fetch_online_album_page(
         url: view_url,
         tracks,
         more_by_artist,
-    };
+    })
+}
 
+pub fn fetch_apple_artist_visuals(
+    db: &LibraryDb,
+    artist_name: &str,
+    known_titles: &[String],
+    force_refresh: bool,
+) -> Result<Option<AppleArtistVisuals>, String> {
+    let key_norm = normalize_key(artist_name);
+    if key_norm.is_empty() {
+        return Ok(None);
+    }
+    let cache_key = format!("apple_visuals_v1:{key_norm}");
+    if !force_refresh && let Some(cached) = read_cached::<AppleArtistVisuals>(db, &cache_key, VISUALS_TTL_MS) {
+        return Ok(Some(cached));
+    }
+    let vis = fetch_apple_artist_visuals_network(artist_name, known_titles)?;
+    if let Some(ref v) = vis {
+        write_cached(db, &cache_key, v);
+    }
+    Ok(vis)
+}
+
+pub fn fetch_online_artist_page(
+    db: &LibraryDb,
+    artist_name: &str,
+    apple_artist_id: Option<&str>,
+    _known_titles: &[String],
+    force_refresh: bool,
+) -> Result<OnlineArtistPage, String> {
+    let key_norm = normalize_key(artist_name);
+    if key_norm.is_empty() {
+        return Err("Artist name is required.".to_string());
+    }
+    let cache_key = format!("artist_page_v1:{key_norm}");
+    if !force_refresh && let Some(cached) = read_cached::<OnlineArtistPage>(db, &cache_key, CACHE_TTL_MS) {
+        return Ok(cached);
+    }
+    let lastfm_key = db.get_setting("lastfm_api_key").ok().flatten();
+    let page = fetch_online_artist_page_network(artist_name, apple_artist_id, lastfm_key.as_deref())?;
+    if !page.top_songs.is_empty() || !page.albums.is_empty() || page.hero_url.is_some() {
+        write_cached(db, &cache_key, &page);
+    }
+    Ok(page)
+}
+
+pub fn fetch_online_album_page(
+    db: &LibraryDb,
+    title: &str,
+    artist: &str,
+    collection_id: Option<&str>,
+    force_refresh: bool,
+) -> Result<OnlineAlbumPage, String> {
+    let title_key = normalize_key(title);
+    let artist_key = normalize_key(artist);
+    if title_key.is_empty() {
+        return Err("Album title is required.".to_string());
+    }
+    let cache_key = format!("album_page_v1:{artist_key}:{title_key}");
+    if !force_refresh && let Some(cached) = read_cached::<OnlineAlbumPage>(db, &cache_key, CACHE_TTL_MS) {
+        return Ok(cached);
+    }
+    let page = fetch_online_album_page_network(title, artist, collection_id)?;
     if !page.tracks.is_empty() {
         write_cached(db, &cache_key, &page);
     }

@@ -188,7 +188,7 @@ fun LibraryScreen(
     val genreSummary = remember(state.tracks) {
         GenreTaxonomy.summarize(state.tracks)
     }
-    var genreSearchQuery by remember { mutableStateOf("") }
+    var albumSearchQuery by remember { mutableStateOf("") }
     var openGenre by remember { mutableStateOf<GenreGroup?>(null) }
     BackHandler(enabled = section == LibrarySectionTab.GENRES && openGenre != null) {
         openGenre = null
@@ -407,15 +407,50 @@ fun LibraryScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (section) {
                 LibrarySectionTab.ALBUMS -> {
+                    val aq = albumSearchQuery.trim()
+                    val filteredLocalAlbums = remember(localAlbums, aq) {
+                        if (aq.isEmpty()) localAlbums
+                        else localAlbums.filter {
+                            it.album.contains(aq, ignoreCase = true) ||
+                                it.artist.contains(aq, ignoreCase = true) ||
+                                (it.year > 0 && it.year.toString().contains(aq))
+                        }
+                    }
+                    val filteredSavedAlbums = remember(savedOnlyAlbums, aq) {
+                        if (aq.isEmpty()) savedOnlyAlbums
+                        else savedOnlyAlbums.filter {
+                            it.title.contains(aq, ignoreCase = true) ||
+                                it.artist.contains(aq, ignoreCase = true) ||
+                                ((it.year ?: 0) > 0 && it.year.toString().contains(aq))
+                        }
+                    }
                     Column(modifier = Modifier.fillMaxSize()) {
+                        OutlinedTextField(
+                            value = albumSearchQuery,
+                            onValueChange = { albumSearchQuery = it },
+                            placeholder = { Text("Search albums, artists, or year…", color = palette.textMuted, fontSize = LokalType.Body) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary) },
+                            trailingIcon = {
+                                if (albumSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { albumSearchQuery = "" }) {
+                                        Icon(Icons.Default.Close, "Clear", tint = palette.textSecondary)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp)
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${localAlbums.size + savedOnlyAlbums.size} Albums", fontSize = LokalType.Body, color = palette.textSecondary)
+                            Text("${filteredLocalAlbums.size + filteredSavedAlbums.size} Albums", fontSize = LokalType.Body, color = palette.textSecondary)
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Text(
                                     "Grid",
@@ -437,7 +472,7 @@ fun LibraryScreen(
                         if (albumViewCoverFlow) {
                             Box(modifier = Modifier.fillMaxSize().padding(top = 12.dp)) {
                                 AppleCoverFlow(
-                                    albums = localAlbums,
+                                    albums = filteredLocalAlbums,
                                     onPlayAlbum = { controller.playQueue(it.tracks, 0, source = it.album) },
                                     onPlayTrackFromAlbum = { tr, list, name ->
                                         val idx = list.indexOfFirst { it.id == tr.id }.coerceAtLeast(0)
@@ -463,7 +498,7 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(localAlbums, key = { it.key }) { album ->
+                                items(filteredLocalAlbums, key = { it.key }) { album ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -514,7 +549,7 @@ fun LibraryScreen(
                                         )
                                     }
                                 }
-                                items(savedOnlyAlbums, key = { "saved_${it.id}_${it.title}" }) { saved ->
+                                items(filteredSavedAlbums, key = { "saved_${it.id}_${it.title}" }) { saved ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -771,45 +806,21 @@ fun LibraryScreen(
                             }
                         }
                     } else {
-                        val q = genreSearchQuery.trim()
-                        val normalizedQuery = remember(q) { if (q.isNotEmpty()) GenreTaxonomy.normalizeGenreName(q) else null }
-                        val visibleGroups = remember(genreSummary, q, normalizedQuery) {
-                            val base = genreSummary.genres.filter { g ->
-                                q.isEmpty() ||
-                                    g.name.contains(q, ignoreCase = true) ||
-                                    (normalizedQuery != null && g.name.equals(normalizedQuery, ignoreCase = true))
+                        val visibleGroups = remember(genreSummary) {
+                            if (genreSummary.noGenre.isNotEmpty()) {
+                                genreSummary.genres + GenreGroup("No genre", genreSummary.noGenre, isUnclassified = true)
+                            } else {
+                                genreSummary.genres
                             }
-                            val includeNoGenre = genreSummary.noGenre.isNotEmpty() &&
-                                (q.isEmpty() || "no genre".contains(q, ignoreCase = true))
-                            if (includeNoGenre) base + GenreGroup("No genre", genreSummary.noGenre, isUnclassified = true)
-                            else base
                         }
                         val cols = if (isTablet) 4 else 2
                         Column(modifier = Modifier.fillMaxSize()) {
-                            OutlinedTextField(
-                                value = genreSearchQuery,
-                                onValueChange = { genreSearchQuery = it },
-                                placeholder = { Text("Search genres or subgenres…", color = palette.textMuted, fontSize = LokalType.Body) },
-                                leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary) },
-                                trailingIcon = {
-                                    if (genreSearchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { genreSearchQuery = "" }) {
-                                            Icon(Icons.Default.Close, "Clear", tint = palette.textSecondary)
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                            )
                             Text(
                                 text = "${genreSummary.genres.size} genres",
                                 fontFamily = DMMonoFontFamily,
                                 fontSize = LokalType.Caption,
                                 color = palette.textSecondary,
-                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 8.dp, bottom = 4.dp)
                             )
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(cols),

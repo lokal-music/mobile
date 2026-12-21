@@ -425,6 +425,7 @@ struct ResponsiveTrackArtworkView: View {
 }
 
 struct TrackRowView: View {
+    @EnvironmentObject private var app: AppState
     let track: Track
     let isActive: Bool
     let accent: Color
@@ -434,7 +435,75 @@ struct TrackRowView: View {
     let onAddQueue: () -> Void
     var onViewAlbum: ((String) -> Void)? = nil
 
+    @State private var swipeOffset: CGFloat = 0
+    @State private var swipeArmed: Bool = false
+
     var body: some View {
+        let invert = app.invertTrackSwipe
+        let isRight = swipeOffset > 0
+        let showQueueIcon = isRight ? invert : !invert
+        let progress = min(1.0, abs(swipeOffset) / 72.0)
+
+        ZStack {
+            if swipeOffset != 0 {
+                HStack {
+                    if isRight {
+                        Image(systemName: showQueueIcon ? "text.append" : "text.insert")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(accent)
+                            .scaleEffect(0.75 + 0.25 * progress)
+                            .opacity(Double(progress))
+                            .padding(.leading, 20)
+                        Spacer()
+                    } else {
+                        Spacer()
+                        Image(systemName: showQueueIcon ? "text.append" : "text.insert")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(accent)
+                            .scaleEffect(0.75 + 0.25 * progress)
+                            .opacity(Double(progress))
+                            .padding(.trailing, 20)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(accent.opacity(0.16 + 0.14 * Double(progress)))
+            }
+
+            rowContent
+                .offset(x: swipeOffset)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 18)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
+                            let clamped = max(-108, min(108, value.translation.width))
+                            swipeOffset = clamped
+                            let past = abs(clamped) >= 72
+                            if past != swipeArmed {
+                                swipeArmed = past
+                                if past { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                            }
+                        }
+                        .onEnded { value in
+                            let dx = swipeOffset
+                            let armed = swipeArmed
+                            swipeArmed = false
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                swipeOffset = 0
+                            }
+                            if armed {
+                                if dx > 0 {
+                                    if invert { onAddQueue() } else { onPlayNext() }
+                                } else {
+                                    if invert { onPlayNext() } else { onAddQueue() }
+                                }
+                            }
+                        }
+                )
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+
+    private var rowContent: some View {
         HStack(spacing: 12) {
             ZStack {
                 TrackArtworkView(

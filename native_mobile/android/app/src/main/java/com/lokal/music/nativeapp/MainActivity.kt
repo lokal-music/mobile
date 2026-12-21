@@ -68,6 +68,7 @@ import com.lokal.music.nativeapp.model.HomeMode
 import com.lokal.music.nativeapp.model.LayoutMode
 import com.lokal.music.nativeapp.model.PrimaryTab
 import com.lokal.music.nativeapp.model.Track
+import com.lokal.music.nativeapp.ui.components.LocalInvertTrackSwipe
 import com.lokal.music.nativeapp.ui.components.MobileGlassDock
 import com.lokal.music.nativeapp.ui.components.TabletFloatingPlayerBar
 import com.lokal.music.nativeapp.ui.components.TabletNavRail
@@ -117,7 +118,9 @@ class MainActivity : ComponentActivity() {
                 accentHex = state.accentHex,
                 renderingBudget = state.renderingBudget
             ) {
-                LokalNativeRoot(controller = controller)
+                CompositionLocalProvider(LocalInvertTrackSwipe provides state.invertTrackSwipe) {
+                    LokalNativeRoot(controller = controller)
+                }
             }
         }
     }
@@ -382,7 +385,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                     pendingLibraryArtist = null
                                 },
                                 onScanLibrary = { requestScanWithPermission() },
-                                onOpenSettings = { openSettings(SettingsCategory.LIBRARY) },
+                                onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) },
                                 onAddToPlaylist = { trackForAddToPlaylist = it },
                                 onOpenDetail = { pushDetail(it) }
                             )

@@ -298,6 +298,20 @@ struct SettingsView: View {
 
                     Divider().background(Color.white.opacity(0.08))
 
+                    Toggle(isOn: Binding(get: { app.invertTrackSwipe }, set: { app.setInvertTrackSwipe($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Invert Track Swipe Actions")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Default: swipe left to Add to Queue, right to Play Next")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .tint(accent)
+
+                    Divider().background(Color.white.opacity(0.08))
+
                     Text("Honest Signal Path Policy")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.orange)
@@ -310,7 +324,7 @@ struct SettingsView: View {
 
                 // About & Diagnostics
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Lokal Native 3.7.1")
+                    Text("Lokal Native 3.8.0")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")
@@ -347,7 +361,7 @@ struct SettingsView: View {
                         .cornerRadius(8)
                     }
 
-                    HStack(spacing: 8) {
+                    VStack(spacing: 8) {
                         Button {
                             if let url = DiagnosticsLogger.shared.exportToTempFile(stateSummary: buildStateSummary()) {
                                 exportedLogItem = ExportedLogFile(url: url)
@@ -355,44 +369,49 @@ struct SettingsView: View {
                                 logsStatusNote = "Failed to export logs"
                             }
                         } label: {
-                            Text("Export Logs")
+                            Text("Export Logs (.txt)")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.black)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
                                 .background(accent)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            let report = DiagnosticsLogger.shared.buildExportReport(stateSummary: buildStateSummary())
-                            UIPasteboard.general.string = String(report.suffix(120_000))
-                            logsStatusNote = "Copied to clipboard"
-                        } label: {
-                            Text("Copy Logs")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.white.opacity(0.08))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+                        HStack(spacing: 8) {
+                            Button {
+                                let report = DiagnosticsLogger.shared.buildExportReport(stateSummary: buildStateSummary())
+                                UIPasteboard.general.string = String(report.suffix(120_000))
+                                logsStatusNote = "Copied to clipboard"
+                            } label: {
+                                Text("Copy Logs")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Color.white.opacity(0.08))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
 
-                        Button {
-                            DiagnosticsLogger.shared.clearLogs()
-                            hasCrashReport = false
-                            logsStatusNote = "Logs cleared"
-                        } label: {
-                            Text("Clear")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.gray)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 8)
+                            Button {
+                                DiagnosticsLogger.shared.clearLogs()
+                                hasCrashReport = false
+                                logsStatusNote = "Logs cleared"
+                            } label: {
+                                Text("Clear")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundColor(.gray)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Color.white.opacity(0.05))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
 
                     if let note = logsStatusNote {

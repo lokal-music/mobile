@@ -393,8 +393,178 @@ pub fn find_active_lyric(doc: &LyricsDocument, position_ms: i64) -> ActiveLyricC
     }
 }
 
+use std::sync::OnceLock;
+
+fn shared_lyrics_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(8))
+            .user_agent("Lokal-Mobile/3.8.0 (https://github.com/lokal-music/Mobile)")
+            .build()
+    })
+}
+
+/// Strip common video/noise tags like `(Official Video)`, `[MV]`, `(Lyrics)`, `(feat. ...)`.
+pub fn clean_lyrics_query(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    let lower = s.to_ascii_lowercase();
+    for marker in [" feat.", " ft.", " featuring "] {
+        if let Some(idx) = lower.find(marker) {
+            if idx > 0 {
+                s.truncate(idx);
+                break;
+            }
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '(' || ch == '[' {
+            let close = if ch == '(' { ')' } else { ']' };
+            if let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == close) {
+                let inner: String = chars[i + 1..i + 1 + end_rel].iter().collect();
+                let il = inner.to_ascii_lowercase();
+                let is_noise = [
+                    "official", "video", "audio", "lyric", "lyrics", "mv", "visualizer",
+                    "hd", "4k", "remaster", "remastered", "explicit", "clean", "feat", "ft.",
+                    "live", "radio edit", "music video",
+                ]
+                .iter()
+                .any(|kw| il.contains(kw));
+                if is_noise {
+                    i += end_rel + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn lyrics_quality_rank(doc: &LyricsDocument) -> u8 {
+    if doc.word_synced && doc.synced && !doc.lines.is_empty() {
+        3
+    } else if doc.synced && !doc.lines.is_empty() {
+        2
+    } else if !doc.lines.is_empty() || !doc.plain_text.trim().is_empty() {
+        1
+    } else {
+        0
+    }
+}
+
+fn parse_by_format(raw: &str, provider: &str, format: &str) -> LyricsDocument {
+    if format == "ttml" {
+        parse_ttml(raw, provider)
+    } else if format == "lrc" {
+        parse_lrc(raw, provider)
+    } else {
+        parse_auto(raw, provider)
+    }
+}
+
+/// Lock-free network fetch across all 8 Flutter lyrics providers.
+/// Primary 7 race concurrently (`binilyrics`, `betterlyrics`, `betterlyrics_qq`,
+/// `lyricsplus`, `unison`, `lrclib`, `kugou`); `lyricsovh` runs lazily only if all miss.
+pub fn fetch_lyrics_network(
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    duration_sec: Option<u64>,
+    provider: &str,
+) -> Option<(String, String, String, LyricsDocument)> {
+    let agent = shared_lyrics_agent();
+    let wanted = provider.trim().to_ascii_lowercase();
+
+    let run_one = |name: &str| -> Option<(String, String, String)> {
+        let res = match name {
+            "binilyrics" => try_fetch_binilyrics(agent, artist, title, duration_sec),
+            "betterlyrics" => try_fetch_better_lyrics(agent, artist, title, album, duration_sec),
+            "betterlyrics_qq" => try_fetch_better_lyrics_qq(agent, artist, title, album, duration_sec),
+            "lyricsplus" => try_fetch_lyrics_plus(agent, artist, title, album, duration_sec),
+            "unison" => try_fetch_unison(agent, artist, title, album, duration_sec),
+            "lrclib" => try_fetch_lrclib(agent, artist, title, album, duration_sec),
+            "kugou" => try_fetch_kugou(agent, artist, title, duration_sec),
+            "lyricsovh" => try_fetch_lyrics_ovh(agent, artist, title),
+            _ => None,
+        };
+        res.map(|(raw, fmt)| (name.to_string(), raw, fmt))
+    };
+
+    if wanted != "auto" && !wanted.is_empty() {
+        let (prov, raw, fmt) = run_one(&wanted)?;
+        let doc = parse_by_format(&raw, &prov, &fmt);
+        return if lyrics_quality_rank(&doc) > 0 {
+            Some((prov, raw, fmt, doc))
+        } else {
+            None
+        };
+    }
+
+    const PRIORITY: [&str; 7] = [
+        "binilyrics",
+        "betterlyrics",
+        "betterlyrics_qq",
+        "lyricsplus",
+        "unison",
+        "lrclib",
+        "kugou",
+    ];
+
+    let results: Vec<Option<(String, String, String, LyricsDocument)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = PRIORITY
+            .iter()
+            .map(|&name| {
+                s.spawn(move || {
+                    let (prov, raw, fmt) = run_one(name)?;
+                    let doc = parse_by_format(&raw, &prov, &fmt);
+                    if lyrics_quality_rank(&doc) > 0 {
+                        Some((prov, raw, fmt, doc))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+
+    // Prefer highest sync tier (word-synced > line-synced > plain), breaking ties by Flutter priority order.
+    let mut best: Option<(u8, usize, String, String, String, LyricsDocument)> = None;
+    for (prio_idx, item) in results.into_iter().enumerate() {
+        let Some((prov, raw, fmt, doc)) = item else { continue };
+        let rank = lyrics_quality_rank(&doc);
+        let take = match &best {
+            None => true,
+            Some((best_rank, best_prio, ..)) => rank > *best_rank || (rank == *best_rank && prio_idx < *best_prio),
+        };
+        if take {
+            best = Some((rank, prio_idx, prov, raw, fmt, doc));
+        }
+    }
+
+    if let Some((_, _, prov, raw, fmt, doc)) = best {
+        return Some((prov, raw, fmt, doc));
+    }
+
+    // Lazy fallback: lyrics.ovh (plain text only)
+    let (prov, raw, fmt) = run_one("lyricsovh")?;
+    let doc = parse_by_format(&raw, &prov, &fmt);
+    if lyrics_quality_rank(&doc) > 0 {
+        Some((prov, raw, fmt, doc))
+    } else {
+        None
+    }
+}
+
 /// Look up cached lyrics in SQLite; if missing and `allow_network == true` (opt-in),
-/// query BetterLyrics TTML -> LyricsPlus -> LRCLIB and cache the result.
+/// race all 8 Flutter lyrics providers and cache the winner.
 pub fn fetch_or_get_lyrics(
     db: &LibraryDb,
     artist: &str,
@@ -405,55 +575,19 @@ pub fn fetch_or_get_lyrics(
 ) -> Result<Option<LyricsDocument>, String> {
     let key = lyrics_cache_key(artist, title, album);
     if let Some((provider, format, raw)) = db.get_cached_lyrics(&key)? {
-        let doc = if format == "ttml" {
-            parse_ttml(&raw, &provider)
-        } else {
-            parse_lrc(&raw, &provider)
-        };
-        return Ok(Some(doc));
+        return Ok(Some(parse_by_format(&raw, &provider, &format)));
     }
-
     if !allow_network {
         return Ok(None);
     }
-
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(4))
-        .timeout_read(Duration::from_secs(6))
-        .user_agent("LokalNative/1.0.0")
-        .build();
-
-    // 1. BetterLyrics TTML
-    if let Some((raw, fmt)) = try_fetch_better_lyrics(&agent, artist, title, album, duration_sec) {
-        let doc = parse_auto(&raw, "betterlyrics");
-        if !doc.lines.is_empty() || !doc.plain_text.is_empty() {
-            let _ = db.put_cached_lyrics(&key, "betterlyrics", &fmt, &raw);
-            return Ok(Some(doc));
-        }
+    if let Some((prov, raw, fmt, doc)) = fetch_lyrics_network(artist, title, album, duration_sec, "auto") {
+        let _ = db.put_cached_lyrics(&key, &prov, &fmt, &raw);
+        return Ok(Some(doc));
     }
-
-    // 2. LyricsPlus
-    if let Some((raw, fmt)) = try_fetch_lyrics_plus(&agent, artist, title, album, duration_sec) {
-        let doc = parse_auto(&raw, "lyricsplus");
-        if !doc.lines.is_empty() || !doc.plain_text.is_empty() {
-            let _ = db.put_cached_lyrics(&key, "lyricsplus", &fmt, &raw);
-            return Ok(Some(doc));
-        }
-    }
-
-    // 3. LRCLIB
-    if let Some((raw, fmt)) = try_fetch_lrclib(&agent, artist, title, album, duration_sec) {
-        let doc = parse_lrc(&raw, "lrclib");
-        if !doc.lines.is_empty() || !doc.plain_text.is_empty() {
-            let _ = db.put_cached_lyrics(&key, "lrclib", &fmt, &raw);
-            return Ok(Some(doc));
-        }
-    }
-
     Ok(None)
 }
 
-/// Fetch lyrics from a specific provider (`"auto"`, `"betterlyrics"`, `"lyricsplus"`, `"lrclib"`).
+/// Fetch lyrics from a specific provider or `"auto"` (all 8 Flutter providers).
 /// When `force_refresh` is true and the network misses, existing cached lyrics are preserved.
 pub fn fetch_lyrics_from_provider(
     db: &LibraryDb,
@@ -470,59 +604,17 @@ pub fn fetch_lyrics_from_provider(
 
     if !force_refresh && wanted == "auto" {
         if let Some((prov, format, raw)) = existing {
-            let doc = if format == "ttml" {
-                parse_ttml(&raw, &prov)
-            } else {
-                parse_lrc(&raw, &prov)
-            };
-            return Ok(Some(doc));
+            return Ok(Some(parse_by_format(&raw, &prov, &format)));
         }
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(4))
-        .timeout_read(Duration::from_secs(6))
-        .user_agent("LokalNative/3.5.0")
-        .build();
-
-    let fetched = match wanted.as_str() {
-        "betterlyrics" => try_fetch_better_lyrics(&agent, artist, title, album, duration_sec)
-            .map(|(r, f)| ("betterlyrics", r, f)),
-        "lyricsplus" => try_fetch_lyrics_plus(&agent, artist, title, album, duration_sec)
-            .map(|(r, f)| ("lyricsplus", r, f)),
-        "lrclib" => try_fetch_lrclib(&agent, artist, title, album, duration_sec)
-            .map(|(r, f)| ("lrclib", r, f)),
-        _ => try_fetch_better_lyrics(&agent, artist, title, album, duration_sec)
-            .map(|(r, f)| ("betterlyrics", r, f))
-            .or_else(|| {
-                try_fetch_lyrics_plus(&agent, artist, title, album, duration_sec)
-                    .map(|(r, f)| ("lyricsplus", r, f))
-            })
-            .or_else(|| {
-                try_fetch_lrclib(&agent, artist, title, album, duration_sec)
-                    .map(|(r, f)| ("lrclib", r, f))
-            }),
-    };
-
-    if let Some((prov, raw, fmt)) = fetched {
-        let doc = if fmt == "ttml" {
-            parse_ttml(&raw, prov)
-        } else {
-            parse_lrc(&raw, prov)
-        };
-        if !doc.lines.is_empty() || !doc.plain_text.is_empty() {
-            let _ = db.put_cached_lyrics(&key, prov, &fmt, &raw);
-            return Ok(Some(doc));
-        }
+    if let Some((prov, raw, fmt, doc)) = fetch_lyrics_network(artist, title, album, duration_sec, &wanted) {
+        let _ = db.put_cached_lyrics(&key, &prov, &fmt, &raw);
+        return Ok(Some(doc));
     }
 
     if let Some((prov, format, raw)) = existing {
-        let doc = if format == "ttml" {
-            parse_ttml(&raw, &prov)
-        } else {
-            parse_lrc(&raw, &prov)
-        };
-        return Ok(Some(doc));
+        return Ok(Some(parse_by_format(&raw, &prov, &format)));
     }
 
     Ok(None)
@@ -632,6 +724,130 @@ pub fn save_lyrics_cache(
     Ok(doc)
 }
 
+fn detect_lyrics_format(raw: &str) -> String {
+    let t = raw.trim_start();
+    if t.starts_with("<?xml") || t.starts_with("<tt") || t.contains("<tt ") {
+        "ttml".to_string()
+    } else if t.contains('[') && t.contains(':') && t.contains(']') {
+        "lrc".to_string()
+    } else {
+        "plain".to_string()
+    }
+}
+
+fn norm_match_token(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn try_fetch_binilyrics(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+    duration_sec: Option<u64>,
+) -> Option<(String, String)> {
+    let clean_t = clean_lyrics_query(title);
+    let clean_a = clean_lyrics_query(artist);
+    let mut req = agent
+        .get("https://lyrics-api.binimum.org/")
+        .query("track", &clean_t)
+        .query("artist", &clean_a);
+    if let Some(dur) = duration_sec.filter(|&d| d > 0) {
+        req = req.query("duration", &dur.to_string());
+    }
+    let json: serde_json::Value = req.call().ok()?.into_json().ok()?;
+    let results = json.get("results")?.as_array()?;
+    let target_t = norm_match_token(&clean_t);
+    let target_a = norm_match_token(&clean_a);
+
+    let mut best_score = -1i32;
+    let mut best_url: Option<String> = None;
+    for r in results {
+        let lurl = r.get("lyricsUrl").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !lurl.starts_with("https://") {
+            continue;
+        }
+        let rt = norm_match_token(r.get("track_name").and_then(|v| v.as_str()).unwrap_or(""));
+        let ra = norm_match_token(r.get("artist_name").and_then(|v| v.as_str()).unwrap_or(""));
+        let mut score = 0i32;
+        if rt == target_t {
+            score += 4;
+        } else if !rt.is_empty() && (rt.contains(&target_t) || target_t.contains(&rt)) {
+            score += 2;
+        } else {
+            score -= 3;
+        }
+        if ra == target_a {
+            score += 3;
+        } else if !ra.is_empty() && (ra.contains(&target_a) || target_a.contains(&ra)) {
+            score += 1;
+        } else {
+            score -= 2;
+        }
+        if let (Some(want), Some(got)) = (duration_sec.filter(|&d| d > 0), r.get("duration").and_then(|v| v.as_f64())) {
+            let diff = (got - want as f64).abs();
+            if diff <= 3.0 {
+                score += 2;
+            } else if diff > 12.0 {
+                score -= 2;
+            }
+        }
+        match r.get("timing_type").and_then(|v| v.as_str()).unwrap_or("") {
+            "word" => score += 3,
+            "line" => score += 1,
+            _ => {}
+        }
+        if score > best_score {
+            best_score = score;
+            best_url = Some(lurl.to_string());
+        }
+    }
+    let lyrics_url = best_url?;
+    let raw = agent.get(&lyrics_url).call().ok()?.into_string().ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('{') {
+        return None;
+    }
+    Some((trimmed.to_string(), detect_lyrics_format(trimmed)))
+}
+
+fn try_fetch_better_lyrics_common(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    duration_sec: Option<u64>,
+) -> Option<(String, String)> {
+    let mut req = agent
+        .get(endpoint)
+        .query("s", &clean_lyrics_query(title))
+        .query("a", &clean_lyrics_query(artist));
+    if let Some(alb) = album.filter(|a| !a.trim().is_empty()) {
+        req = req.query("al", alb);
+    }
+    if let Some(dur) = duration_sec.filter(|&d| d > 0) {
+        req = req.query("d", &dur.to_string());
+    }
+    let body = req.call().ok()?.into_string().ok()?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Reject JSON error payloads per Flutter betterlyrics contract; also accept JSON only if it has a non-empty `ttml` string.
+    if trimmed.starts_with('{') {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(ttml) = json.get("ttml").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                return Some((ttml.trim().to_string(), detect_lyrics_format(ttml)));
+            }
+        }
+        return None;
+    }
+    Some((trimmed.to_string(), detect_lyrics_format(trimmed)))
+}
+
 fn try_fetch_better_lyrics(
     agent: &ureq::Agent,
     artist: &str,
@@ -639,22 +855,117 @@ fn try_fetch_better_lyrics(
     album: Option<&str>,
     duration_sec: Option<u64>,
 ) -> Option<(String, String)> {
+    try_fetch_better_lyrics_common(agent, "https://lyrics-api.boidu.dev/getLyrics", artist, title, album, duration_sec)
+}
+
+fn try_fetch_better_lyrics_qq(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    duration_sec: Option<u64>,
+) -> Option<(String, String)> {
+    try_fetch_better_lyrics_common(agent, "https://lyrics-api.boidu.dev/qq/getLyrics", artist, title, album, duration_sec)
+}
+
+fn try_fetch_unison(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    duration_sec: Option<u64>,
+) -> Option<(String, String)> {
     let mut req = agent
-        .get("https://lyrics-api.boidu.dev/getLyrics")
-        .query("s", title)
-        .query("a", artist);
+        .get("https://unison.boidu.dev/lyrics")
+        .query("song", &clean_lyrics_query(title))
+        .query("artist", &clean_lyrics_query(artist));
     if let Some(alb) = album.filter(|a| !a.trim().is_empty()) {
-        req = req.query("al", alb);
+        req = req.query("album", alb);
     }
     if let Some(dur) = duration_sec.filter(|&d| d > 0) {
-        req = req.query("d", &dur.to_string());
+        req = req.query("duration", &dur.to_string());
     }
-    let resp = req.call().ok()?;
-    let json: serde_json::Value = resp.into_json().ok()?;
-    if let Some(ttml) = json.get("ttml").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        return Some((ttml.to_string(), "ttml".to_string()));
+    let json: serde_json::Value = req.call().ok()?.into_json().ok()?;
+    if json.get("success").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
     }
-    None
+    let raw = json.get("data")?.get("lyrics")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some((raw.to_string(), detect_lyrics_format(raw)))
+}
+
+fn fmt_lrc_ts(ms: u64) -> String {
+    let mins = ms / 60_000;
+    let secs = (ms % 60_000) / 1_000;
+    let centis = (ms % 1_000) / 10;
+    format!("{mins:02}:{secs:02}.{centis:02}")
+}
+
+/// Normalize LyricsPlus v2 JSON `{ "lyrics": [ { "time", "text", "syllabus": [...] } ] }` into enhanced LRC.
+pub fn normalize_lyricsplus_v2(json: &serde_json::Value) -> Option<(String, String)> {
+    if let Some(ttml) = json.get("ttml").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some((ttml.trim().to_string(), "ttml".to_string()));
+    }
+    if let Some(lrc) = json
+        .get("lrc")
+        .or_else(|| json.get("syncedLyrics"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some((lrc.trim().to_string(), detect_lyrics_format(lrc)));
+    }
+    let arr = json.get("lyrics")?.as_array()?;
+    let mut lines_out = Vec::new();
+    let mut plain_out = Vec::new();
+    let mut any_timed = false;
+    for entry in arr {
+        let line_ms = entry.get("time").and_then(|v| v.as_f64()).filter(|&t| t >= 0.0 && t.is_finite()).map(|t| t as u64);
+        let text = entry.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let syllabus = entry.get("syllabus").and_then(|v| v.as_array());
+        if let Some(ms) = line_ms {
+            if let Some(syls) = syllabus.filter(|s| !s.is_empty()) {
+                let mut row = format!("[{}]", fmt_lrc_ts(ms));
+                let mut pushed_any = false;
+                for syl in syls {
+                    let stext = syl.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if stext.is_empty() {
+                        continue;
+                    }
+                    if let Some(sms) = syl.get("time").and_then(|v| v.as_f64()).filter(|&t| t >= 0.0 && t.is_finite()).map(|t| t as u64) {
+                        row.push_str(&format!("<{}>{}", fmt_lrc_ts(sms), stext));
+                        pushed_any = true;
+                        any_timed = true;
+                    } else {
+                        row.push_str(stext);
+                        pushed_any = true;
+                    }
+                }
+                if pushed_any {
+                    lines_out.push(row);
+                    if !text.is_empty() {
+                        plain_out.push(text.to_string());
+                    }
+                    continue;
+                }
+            }
+            if !text.is_empty() {
+                lines_out.push(format!("[{}]{text}", fmt_lrc_ts(ms)));
+                plain_out.push(text.to_string());
+                any_timed = true;
+            }
+        } else if !text.is_empty() {
+            plain_out.push(text.to_string());
+        }
+    }
+    if any_timed && !lines_out.is_empty() {
+        Some((lines_out.join("\n"), "lrc".to_string()))
+    } else if !plain_out.is_empty() {
+        Some((plain_out.join("\n"), "plain".to_string()))
+    } else {
+        None
+    }
 }
 
 fn try_fetch_lyrics_plus(
@@ -664,28 +975,59 @@ fn try_fetch_lyrics_plus(
     album: Option<&str>,
     duration_sec: Option<u64>,
 ) -> Option<(String, String)> {
+    const HOSTS: [&str; 3] = [
+        "lyricsplus.binimum.org",
+        "lyricsplus.atomix.one",
+        "lyricsplus.prjktla.my.id",
+    ];
+    let clean_t = clean_lyrics_query(title);
+    let clean_a = clean_lyrics_query(artist);
+    for host in HOSTS {
+        let mut req = agent
+            .get(&format!("https://{host}/v2/lyrics/get"))
+            .query("title", &clean_t)
+            .query("artist", &clean_a);
+        if let Some(alb) = album.filter(|a| !a.trim().is_empty()) {
+            req = req.query("album", alb);
+        }
+        if let Some(dur) = duration_sec.filter(|&d| d > 0) {
+            req = req.query("duration", &dur.to_string());
+        }
+        if let Ok(resp) = req.call() {
+            if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                if let Some(res) = normalize_lyricsplus_v2(&json) {
+                    return Some(res);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn lrclib_get_one(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+    album: Option<&str>,
+    duration_sec: Option<u64>,
+) -> Option<(String, String)> {
     let mut req = agent
-        .get("https://lyricsplus.prjktla.workers.dev/v2/lyrics/get")
-        .query("title", title)
-        .query("artist", artist);
+        .get("https://lrclib.net/api/get")
+        .set("Accept", "application/json")
+        .query("artist_name", artist)
+        .query("track_name", title);
     if let Some(alb) = album.filter(|a| !a.trim().is_empty()) {
-        req = req.query("album", alb);
+        req = req.query("album_name", alb);
     }
     if let Some(dur) = duration_sec.filter(|&d| d > 0) {
         req = req.query("duration", &dur.to_string());
     }
-    let resp = req.call().ok()?;
-    let json: serde_json::Value = resp.into_json().ok()?;
-    if let Some(ttml) = json.get("ttml").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        return Some((ttml.to_string(), "ttml".to_string()));
+    let json: serde_json::Value = req.call().ok()?.into_json().ok()?;
+    if let Some(synced) = json.get("syncedLyrics").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some((synced.to_string(), "lrc".to_string()));
     }
-    if let Some(lrc) = json
-        .get("lrc")
-        .or_else(|| json.get("syncedLyrics"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        return Some((lrc.to_string(), "lrc".to_string()));
+    if let Some(plain) = json.get("plainLyrics").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some((plain.to_string(), "plain".to_string()));
     }
     None
 }
@@ -697,33 +1039,151 @@ fn try_fetch_lrclib(
     album: Option<&str>,
     duration_sec: Option<u64>,
 ) -> Option<(String, String)> {
-    let mut req = agent
-        .get("https://lrclib.net/api/get")
-        .query("artist_name", artist)
-        .query("track_name", title);
-    if let Some(alb) = album.filter(|a| !a.trim().is_empty()) {
-        req = req.query("album_name", alb);
+    if let Some(hit) = lrclib_get_one(agent, artist, title, album, duration_sec) {
+        return Some(hit);
     }
-    if let Some(dur) = duration_sec.filter(|&d| d > 0) {
-        req = req.query("duration", &dur.to_string());
+    let clean_t = clean_lyrics_query(title);
+    let clean_a = clean_lyrics_query(artist);
+    if clean_t != title || clean_a != artist {
+        if let Some(hit) = lrclib_get_one(agent, &clean_a, &clean_t, album, duration_sec) {
+            return Some(hit);
+        }
     }
-    let resp = req.call().ok()?;
-    let json: serde_json::Value = resp.into_json().ok()?;
-    if let Some(synced) = json
-        .get("syncedLyrics")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Some((synced.to_string(), "lrc".to_string()));
+    // Search fallback filtered by ±5s duration and normalized title/artist match.
+    let resp = agent
+        .get("https://lrclib.net/api/search")
+        .set("Accept", "application/json")
+        .query("artist_name", &clean_a)
+        .query("track_name", &clean_t)
+        .call()
+        .ok()?;
+    let arr: Vec<serde_json::Value> = resp.into_json().ok()?;
+    let target_t = norm_match_token(&clean_t);
+    let target_a = norm_match_token(&clean_a);
+    let mut best_plain: Option<String> = None;
+    for item in arr {
+        let rt = norm_match_token(item.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
+        let ra = norm_match_token(item.get("artistName").and_then(|v| v.as_str()).unwrap_or(""));
+        if rt != target_t && !rt.contains(&target_t) && !target_t.contains(&rt) {
+            continue;
+        }
+        if ra != target_a && !ra.contains(&target_a) && !target_a.contains(&ra) {
+            continue;
+        }
+        if let (Some(want), Some(got)) = (duration_sec.filter(|&d| d > 0), item.get("duration").and_then(|v| v.as_f64())) {
+            if (got - want as f64).abs() > 5.0 {
+                continue;
+            }
+        }
+        if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            return Some((synced.to_string(), "lrc".to_string()));
+        }
+        if best_plain.is_none() {
+            if let Some(plain) = item.get("plainLyrics").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                best_plain = Some(plain.to_string());
+            }
+        }
     }
-    if let Some(plain) = json
-        .get("plainLyrics")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Some((plain.to_string(), "plain".to_string()));
+    best_plain.map(|p| (p, "plain".to_string()))
+}
+
+pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
     }
-    None
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let a = val(bytes[i])?;
+        let b = if i + 1 < bytes.len() && bytes[i + 1] != b'=' { val(bytes[i + 1])? } else { break };
+        out.push((a << 2) | (b >> 4));
+        if i + 2 < bytes.len() && bytes[i + 2] != b'=' {
+            let c = val(bytes[i + 2])?;
+            out.push(((b & 0x0f) << 4) | (c >> 2));
+            if i + 3 < bytes.len() && bytes[i + 3] != b'=' {
+                let d = val(bytes[i + 3])?;
+                out.push(((c & 0x03) << 6) | d);
+            }
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn try_fetch_kugou(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+    duration_sec: Option<u64>,
+) -> Option<(String, String)> {
+    let clean_t = clean_lyrics_query(title);
+    let clean_a = clean_lyrics_query(artist);
+    let keyword = format!("{clean_a} - {clean_t}");
+    let dur_ms = duration_sec.unwrap_or(0) * 1000;
+    let search_json: serde_json::Value = agent
+        .get("https://lyrics.kugou.com/search")
+        .query("ver", "1")
+        .query("man", "yes")
+        .query("client", "pc")
+        .query("keyword", &keyword)
+        .query("duration", &dur_ms.to_string())
+        .call()
+        .ok()?
+        .into_json()
+        .ok()?;
+    let candidates = search_json.get("candidates")?.as_array()?;
+    let chosen = candidates.iter().find(|c| {
+        let cdur = c.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        dur_ms == 0 || (cdur - dur_ms as f64).abs() <= 8000.0
+    })?;
+    let id = chosen.get("id").and_then(|v| v.as_str())?;
+    let accesskey = chosen.get("accesskey").and_then(|v| v.as_str())?;
+    let dl_json: serde_json::Value = agent
+        .get("https://lyrics.kugou.com/download")
+        .query("fmt", "lrc")
+        .query("charset", "utf8")
+        .query("client", "pc")
+        .query("ver", "1")
+        .query("id", id)
+        .query("accesskey", accesskey)
+        .call()
+        .ok()?
+        .into_json()
+        .ok()?;
+    let b64 = dl_json.get("content")?.as_str()?;
+    let decoded = base64_decode(b64)?;
+    let raw = String::from_utf8(decoded).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some((trimmed.to_string(), detect_lyrics_format(trimmed)))
+}
+
+fn try_fetch_lyrics_ovh(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+) -> Option<(String, String)> {
+    let url = format!(
+        "https://api.lyrics.ovh/v1/{}/{}",
+        crate::accounts::percent_encode(&clean_lyrics_query(artist)),
+        crate::accounts::percent_encode(&clean_lyrics_query(title))
+    );
+    let json: serde_json::Value = agent.get(&url).call().ok()?.into_json().ok()?;
+    let lyrics = json.get("lyrics")?.as_str()?.trim();
+    if lyrics.is_empty() {
+        return None;
+    }
+    Some((lyrics.to_string(), "plain".to_string()))
 }
 
 fn find_tag_start(haystack: &str, tag: &str) -> Option<usize> {
@@ -778,4 +1238,39 @@ fn decode_xml_entities(input: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_lyrics_query_strips_video_noise() {
+        assert_eq!(clean_lyrics_query("Vamp Anthem (Official Video)"), "Vamp Anthem");
+        assert_eq!(clean_lyrics_query("Sky [MV] (Lyrics)"), "Sky");
+        assert_eq!(clean_lyrics_query("Track Name feat. Someone"), "Track Name");
+    }
+
+    #[test]
+    fn normalize_lyricsplus_v2_builds_enhanced_lrc() {
+        let json = serde_json::json!({
+            "lyrics": [{
+                "time": 1000,
+                "text": "Hello world",
+                "syllabus": [
+                    { "time": 1000, "text": "Hello " },
+                    { "time": 1500, "text": "world" }
+                ]
+            }]
+        });
+        let (raw, fmt) = normalize_lyricsplus_v2(&json).expect("normalized");
+        assert_eq!(fmt, "lrc");
+        assert!(raw.contains("[00:01.00]<00:01.00>Hello <00:01.50>world"));
+    }
+
+    #[test]
+    fn base64_decode_handles_kugou_lrc() {
+        let decoded = base64_decode("WzAwOjAxLjAwXUhlbGxv").expect("decoded");
+        assert_eq!(String::from_utf8(decoded).unwrap(), "[00:01.00]Hello");
+    }
 }

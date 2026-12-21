@@ -219,6 +219,13 @@ struct CoverFlowView: View {
                 }
                 .padding(.horizontal, 24)
             }
+            .onAppear {
+                if albums.count > 1 && position == 0 {
+                    let mid = albums.count / 2
+                    position = CGFloat(mid)
+                    activeIndex = mid
+                }
+            }
             .onChange(of: albums.count) { newCount in
                 let maxIdx = CGFloat(max(0, newCount - 1))
                 if position > maxIdx {

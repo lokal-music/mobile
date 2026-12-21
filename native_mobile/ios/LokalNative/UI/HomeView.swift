@@ -64,7 +64,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 22) {
                 // 1:1 Flutter Clean Home Header (Local / Discovery pill + Settings wheel; Lokal Link lives solely in Player)
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
+                    ZStack {
                         HStack(spacing: 3) {
                             ForEach([(0, "LOCAL"), (1, "DISCOVERY")], id: \.0) { idx, label in
                                 let active = homeMode == idx
@@ -87,9 +87,10 @@ struct HomeView: View {
                         .frame(height: 44)
                         .liquidGlass(cornerRadius: 22)
 
-                        Spacer()
-
-                        LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
+                        HStack {
+                            Spacer()
+                            LokalGlassCircleButton(systemName: "gearshape.fill", iconSize: 18, action: onOpenSettings)
+                        }
                     }
                     .frame(height: 44)
 

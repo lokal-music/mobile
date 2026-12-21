@@ -278,6 +278,35 @@ struct NowPlayingSheet: View {
         return app.activeOutputIconName
     }
 
+    @ViewBuilder
+    private func fullCoverImage(urlString: String, width: CGFloat, height: CGFloat) -> some View {
+        let cachedOrLocal: UIImage? = {
+            if let hit = LokalImageCache.shared.image(for: urlString) { return hit }
+            if urlString.hasPrefix("file://"), let u = URL(string: urlString) { return UIImage(contentsOfFile: u.path) }
+            if urlString.hasPrefix("/") { return UIImage(contentsOfFile: urlString) }
+            return nil
+        }()
+        if let uiImg = cachedOrLocal {
+            Image(uiImage: uiImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipped()
+        } else if let url = URL(string: urlString) {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width, height: height)
+                        .clipped()
+                }
+            }
+            .frame(width: width, height: height)
+            .clipped()
+        }
+    }
+
     var body: some View {
         let accent = app.accentTheme.primaryColor
         let track = app.currentTrack
@@ -293,33 +322,58 @@ struct NowPlayingSheet: View {
                 isPlaying: app.isPlaying && !reduceMotion
             )
 
-            // Fullscreen Cover Poster Layer
+            // Fullscreen Cover Mode (Image 1 design): Uncropped square cover with feathered top/bottom edges
+            // + vertically mirrored heavily blurred reflection extending down behind all controls.
             if isFullscreenCover, let track = track {
                 GeometryReader { geo in
-                    ZStack {
-                        if let urlStr = track.artworkUri, let url = URL(string: urlStr) {
-                            AsyncImage(url: url) { phase in
-                                if case .success(let image) = phase {
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: geo.size.width, height: geo.size.height)
-                                        .clipped()
-                                }
+                    let coverSize = geo.size.width
+                    let topStripH: CGFloat = 68
+                    ZStack(alignment: .top) {
+                        if let urlStr = track.artworkUri {
+                            VStack(spacing: 0) {
+                                // Subtle blurred mirrored top strip under status bar
+                                fullCoverImage(urlString: urlStr, width: geo.size.width, height: coverSize)
+                                    .scaleEffect(x: 1, y: -1)
+                                    .frame(width: geo.size.width, height: topStripH)
+                                    .clipped()
+                                    .blur(radius: 40)
+
+                                // Uncropped 1:1 album cover with feathered top/bottom edges
+                                fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
+                                    .mask(
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .clear, location: 0.00),
+                                                .init(color: .black, location: 0.08),
+                                                .init(color: .black, location: 0.84),
+                                                .init(color: .clear, location: 1.00)
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+
+                                // Bottom mirror blur reflection extending behind all controls
+                                fullCoverImage(urlString: urlStr, width: geo.size.width * 1.08, height: max(200, geo.size.height - topStripH - coverSize))
+                                    .scaleEffect(x: 1, y: -1)
+                                    .frame(width: geo.size.width, height: max(200, geo.size.height - topStripH - coverSize))
+                                    .clipped()
+                                    .blur(radius: 50)
                             }
                         }
                         LinearGradient(
                             stops: [
-                                .init(color: Color.black.opacity(0.50), location: 0.0),
-                                .init(color: Color.black.opacity(0.08), location: 0.28),
-                                .init(color: Color.black.opacity(0.45), location: 0.58),
-                                .init(color: Color.black.opacity(0.92), location: 0.85),
-                                .init(color: Color.black.opacity(0.98), location: 1.0)
+                                .init(color: Color.black.opacity(0.28), location: 0.00),
+                                .init(color: .clear, location: 0.14),
+                                .init(color: .clear, location: 0.48),
+                                .init(color: Color.black.opacity(0.36), location: 0.62),
+                                .init(color: Color.black.opacity(0.58), location: 0.84),
+                                .init(color: Color.black.opacity(0.72), location: 1.00)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .opacity(clearViewHidden ? 0.15 : 1.0)
+                        .opacity(clearViewHidden ? 0.14 : 1.0)
                     }
                     .ignoresSafeArea()
                     .onTapGesture {
@@ -1133,44 +1187,20 @@ struct NowPlayingSheet: View {
                     .frame(maxWidth: .infinity)
             } else if let doc, !doc.lines.isEmpty && doc.synced {
                 let activeIdx = app.activeLyricLineIndex ?? -1
-                let firstStart = doc.lines[0].startMs
+                let lyricSungColor = ambientColorForSeed(track.map { "\($0.artist):\($0.album)" }, fallback: accent)
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 26) {
-                            if firstStart > 1500 && app.positionMs < firstStart {
-                                TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
-                                    let vsyncPos = extrapolatedPositionMs(
-                                        baseMs: app.positionMs,
-                                        anchorDate: app.positionAnchorDate,
-                                        isPlaying: app.isPlaying,
-                                        speed: app.playbackSpeed,
-                                        now: timeline.date
-                                    )
-                                    let p = max(0.0, min(1.0, vsyncPos / Double(firstStart)))
-                                    HStack(spacing: 10) {
-                                        ForEach(0..<3, id: \.self) { k in
-                                            let a = 0.28 + 0.72 * max(0.0, min(1.0, p * 3.0 - Double(k)))
-                                            Circle()
-                                                .fill(Color.white.opacity(a))
-                                                .frame(width: 14, height: 14)
-                                        }
-                                    }
-                                    .padding(.bottom, 4)
-                                }
-                            }
-
+                        LazyVStack(alignment: .leading, spacing: 22) {
                             ForEach(Array(doc.lines.enumerated()), id: \.offset) { idx, line in
                                 let d = activeIdx >= 0 ? abs(idx - activeIdx) : idx
                                 let isCurrent = idx == activeIdx
-                                let op: Double = d == 0 ? 1.0 : (d == 1 ? 0.34 : max(0.16, 0.34 - 0.18 * min(1.0, Double(d - 1) / 3.0)))
-                                let sc: CGFloat = 1.0 - 0.10 * CGFloat(min(1, d))
-                                let blurR: CGFloat = d > 1 ? min(2.8, CGFloat(d - 1) * 0.9) : 0
+                                let op: Double = d == 0 ? 1.0 : (d == 1 ? 0.56 : (d == 2 ? 0.36 : (d == 3 ? 0.24 : 0.18)))
 
-                                Group {
+                                VStack(alignment: .leading, spacing: 4) {
                                     if line.isBacking {
                                         Text(line.text)
                                             .font(.system(size: 18, weight: .semibold))
-                                            .foregroundColor(Color.white.opacity(0.85))
+                                            .foregroundColor(lyricSungColor.opacity(0.85))
                                     } else if isCurrent && !line.words.isEmpty {
                                         TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
                                             let vsyncPos = extrapolatedPositionMs(
@@ -1183,10 +1213,10 @@ struct NowPlayingSheet: View {
                                             LyricMotionLineView(
                                                 line: line,
                                                 positionMs: vsyncPos,
-                                                fontSize: 31,
+                                                fontSize: 30,
                                                 fontWeight: .heavy,
-                                                sungColor: .white,
-                                                unsungColor: Color.white.opacity(0.42),
+                                                sungColor: lyricSungColor,
+                                                unsungColor: Color.white.opacity(0.32),
                                                 alignment: .leading,
                                                 timing: true,
                                                 reduceMotion: reduceMotion
@@ -1194,14 +1224,23 @@ struct NowPlayingSheet: View {
                                         }
                                     } else {
                                         Text(line.text)
-                                            .font(.system(size: 31, weight: .heavy))
-                                            .foregroundColor(.white)
+                                            .font(.system(size: isCurrent ? 30 : 26, weight: .heavy))
+                                            .foregroundColor(isCurrent ? lyricSungColor : .white)
+                                    }
+                                    if app.showLyricsTranslation, let tr = line.translation, !tr.isEmpty {
+                                        Text(tr)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundColor(Color.white.opacity(isCurrent ? 0.82 : 0.72))
+                                    }
+                                    if app.showLyricsRomanization, let rm = line.romanization, !rm.isEmpty {
+                                        Text(rm)
+                                            .font(.system(size: 13, design: .monospaced))
+                                            .foregroundColor(Color.white.opacity(0.56))
                                     }
                                 }
                                 .multilineTextAlignment(.leading)
-                                .scaleEffect(sc, anchor: .leading)
                                 .opacity(op)
-                                .blur(radius: blurR)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: app.activeLyricLineIndex)
                                 .id(idx)
                                 .onTapGesture {
                                     autoFollowLyrics = true
@@ -1210,8 +1249,8 @@ struct NowPlayingSheet: View {
                             }
                         }
                         .padding(.horizontal, 22)
-                        .padding(.top, 56)
-                        .padding(.bottom, 140)
+                        .padding(.top, 96)
+                        .padding(.bottom, 260)
                     }
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6).onChanged { _ in
@@ -1238,7 +1277,7 @@ struct NowPlayingSheet: View {
                     .onChange(of: app.activeLyricLineIndex) { newIdx in
                         if autoFollowLyrics, let idx = newIdx {
                             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.30)) {
-                                proxy.scrollTo(idx, anchor: UnitPoint(x: 0, y: 0.28))
+                                proxy.scrollTo(idx, anchor: UnitPoint(x: 0, y: 0.32))
                             }
                         }
                     }
@@ -1283,7 +1322,17 @@ struct NowPlayingSheet: View {
                         }
                     }
                     Section("Source") {
-                        ForEach([("auto", "Automatic"), ("betterlyrics", "BetterLyrics"), ("lyricsplus", "LyricsPlus"), ("lrclib", "LRCLIB")], id: \.0) { pid, label in
+                        ForEach([
+                            ("auto", "Automatic (All 8 sources)"),
+                            ("binilyrics", "BiniLyrics"),
+                            ("betterlyrics", "BetterLyrics"),
+                            ("betterlyrics_qq", "BetterLyrics QQ"),
+                            ("lyricsplus", "LyricsPlus (3 mirrors)"),
+                            ("unison", "Unison"),
+                            ("lrclib", "LRCLIB"),
+                            ("kugou", "Kugou"),
+                            ("lyricsovh", "Lyrics.ovh")
+                        ], id: \.0) { pid, label in
                             Button {
                                 app.loadLyricsFromProvider(for: track, provider: pid, forceRefresh: true)
                                 showLyricsSourceSheet = false

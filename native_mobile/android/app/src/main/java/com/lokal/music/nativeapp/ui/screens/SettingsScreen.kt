@@ -105,7 +105,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.7.1, diagnostics, Rust Core & GPL-3.0 license",
+        "Version 3.8.0, diagnostics, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl logs crash diagnostics export"
     )
@@ -413,6 +413,7 @@ fun SettingsScreen(
                                     SettingsToggleRow("Gapless Playback", "Seamless album & live set transitions", state.gapless) { controller.setPlaybackPref(gapless = it) }
                                     SettingsToggleRow("Skip Silence", "Trim dead air automatically between tracks", state.skipSilence) { controller.setPlaybackPref(skipSilence = it) }
                                     SettingsToggleRow("ReplayGain Normalization", "Consistent perceived volume (Non-Bit-Perfect DSP)", state.replayGain) { controller.setPlaybackPref(replayGain = it) }
+                                    SettingsToggleRow("Invert Track Swipe Actions", "Default: swipe left to Add to Queue, right to Play Next", state.invertTrackSwipe) { controller.setInvertTrackSwipe(it) }
                                     SettingsToggleRow("Auto-Fetch Synced Lyrics", "Opt-in lookup via BetterLyrics TTML / LyricsPlus / LRCLIB", state.lyricsAutoFetch) { controller.setLyricsAutoFetch(it) }
                                     SettingsToggleRow("Prioritize Syllable-Synced Lyrics", "Highlight word-by-word karaoke timing when available", state.prioritizeSyllableLyrics) { controller.setLyricsDisplayPrefs(prioritizeSyllable = it) }
 
@@ -937,7 +938,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.7.1", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.8.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,
@@ -991,44 +992,52 @@ fun SettingsScreen(
                                             fontSize = LokalType.Small,
                                             color = palette.textSecondary
                                         )
-                                        Row(
+                                        Column(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Button(
                                                 onClick = {
                                                     createLogDocLauncher.launch("lokal-native-logs-${LokalDiagnostics.fileTimestamp()}.txt")
                                                 },
                                                 enabled = !exportingLogs,
+                                                modifier = Modifier.fillMaxWidth(),
                                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
                                             ) {
                                                 Text(if (exportingLogs) "Exporting…" else "Export Logs (.txt)", maxLines = 1)
                                             }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val summary = buildStateSummary()
-                                                    aboutScope.launch {
-                                                        val tail = withContext(Dispatchers.IO) {
-                                                            val report = LokalDiagnostics.buildExportReport(aboutContext, summary)
-                                                            if (report.length > 120_000) report.takeLast(120_000) else report
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val summary = buildStateSummary()
+                                                        aboutScope.launch {
+                                                            val tail = withContext(Dispatchers.IO) {
+                                                                val report = LokalDiagnostics.buildExportReport(aboutContext, summary)
+                                                                if (report.length > 120_000) report.takeLast(120_000) else report
+                                                            }
+                                                            val cm = aboutContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                            cm.setPrimaryClip(ClipData.newPlainText("Lokal Native Logs", tail))
+                                                            Toast.makeText(aboutContext, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
                                                         }
-                                                        val cm = aboutContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                        cm.setPrimaryClip(ClipData.newPlainText("Lokal Native Logs", tail))
-                                                        Toast.makeText(aboutContext, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
-                                                    }
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("Copy Logs", maxLines = 1)
                                                 }
-                                            ) {
-                                                Text("Copy Logs", maxLines = 1)
-                                            }
-                                            TextButton(
-                                                onClick = {
-                                                    LokalDiagnostics.clearLogs(aboutContext)
-                                                    hasCrash = false
-                                                    Toast.makeText(aboutContext, "Diagnostic logs cleared", Toast.LENGTH_SHORT).show()
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        LokalDiagnostics.clearLogs(aboutContext)
+                                                        hasCrash = false
+                                                        Toast.makeText(aboutContext, "Diagnostic logs cleared", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("Clear", color = palette.textSecondary, maxLines = 1)
                                                 }
-                                            ) {
-                                                Text("Clear", color = palette.textSecondary, maxLines = 1)
                                             }
                                         }
                                     }

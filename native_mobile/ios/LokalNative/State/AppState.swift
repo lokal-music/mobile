@@ -49,12 +49,14 @@ final class AppState: ObservableObject {
         return doc.synced && !doc.lines.isEmpty
     }
 
+    @Published var coverFlowSeed: Int = Int.random(in: 1...Int(Int32.max))
+
     var albumsForCoverFlow: [CoverFlowAlbum] {
         let grouped = Dictionary(grouping: tracks) { track in
             let alb = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
             return alb.isEmpty ? "Singles" : alb
         }
-        return grouped.keys.sorted().prefix(40).compactMap { albumName in
+        let all: [CoverFlowAlbum] = grouped.keys.sorted().compactMap { albumName in
             guard let items = grouped[albumName], let first = items.first else { return nil }
             let artist = first.artist.isEmpty ? "Unknown Artist" : first.artist
             let spec = first.qualityTier.isEmpty ? first.codec.uppercased() : first.qualityTier
@@ -67,6 +69,17 @@ final class AppState: ObservableObject {
                 specSummary: spec
             )
         }
+        let withArt = all.filter { ($0.artworkUri ?? "").isEmpty == false }
+        var pool = withArt.count >= 6 ? withArt : all
+        var state = UInt64(bitPattern: Int64(coverFlowSeed)) &+ 0x9E3779B97F4A7C15
+        if pool.count > 1 {
+            for i in stride(from: pool.count - 1, through: 1, by: -1) {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                let j = Int((state >> 33) % UInt64(i + 1))
+                pool.swapAt(i, j)
+            }
+        }
+        return Array(pool.prefix(24))
     }
 
     // EQ & Honest Signal Path
@@ -78,6 +91,7 @@ final class AppState: ObservableObject {
 
     // Lyrics
     @Published var lyricsAutoFetch: Bool = false
+    @Published var invertTrackSwipe: Bool = false
     @Published var lyricsLoading: Bool = false
     @Published var lyricsDocument: LyricsDocument? = nil
     @Published var activeLyricLineIndex: Int? = nil
@@ -201,6 +215,7 @@ final class AppState: ObservableObject {
             let core = LokalCoreBridge.shared
             let accentStr = Self.getSettingSync("accent_theme")
             let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") == "true"
+            let invertSwipe = Self.getSettingSync("swipe_queue_directions_reversed") == "true"
             let linkAuto = Self.getSettingSync("link_auto_discovery") == "true"
             let savedDevId = Self.getSettingSync("device_id") ?? UUID().uuidString
             let artStyleRaw = Self.getSettingSync("player_artwork_style")
@@ -252,6 +267,7 @@ final class AppState: ObservableObject {
                     self.artworkStyle = style
                 }
                 self.lyricsAutoFetch = lyricsOptIn
+                self.invertTrackSwipe = invertSwipe
                 self.linkAutoDiscovery = linkAuto
                 self.eqCatalog = eq
                 self.tracks = allTracks
@@ -924,6 +940,13 @@ final class AppState: ObservableObject {
         if let cur = currentTrack { loadLyrics(for: cur, forceNetwork: enabled) }
     }
 
+    func setInvertTrackSwipe(_ enabled: Bool) {
+        invertTrackSwipe = enabled
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "swipe_queue_directions_reversed", "value": enabled ? "true" : "false"])
+        }
+    }
+
     func loadLyrics(for track: Track, forceNetwork: Bool = false) {
         let allowNet = forceNetwork || lyricsAutoFetch
         lyricsLoading = true
@@ -1041,6 +1064,7 @@ final class AppState: ObservableObject {
     }
 
     func refreshHome() {
+        coverFlowSeed = Int.random(in: 1...Int(Int32.max))
         bgQueue.async { [weak self] in
             guard let self else { return }
             let mixes = self.core.dispatchDecode(op: "smart_mixes", payload: [:], as: [SmartMix].self) ?? []
@@ -2274,7 +2298,7 @@ final class AppState: ObservableObject {
     }
 
     func fetchOnlineArtistPage(artist: String, knownTitles: [String], appleArtistId: String? = nil, refresh: Bool = false, completion: @escaping (Result<OnlineArtistPage, Error>) -> Void) {
-        bgQueue.async {
+        DispatchQueue.global(qos: .userInitiated).async {
             var payload: [String: Any] = ["artist": artist, "known_titles": Array(knownTitles.prefix(60)), "refresh": refresh]
             if let aid = appleArtistId, !aid.isEmpty { payload["apple_artist_id"] = aid }
             if let page = LokalCoreBridge.shared.dispatchDecode(op: "fetch_online_artist_page", payload: payload, as: OnlineArtistPage.self) {
@@ -2286,7 +2310,7 @@ final class AppState: ObservableObject {
     }
 
     func fetchOnlineAlbumPage(title: String, artist: String, collectionId: String? = nil, refresh: Bool = false, completion: @escaping (Result<OnlineAlbumPage, Error>) -> Void) {
-        bgQueue.async {
+        DispatchQueue.global(qos: .userInitiated).async {
             var payload: [String: Any] = ["title": title, "artist": artist, "refresh": refresh]
             if let cid = collectionId, !cid.isEmpty { payload["collection_id"] = cid }
             if let page = LokalCoreBridge.shared.dispatchDecode(op: "fetch_online_album_page", payload: payload, as: OnlineAlbumPage.self) {

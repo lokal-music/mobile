@@ -47,6 +47,8 @@ import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.TabularNumStyle
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
 
+val LocalInvertTrackSwipe = staticCompositionLocalOf { false }
+
 @Composable
 fun TrackArtwork(
     artworkUri: String?,
@@ -268,14 +270,20 @@ fun TrackRow(
         formatTrackSpec(track)
     }
 
+    val invertSwipe = LocalInvertTrackSwipe.current
+    val swipeRightAction = if (invertSwipe) {
+        SwipeAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to queue", palette.accent, onAddToQueue)
+    } else {
+        SwipeAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", palette.accent, onPlayNext)
+    }
+    val swipeLeftAction = if (invertSwipe) {
+        SwipeAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", palette.accent, onPlayNext)
+    } else {
+        SwipeAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to queue", palette.accent, onAddToQueue)
+    }
     SwipeActionRow(
-        startToEnd = SwipeAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", palette.accent, onPlayNext),
-        endToStart = SwipeAction(
-            if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-            if (track.liked) "Unlike" else "Like",
-            palette.accent,
-            onToggleLike
-        )
+        startToEnd = swipeRightAction,
+        endToStart = swipeLeftAction
     ) {
     Row(
         modifier = Modifier

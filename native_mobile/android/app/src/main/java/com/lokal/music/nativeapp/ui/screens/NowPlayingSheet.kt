@@ -53,6 +53,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -72,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -386,15 +388,16 @@ fun NowPlayingFullSheet(
             animate = !reducedMotion
         )
 
-        // Fullscreen Cover Mode: Full-Bleed Editorial Poster with Tap-for-Clear-View & Double-Tap Exit
+        // Fullscreen Cover Mode (Image 1 design): Uncropped square cover with feathered top/bottom edges
+        // + vertically mirrored heavily blurred reflection extending down behind all controls.
         if (isFullscreenCover && track != null) {
             val posterScale by animateFloatAsState(
-                targetValue = if (state.isPlaying && !motionDisabledForTrack) 1.05f else 1.0f,
+                targetValue = if (state.isPlaying && !motionDisabledForTrack) 1.03f else 1.0f,
                 animationSpec = tween(3200, easing = LokalSpringEasing),
                 label = "fullscreenPosterScale"
             )
             val scrimAlpha by animateFloatAsState(
-                targetValue = if (clearViewHidden) 0.12f else 1f,
+                targetValue = if (clearViewHidden) 0.14f else 1f,
                 animationSpec = tween(420),
                 label = "fullscreenScrim"
             )
@@ -411,32 +414,104 @@ fun NowPlayingFullSheet(
             ) {
                 Crossfade(
                     targetState = track.artworkUri,
-                    animationSpec = tween(durationMillis = 550),
+                    animationSpec = tween(durationMillis = 520),
                     label = "fullscreenPosterCrossfade",
                     modifier = Modifier.fillMaxSize()
                 ) { uri ->
                     if (!uri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = uri,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .scale(posterScale)
-                        )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val coverSize = maxWidth
+                            val topOffset = 58.dp
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Subtle blurred mirrored top strip under status bar & header pill
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(topOffset)
+                                        .clipToBounds()
+                                ) {
+                                    AsyncImage(
+                                        model = uri,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .graphicsLayer { scaleY = -1f }
+                                            .let { m ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(40.dp)
+                                                else m.alpha(0.55f)
+                                            }
+                                    )
+                                }
+                                // Full-width uncropped 1:1 album cover with feathered top/bottom edges
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(coverSize)
+                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                        .drawWithContent {
+                                            drawContent()
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    0.00f to Color.Transparent,
+                                                    0.08f to Color.Black,
+                                                    0.84f to Color.Black,
+                                                    1.00f to Color.Transparent
+                                                ),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                        }
+                                ) {
+                                    AsyncImage(
+                                        model = uri,
+                                        contentDescription = track.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .scale(posterScale)
+                                    )
+                                }
+                                // Bottom mirror blur reflection extending seamlessly over lower controls
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clipToBounds()
+                                ) {
+                                    AsyncImage(
+                                        model = uri,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                scaleY = -1f
+                                                scaleX = 1.08f
+                                            }
+                                            .let { m ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(54.dp)
+                                                else m.alpha(0.45f)
+                                            }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+                // Adaptive subtle readability scrim over lower controls (keeps glass/controls legible)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(scrimAlpha)
                         .background(
                             Brush.verticalGradient(
-                                0.00f to Color(0xFF060609).copy(alpha = 0.52f),
-                                0.26f to Color(0xFF060609).copy(alpha = 0.08f),
-                                0.56f to Color(0xFF060609).copy(alpha = 0.36f),
-                                0.82f to Color(0xFF060609).copy(alpha = 0.86f),
-                                1.00f to Color(0xFF060609).copy(alpha = 0.96f)
+                                0.00f to Color(0xFF060609).copy(alpha = 0.28f),
+                                0.14f to Color.Transparent,
+                                0.48f to Color.Transparent,
+                                0.62f to Color(0xFF060609).copy(alpha = 0.36f),
+                                0.84f to Color(0xFF060609).copy(alpha = 0.58f),
+                                1.00f to Color(0xFF060609).copy(alpha = 0.72f)
                             )
                         )
                 )
@@ -2356,10 +2431,12 @@ private fun LyricsStagePanel(
     var showSearchSheet by remember { mutableStateOf(false) }
     var autoFollow by remember { mutableStateOf(true) }
     var lastUserScrollMs by remember { mutableLongStateOf(0L) }
+    val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+    var lyricsViewportHeightPx by remember { mutableIntStateOf(600) }
 
-    // Pause auto-follow when user drags manually, then automatically resume after 3200ms (1:1 Flutter).
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+    // Only pause auto-follow on genuine USER drags (never on programmatic animateScrollToItem!).
+    LaunchedEffect(isUserDragging) {
+        if (isUserDragging) {
             autoFollow = false
             lastUserScrollMs = System.currentTimeMillis()
         } else if (!autoFollow && lastUserScrollMs > 0L) {
@@ -2368,10 +2445,11 @@ private fun LyricsStagePanel(
         }
     }
 
-    LaunchedEffect(state.activeLyricLineIndex, autoFollow) {
+    LaunchedEffect(state.activeLyricLineIndex, autoFollow, lyricsViewportHeightPx) {
         val idx = state.activeLyricLineIndex
         if (autoFollow && idx != null && idx >= 0 && doc != null && idx < doc.lines.size) {
-            listState.animateScrollToItem((idx - 1).coerceAtLeast(0))
+            val anchorOffset = -(lyricsViewportHeightPx * 0.32f).toInt()
+            listState.animateScrollToItem(index = idx, scrollOffset = anchorOffset)
         }
     }
 
@@ -2496,15 +2574,11 @@ private fun LyricsStagePanel(
             }
         } else if (doc.lines.isNotEmpty() && doc.synced) {
             val activeIdx = state.activeLyricLineIndex ?: -1
-            val firstStartMs = doc.lines.first().startMs
-            val vsyncPos = rememberVsyncPositionMs(
-                positionMs = state.positionMs,
-                anchorUptimeMs = state.positionAnchorUptimeMs,
-                isPlaying = state.isPlaying,
-                playbackSpeed = state.playbackSpeed,
-                enabled = !LocalReducedMotion.current
-            )
-            Box(
+            val lyricSungColor = remember(state.currentTrack?.album, palette.accent) {
+                val base = ambientColorForSeed(state.currentTrack?.let { "${it.artist}:${it.album}" }, palette.accent)
+                androidx.compose.ui.graphics.lerp(base, Color.White, 0.72f)
+            }
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -2522,61 +2596,33 @@ private fun LyricsStagePanel(
                         )
                     }
             ) {
+                LaunchedEffect(constraints.maxHeight) {
+                    if (constraints.maxHeight > 0) lyricsViewportHeightPx = constraints.maxHeight
+                }
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(top = 64.dp, bottom = 140.dp),
-                    verticalArrangement = Arrangement.spacedBy(26.dp),
+                    contentPadding = PaddingValues(top = 96.dp, bottom = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    // 3 Instrumental Intro Dots above line 0
-                    if (firstStartMs > 1500L && vsyncPos < firstStartMs) {
-                        item(key = "intro_dots") {
-                            val p = (vsyncPos.toFloat() / firstStartMs.toFloat()).coerceIn(0f, 1f)
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(bottom = 6.dp)
-                            ) {
-                                repeat(3) { k ->
-                                    val dotAlpha = (0.28f + 0.72f * (p * 3f - k).coerceIn(0f, 1f))
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = dotAlpha))
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    itemsIndexed(doc.lines) { idx, line ->
+                    itemsIndexed(doc.lines, key = { idx, l -> "${idx}_${l.startMs}" }) { idx, line ->
                         val d = if (activeIdx >= 0) abs(idx - activeIdx) else idx
                         val isCurrent = idx == activeIdx
-                        val targetAlpha = when {
-                            d == 0 -> 1.0f
-                            d == 1 -> 0.34f
-                            else -> (0.34f - 0.18f * ((d - 1) / 3f).coerceIn(0f, 1f)).coerceAtLeast(0.16f)
+                        val targetAlpha = when (d) {
+                            0 -> 1.0f
+                            1 -> 0.56f
+                            2 -> 0.36f
+                            3 -> 0.24f
+                            else -> 0.18f
                         }
-                        val targetScale = 1f - 0.10f * d.coerceAtMost(1).toFloat()
-                        val lineAlpha by animateFloatAsState(targetAlpha, tween(260), label = "lyricAlpha")
-                        val lineScale by animateFloatAsState(targetScale, tween(260), label = "lyricScale")
-                        val blurDp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            state.renderingBudget == RenderingBudget.FULL &&
-                            d > 1
-                        ) {
-                            ((d - 1) * 0.9f).coerceAtMost(2.8f).dp
-                        } else 0.dp
+                        val lineAlpha by animateFloatAsState(targetAlpha, tween(280, easing = LokalSpringEasing), label = "lyricAlpha")
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
-                                    scaleX = lineScale
-                                    scaleY = lineScale
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
                                     alpha = lineAlpha
                                 }
-                                .then(if (blurDp > 0.3.dp) Modifier.blur(blurDp) else Modifier)
                                 .clip(RoundedCornerShape(LokalRadius.Md))
                                 .clickable {
                                     autoFollow = true
@@ -2591,20 +2637,28 @@ private fun LyricsStagePanel(
                                     fontSize = 18.sp,
                                     lineHeight = 23.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xD9FFFFFF)
+                                    color = lyricSungColor.copy(alpha = 0.85f)
                                 )
                             } else if (isCurrent && line.words.isNotEmpty() && state.prioritizeSyllableLyrics) {
+                                // Isolate 120Hz VSync position read strictly inside the active line so LazyColumn never recomposes!
+                                val activeVsyncPos = rememberVsyncPositionMs(
+                                    positionMs = state.positionMs,
+                                    anchorUptimeMs = state.positionAnchorUptimeMs,
+                                    isPlaying = state.isPlaying,
+                                    playbackSpeed = state.playbackSpeed,
+                                    enabled = !LocalReducedMotion.current
+                                )
                                 LyricMotionLine(
                                     line = line,
-                                    positionMs = vsyncPos,
+                                    positionMs = activeVsyncPos,
                                     style = TextStyle(
                                         fontFamily = CalSansFontFamily,
-                                        fontSize = 31.sp,
-                                        lineHeight = 37.sp,
+                                        fontSize = 30.sp,
+                                        lineHeight = 36.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     ),
-                                    sungColor = Color.White,
-                                    unsungColor = Color(0x6BFFFFFF),
+                                    sungColor = lyricSungColor,
+                                    unsungColor = Color(0x52FFFFFF),
                                     timing = true,
                                     lightweight = state.renderingBudget != RenderingBudget.FULL
                                 )
@@ -2612,9 +2666,9 @@ private fun LyricsStagePanel(
                                 Text(
                                     text = line.text,
                                     fontFamily = CalSansFontFamily,
-                                    color = Color.White,
-                                    fontSize = 31.sp,
-                                    lineHeight = 37.sp,
+                                    color = if (isCurrent) lyricSungColor else Color.White,
+                                    fontSize = if (isCurrent) 30.sp else 26.sp,
+                                    lineHeight = if (isCurrent) 36.sp else 32.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -2623,8 +2677,8 @@ private fun LyricsStagePanel(
                                 Text(
                                     line.translation,
                                     fontFamily = CalSansFontFamily,
-                                    fontSize = 18.sp,
-                                    lineHeight = 23.sp,
+                                    fontSize = 17.sp,
+                                    lineHeight = 22.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White.copy(alpha = if (isCurrent) 0.82f else 0.72f)
                                 )
@@ -2693,10 +2747,15 @@ private fun LyricsStagePanel(
                 }
                 HorizontalDivider(color = palette.border)
                 listOf(
-                    "auto" to "Automatic",
+                    "auto" to "Automatic (All 8 sources)",
+                    "binilyrics" to "BiniLyrics",
                     "betterlyrics" to "BetterLyrics",
-                    "lyricsplus" to "LyricsPlus",
-                    "lrclib" to "LRCLIB"
+                    "betterlyrics_qq" to "BetterLyrics QQ",
+                    "lyricsplus" to "LyricsPlus (3 mirrors)",
+                    "unison" to "Unison",
+                    "lrclib" to "LRCLIB",
+                    "kugou" to "Kugou",
+                    "lyricsovh" to "Lyrics.ovh"
                 ).forEach { (id, label) ->
                     val selected = state.lyricsProviderOverride == id || (id != "auto" && doc?.provider.equals(id, ignoreCase = true))
                     ListItem(

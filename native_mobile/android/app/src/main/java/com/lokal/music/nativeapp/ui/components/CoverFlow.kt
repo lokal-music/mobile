@@ -155,13 +155,13 @@ fun AppleCoverFlow(
     val isTablet = config.screenWidthDp >= 768
 
     val lastIndex = max(0, albums.lastIndex)
-    val position = remember { Animatable(0f) }
+    val initialCenter = (albums.size / 2).coerceIn(0, lastIndex)
+    val position = remember { Animatable(initialCenter.toFloat()) }
     val flipAnim = remember { Animatable(0f) }
 
-    LaunchedEffect(albums.size) {
-        if (position.value > lastIndex.toFloat()) {
-            position.snapTo(lastIndex.toFloat())
-        }
+    LaunchedEffect(albums.size, albums.firstOrNull()?.key) {
+        val mid = (albums.size / 2).coerceIn(0, lastIndex)
+        position.snapTo(mid.toFloat())
     }
 
     val activeIndex by remember(lastIndex) {

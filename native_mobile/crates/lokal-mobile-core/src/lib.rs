@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 use crate::db::{LibraryDb, TrackInput};
 use crate::eq::eq_catalog;
 use crate::link_client::{HandoffPushRequest, LinkDiscoveryManager, LinkHttpClient};
-use crate::lyrics::{LyricsDocument, fetch_or_get_lyrics, find_active_lyric, parse_auto};
+use crate::lyrics::{LyricsDocument, find_active_lyric, parse_auto};
 use crate::quality::{SignalPathInput, classify_quality, evaluate_signal_path};
 use crate::recap::compute_recap;
 use crate::shuffle::{
@@ -333,9 +333,28 @@ impl LokalCore {
                     .get("allow_network")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let db_guard = self.db.lock();
-                let doc =
-                    fetch_or_get_lyrics(&db_guard, artist, title, album, duration_sec, allow_network)?;
+                let key = lyrics::lyrics_cache_key(artist, title, album);
+                let cached = self.db.lock().get_cached_lyrics(&key)?;
+                if let Some((provider, format, raw)) = cached {
+                    let doc = if format == "ttml" {
+                        lyrics::parse_ttml(&raw, &provider)
+                    } else if format == "lrc" {
+                        lyrics::parse_lrc(&raw, &provider)
+                    } else {
+                        parse_auto(&raw, &provider)
+                    };
+                    return serde_json::to_value(Some(doc)).map_err(|e| e.to_string());
+                }
+                if !allow_network {
+                    return serde_json::to_value(Option::<LyricsDocument>::None).map_err(|e| e.to_string());
+                }
+                let fetched = lyrics::fetch_lyrics_network(artist, title, album, duration_sec, "auto");
+                let doc = if let Some((prov, raw, fmt, doc)) = fetched {
+                    let _ = self.db.lock().put_cached_lyrics(&key, &prov, &fmt, &raw);
+                    Some(doc)
+                } else {
+                    None
+                };
                 Ok(serde_json::to_value(doc).map_err(|e| e.to_string())?)
             }
             "find_active_lyric" => {
@@ -470,32 +489,51 @@ impl LokalCore {
                     .get("refresh")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let vis = catalogue::fetch_apple_artist_visuals(
-                    &self.db.lock(),
-                    artist_name,
-                    &known_titles,
-                    force_refresh,
-                )?;
+                let cache_key = format!("apple_visuals_v1:{}", catalogue::normalize_key(artist_name));
+                if !force_refresh {
+                    if let Some(cached) = catalogue::read_db_cached::<catalogue::AppleArtistVisuals>(
+                        &self.db.lock(),
+                        &cache_key,
+                        catalogue::VISUALS_TTL_MS,
+                    ) {
+                        return serde_json::to_value(Some(cached)).map_err(|e| e.to_string());
+                    }
+                }
+                let vis = catalogue::fetch_apple_artist_visuals_network(artist_name, &known_titles)?;
+                if let Some(ref v) = vis {
+                    catalogue::write_db_cached(&self.db.lock(), &cache_key, v);
+                }
                 serde_json::to_value(vis).map_err(|e| e.to_string())
             }
             "fetch_online_artist_page" => {
                 let artist_name = require_str(payload, "artist")?;
                 let apple_artist_id = payload.get("apple_artist_id").and_then(|v| v.as_str());
-                let known_titles: Vec<String> = payload
-                    .get("known_titles")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
                 let force_refresh = payload
                     .get("refresh")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let page = catalogue::fetch_online_artist_page(
-                    &self.db.lock(),
+                let cache_key = format!("artist_page_v1:{}", catalogue::normalize_key(artist_name));
+                let lastfm_key = {
+                    let db = self.db.lock();
+                    if !force_refresh {
+                        if let Some(cached) = catalogue::read_db_cached::<catalogue::OnlineArtistPage>(
+                            &db,
+                            &cache_key,
+                            catalogue::CACHE_TTL_MS,
+                        ) {
+                            return serde_json::to_value(cached).map_err(|e| e.to_string());
+                        }
+                    }
+                    db.get_setting("lastfm_api_key").ok().flatten()
+                };
+                let page = catalogue::fetch_online_artist_page_network(
                     artist_name,
                     apple_artist_id,
-                    &known_titles,
-                    force_refresh,
+                    lastfm_key.as_deref(),
                 )?;
+                if !page.top_songs.is_empty() || !page.albums.is_empty() || page.hero_url.is_some() {
+                    catalogue::write_db_cached(&self.db.lock(), &cache_key, &page);
+                }
                 serde_json::to_value(page).map_err(|e| e.to_string())
             }
             "fetch_online_album_page" => {
@@ -506,13 +544,24 @@ impl LokalCore {
                     .get("refresh")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let page = catalogue::fetch_online_album_page(
-                    &self.db.lock(),
-                    title,
-                    artist,
-                    collection_id,
-                    force_refresh,
-                )?;
+                let cache_key = format!(
+                    "album_page_v1:{}:{}",
+                    catalogue::normalize_key(artist),
+                    catalogue::normalize_key(title)
+                );
+                if !force_refresh {
+                    if let Some(cached) = catalogue::read_db_cached::<catalogue::OnlineAlbumPage>(
+                        &self.db.lock(),
+                        &cache_key,
+                        catalogue::CACHE_TTL_MS,
+                    ) {
+                        return serde_json::to_value(cached).map_err(|e| e.to_string());
+                    }
+                }
+                let page = catalogue::fetch_online_album_page_network(title, artist, collection_id)?;
+                if !page.tracks.is_empty() {
+                    catalogue::write_db_cached(&self.db.lock(), &cache_key, &page);
+                }
                 serde_json::to_value(page).map_err(|e| e.to_string())
             }
             "find_music_video" => {
@@ -552,15 +601,37 @@ impl LokalCore {
                     .get("force_refresh")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                let doc = lyrics::fetch_lyrics_from_provider(
-                    &self.db.lock(),
-                    artist,
-                    title,
-                    album,
-                    duration_sec,
-                    provider,
-                    force_refresh,
-                )?;
+                let key = lyrics::lyrics_cache_key(artist, title, album);
+                let wanted = provider.trim().to_ascii_lowercase();
+                let existing = self.db.lock().get_cached_lyrics(&key)?;
+                if !force_refresh && wanted == "auto" {
+                    if let Some((prov, format, raw)) = existing {
+                        let doc = if format == "ttml" {
+                            lyrics::parse_ttml(&raw, &prov)
+                        } else if format == "lrc" {
+                            lyrics::parse_lrc(&raw, &prov)
+                        } else {
+                            parse_auto(&raw, &prov)
+                        };
+                        return Ok(json!({ "document": doc }));
+                    }
+                }
+                let doc = if let Some((prov, raw, fmt, doc)) =
+                    lyrics::fetch_lyrics_network(artist, title, album, duration_sec, &wanted)
+                {
+                    let _ = self.db.lock().put_cached_lyrics(&key, &prov, &fmt, &raw);
+                    Some(doc)
+                } else {
+                    existing.map(|(prov, format, raw)| {
+                        if format == "ttml" {
+                            lyrics::parse_ttml(&raw, &prov)
+                        } else if format == "lrc" {
+                            lyrics::parse_lrc(&raw, &prov)
+                        } else {
+                            parse_auto(&raw, &prov)
+                        }
+                    })
+                };
                 Ok(json!({ "document": doc }))
             }
             "search_lyrics_online" => {

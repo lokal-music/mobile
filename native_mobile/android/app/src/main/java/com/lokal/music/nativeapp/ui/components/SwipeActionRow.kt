@@ -9,15 +9,16 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,19 +60,21 @@ fun SwipeActionRow(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val offsetX = remember { Animatable(0f) }
+    val currentStart by rememberUpdatedState(startToEnd)
+    val currentEnd by rememberUpdatedState(endToStart)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(cornerRadius))
-            .pointerInput(startToEnd, endToStart) {
+            .pointerInput(Unit) {
                 val trigger = 72.dp.toPx()
                 val maxTravel = trigger * 1.6f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var raw = 0f
                     val slopped = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                        val allowed = (over > 0f && startToEnd != null) || (over < 0f && endToStart != null)
+                        val allowed = (over > 0f && currentStart != null) || (over < 0f && currentEnd != null)
                         if (allowed) {
                             change.consume()
                             raw = over
@@ -82,8 +85,8 @@ fun SwipeActionRow(
                         var armed = false
                         fun apply(r: Float) {
                             val limited = when {
-                                r > 0f && startToEnd == null -> 0f
-                                r < 0f && endToStart == null -> 0f
+                                r > 0f && currentStart == null -> 0f
+                                r < 0f && currentEnd == null -> 0f
                                 else -> r.coerceIn(-maxTravel, maxTravel)
                             }
                             val past = abs(limited) >= trigger
@@ -108,22 +111,22 @@ fun SwipeActionRow(
                             )
                         }
                         if (fired) {
-                            if (dir > 0f) startToEnd?.onTrigger() else endToStart?.onTrigger()
+                            if (dir > 0f) currentStart?.onTrigger() else currentEnd?.onTrigger()
                         }
                     }
                 }
             }
     ) {
-        // Hint layer, only drawn once the row has moved.
+        // Hint layer matches the exact resolved height of `content()` via BoxScope.matchParentSize().
         val shown = offsetX.value
         if (shown != 0f) {
-            val action = if (shown > 0f) startToEnd else endToStart
+            val action = if (shown > 0f) currentStart else currentEnd
             if (action != null) {
                 val progress = (abs(shown) / with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() })
                     .coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
-                        .matchParentSizeCompat()
+                        .matchParentSize()
                         .background(action.tint.copy(alpha = 0.16f + 0.14f * progress)),
                     contentAlignment = if (shown > 0f) Alignment.CenterStart else Alignment.CenterEnd
                 ) {
@@ -149,5 +152,3 @@ fun SwipeActionRow(
         }
     }
 }
-
-private fun Modifier.matchParentSizeCompat(): Modifier = this.fillMaxSize()

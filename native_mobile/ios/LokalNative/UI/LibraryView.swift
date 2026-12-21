@@ -38,7 +38,7 @@ struct LibraryView: View {
     // Full-screen playlist state (nil = list, "__liked__" = Liked Songs, else playlist ID)
     @State private var activePlaylistId: String? = nil
     @State private var activePlaylistTracks: [Track] = []
-    @State private var genreSearchQuery = ""
+    @State private var albumSearchQuery = ""
     @State private var openGenre: GenreGroup? = nil
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -380,40 +380,16 @@ struct LibraryView: View {
     @ViewBuilder
     private func genresTab(accent: Color) -> some View {
         let summary = GenreTaxonomy.summarize(app.tracks)
-        let q = genreSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normQ = q.isEmpty ? nil : GenreTaxonomy.normalizeGenreName(q)
-        let baseGroups = summary.genres.filter { g in
-            q.isEmpty ||
-                g.name.localizedCaseInsensitiveContains(q) ||
-                (normQ != nil && g.name.caseInsensitiveCompare(normQ!) == .orderedSame)
-        }
-        let includeNoGenre = !summary.noGenre.isEmpty && (q.isEmpty || "no genre".localizedCaseInsensitiveContains(q))
-        let visibleGroups = includeNoGenre ? (baseGroups + [GenreGroup(name: "No genre", tracks: summary.noGenre, isUnclassified: true)]) : baseGroups
+        let visibleGroups = summary.noGenre.isEmpty
+            ? summary.genres
+            : (summary.genres + [GenreGroup(name: "No genre", tracks: summary.noGenre, isUnclassified: true)])
 
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundColor(.gray)
-                TextField("Search genres or subgenres…", text: $genreSearchQuery)
-                    .foregroundColor(.white)
-                    .font(.system(size: 14))
-                    .autocorrectionDisabled()
-                if !genreSearchQuery.isEmpty {
-                    Button { genreSearchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundColor(.gray)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.white.opacity(0.08))
-            .clipShape(Capsule())
-            .padding(.horizontal, 20)
-
             Text("\(summary.genres.count) genres")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(.gray)
                 .padding(.horizontal, 22)
+                .padding(.top, 4)
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
                 ForEach(visibleGroups) { group in
@@ -573,11 +549,37 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func albumsTab(accent: Color, cardFill: Color) -> some View {
+        let aq = albumSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredAlbums = aq.isEmpty ? mergedAlbums : mergedAlbums.filter {
+            $0.title.localizedCaseInsensitiveContains(aq) ||
+                $0.artist.localizedCaseInsensitiveContains(aq) ||
+                ($0.year > 0 && String($0.year).contains(aq))
+        }
         if mergedAlbums.isEmpty {
             emptyState(icon: "square.stack", title: "No albums yet", subtitle: "Local albums and saved online releases appear here.")
         } else {
-            LazyVGrid(columns: albumGridColumns, spacing: 12) {
-                ForEach(mergedAlbums) { album in
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                    TextField("Search albums, artists, or year…", text: $albumSearchQuery)
+                        .foregroundColor(.white)
+                        .font(.system(size: 14))
+                        .autocorrectionDisabled()
+                    if !albumSearchQuery.isEmpty {
+                        Button { albumSearchQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.gray)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.08))
+                .clipShape(Capsule())
+                .padding(.horizontal, 16)
+
+                LazyVGrid(columns: albumGridColumns, spacing: 12) {
+                    ForEach(filteredAlbums) { album in
                     VStack(alignment: .leading, spacing: 8) {
                         ZStack(alignment: .bottomTrailing) {
                             TrackArtworkView(
@@ -633,6 +635,7 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 165)
+            }
         }
     }
 

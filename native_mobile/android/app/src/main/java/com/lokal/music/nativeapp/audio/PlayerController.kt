@@ -90,6 +90,7 @@ data class LokalUiState(
 
     // Synced Lyrics
     val lyricsAutoFetch: Boolean = false,
+    val invertTrackSwipe: Boolean = false,
     val lyricsLoading: Boolean = false,
     val lyricsDocument: LyricsDocument? = null,
     val activeLyricLineIndex: Int? = null,
@@ -405,6 +406,7 @@ class PlayerController(
             val savedYtmMatchVideos = core.getSetting("ytm_match_videos") != "false"
 
             val lyricsOptIn = core.getSetting("lyrics_auto_fetch") == "true"
+            val invertSwipe = core.getSetting("swipe_queue_directions_reversed") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
             val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -444,6 +446,7 @@ class PlayerController(
                     prioritizeSyllableLyrics = savedPrioritizeSyllable,
                     showLyricsTranslation = savedShowTrans,
                     showLyricsRomanization = savedShowRomaji,
+                    invertTrackSwipe = invertSwipe,
                     enabledDiscoveryProviders = savedEnabledProviders,
                     hiddenDiscoveryShelves = savedHiddenDiscovery,
                     discoveryShelfOrder = savedDiscoveryOrder,
@@ -1420,6 +1423,13 @@ class PlayerController(
             core.setSetting("lyrics_auto_fetch", if (enabled) "true" else "false")
         }
         _state.value.currentTrack?.let { loadLyricsForTrack(it, forceNetwork = enabled) }
+    }
+
+    fun setInvertTrackSwipe(enabled: Boolean) {
+        _state.update { it.copy(invertTrackSwipe = enabled) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("swipe_queue_directions_reversed", if (enabled) "true" else "false")
+        }
     }
 
     fun loadLyricsForTrack(track: Track, forceNetwork: Boolean = false) {

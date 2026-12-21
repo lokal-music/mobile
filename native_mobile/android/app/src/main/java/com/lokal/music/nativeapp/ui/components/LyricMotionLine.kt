@@ -131,6 +131,9 @@ fun LyricMotionLine(
 
         val totalHeightDp = with(density) { ceil(litLayout.size.height.toFloat()).toDp() } + 8.dp
         val hasTimedWords = remember(runs) { runs.any { it.word != null } }
+        val cachedRunRects = remember(litLayout, runs) {
+            runs.map { run -> computeLineSegmentRects(litLayout, run.startOffset, run.endOffset) }
+        }
 
         Canvas(
             modifier = Modifier
@@ -146,7 +149,7 @@ fun LyricMotionLine(
             withTransform({
                 translate(left = 0f, top = headroomPx)
             }) {
-                for (run in runs) {
+                runs.forEachIndexed { runIdx, run ->
                     val word = run.word
                     val span = if (word == null) {
                         1f
@@ -179,7 +182,7 @@ fun LyricMotionLine(
                         }
                     }
 
-                    val rects = computeLineSegmentRects(litLayout, run.startOffset, run.endOffset)
+                    val rects = cachedRunRects[runIdx]
                     for (rect in rects) {
                         val padded = rect.inflate(0.5f)
                         withTransform({

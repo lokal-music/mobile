@@ -139,13 +139,14 @@ fun HomeScreen(
         }
     }
 
-    val coverFlowAlbums = remember(state.tracks) {
+    var coverFlowSeed by remember { mutableIntStateOf((System.currentTimeMillis() and 0x7FFFFFFF).toInt()) }
+    val coverFlowAlbums = remember(state.tracks, coverFlowSeed) {
         val map = LinkedHashMap<String, MutableList<Track>>()
         state.tracks.forEach { t ->
             val key = "${t.album.ifBlank { "Unknown Album" }}__${t.artist.ifBlank { "Unknown Artist" }}"
             map.getOrPut(key) { mutableListOf() }.add(t)
         }
-        map.entries.map { (key, list) ->
+        val all = map.entries.map { (key, list) ->
             val first = list.first()
             CoverFlowAlbum(
                 key = key,
@@ -157,6 +158,10 @@ fun HomeScreen(
                 specSummary = formatTrackSpec(first)
             )
         }
+        val withArt = all.filter { !it.artworkUri.isNullOrBlank() }
+        val pool = if (withArt.size >= 6) withArt else all
+        val rng = java.util.Random(coverFlowSeed.toLong())
+        pool.shuffled(rng).take(24)
     }
 
     val heavyRotation = remember(state.tracks, state.recentlyPlayed) {
@@ -215,35 +220,36 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp, top = 12.dp)
             ) {
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .height(44.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.lokal_icon),
                         contentDescription = "Lokal",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
+                            .align(Alignment.CenterStart)
                             .size(32.dp)
                             .clip(RoundedCornerShape(LokalRadius.Sm))
                             .clickable { onOpenSettings(SettingsCategory.APPEARANCE) }
                     )
 
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    Box(modifier = Modifier.align(Alignment.Center)) {
                         LokalHomeModePill(
                             selected = homeMode,
                             onSelect = onChangeHomeMode
                         )
                     }
 
-                    LokalGlassCircleButton(
-                        icon = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        onClick = { onOpenSettings(SettingsCategory.APPEARANCE) }
-                    )
+                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                        LokalGlassCircleButton(
+                            icon = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            onClick = { onOpenSettings(SettingsCategory.APPEARANCE) }
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -1114,6 +1120,7 @@ fun HomeScreen(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 isRefreshing = true
                 scope.launch {
+                    coverFlowSeed = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
                     onRefreshHome()
                     discoveryRefreshNonce += 1
                     delay(450)
