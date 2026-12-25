@@ -501,12 +501,11 @@ enum FlutterMigration {
     }
 
     private static func getSetting(_ core: LokalCoreBridge, _ key: String) -> String? {
-        guard let raw = core.dispatchRaw(op: "get_setting", payload: ["key": key]),
-              let data = raw.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        let res = core.dispatchRaw(op: "get_setting", payload: ["key": key])
+        guard res.ok, let dict = res.data as? [String: Any] else {
             return nil
         }
-        return obj["value"] as? String
+        return dict["value"] as? String
     }
 
     private static func setSetting(_ core: LokalCoreBridge, _ key: String, _ value: String) {
