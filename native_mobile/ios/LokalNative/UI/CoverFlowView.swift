@@ -218,7 +218,7 @@ struct CoverFlowView: View {
             }
             .onAppear {
                 if let saved = initialIndex, albums.indices.contains(saved) {
-                    position = CGFloat(saved)
+                    driver.set(CGFloat(saved))
                     activeIndex = saved
                 } else if albums.count > 1 && position == 0 {
                     let mid = albums.count / 2
