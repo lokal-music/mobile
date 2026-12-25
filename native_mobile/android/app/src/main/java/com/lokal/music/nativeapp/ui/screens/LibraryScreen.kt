@@ -37,6 +37,7 @@ import com.lokal.music.nativeapp.model.CoverFlowAlbum
 import com.lokal.music.nativeapp.model.DetailDestination
 import com.lokal.music.nativeapp.model.GenreGroup
 import com.lokal.music.nativeapp.model.GenreTaxonomy
+import com.lokal.music.nativeapp.model.LibrarySortOrder
 import com.lokal.music.nativeapp.model.Playlist
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.model.formatTrackSpec
@@ -109,6 +110,7 @@ fun LibraryScreen(
     var qualityFilter by remember { mutableStateOf(QualityFilter.ALL) }
     var localFilter by remember { mutableStateOf("") }
     var showAddMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var openPlaylist by remember { mutableStateOf<OpenPlaylist?>(null) }
@@ -149,25 +151,34 @@ fun LibraryScreen(
         }
     }
 
-    // Merge local albums + saved online albums
-    val localAlbums = remember(state.tracks) {
+    // Merge local albums + saved online albums (honoring selected LibrarySortOrder)
+    val localAlbums = remember(state.tracks, state.librarySortOrder) {
         val map = LinkedHashMap<String, MutableList<Track>>()
         state.tracks.forEach { t ->
             val key = "${t.album.ifBlank { "Unknown Album" }}__${t.artist.ifBlank { "Unknown Artist" }}"
             map.getOrPut(key) { mutableListOf() }.add(t)
         }
-        map.entries.map { (key, list) ->
-            val first = list.first()
+        val list = map.entries.map { (key, trs) ->
+            val first = trs.first()
             CoverFlowAlbum(
                 key = key,
                 album = first.album.ifBlank { "Unknown Album" },
                 artist = first.artist.ifBlank { "Unknown Artist" },
                 year = first.year,
-                artworkUri = list.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
-                tracks = list,
+                artworkUri = trs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                tracks = trs,
                 specSummary = formatTrackSpec(first)
             )
-        }.sortedBy { it.album.lowercase() }
+        }
+        when (state.librarySortOrder) {
+            LibrarySortOrder.MOST_RECENT -> list.sortedByDescending { a -> a.tracks.maxOfOrNull { it.addedAt } ?: 0L }
+            LibrarySortOrder.OLDEST -> list.sortedBy { a -> a.tracks.minOfOrNull { it.addedAt } ?: 0L }
+            LibrarySortOrder.TITLE_DESC -> list.sortedByDescending { it.album.lowercase() }
+            LibrarySortOrder.ARTIST -> list.sortedBy { it.artist.lowercase() }
+            LibrarySortOrder.MOST_PLAYED -> list.sortedByDescending { a -> a.tracks.sumOf { it.playCount } }
+            LibrarySortOrder.DURATION -> list.sortedByDescending { a -> a.tracks.sumOf { it.durationMs } }
+            else -> list.sortedBy { it.album.lowercase() }
+        }
     }
 
     val savedOnlyAlbums = remember(localAlbums, state.savedOnlineAlbums) {
@@ -240,9 +251,9 @@ fun LibraryScreen(
         Triple(subfolders, directTracks, recursiveTracks)
     }
 
-    val filteredSongs = remember(state.tracks, qualityFilter, localFilter) {
+    val filteredSongs = remember(state.tracks, qualityFilter, localFilter, state.librarySortOrder) {
         val q = localFilter.trim().lowercase()
-        state.tracks.filter { t ->
+        val matched = state.tracks.filter { t ->
             val matchesQuality = when (qualityFilter) {
                 QualityFilter.ALL -> true
                 QualityFilter.HI_RES -> t.qualityTier.contains("Hi-Res", ignoreCase = true)
@@ -255,6 +266,16 @@ fun LibraryScreen(
                 t.artist.lowercase().contains(q) ||
                 t.album.lowercase().contains(q)
             matchesQuality && matchesQuery
+        }
+        when (state.librarySortOrder) {
+            LibrarySortOrder.MOST_RECENT -> matched.sortedByDescending { it.addedAt }
+            LibrarySortOrder.OLDEST -> matched.sortedBy { it.addedAt }
+            LibrarySortOrder.TITLE_ASC -> matched.sortedBy { it.title.lowercase() }
+            LibrarySortOrder.TITLE_DESC -> matched.sortedByDescending { it.title.lowercase() }
+            LibrarySortOrder.ARTIST -> matched.sortedWith(compareBy<Track> { it.artist.lowercase() }.thenBy { it.title.lowercase() })
+            LibrarySortOrder.ALBUM -> matched.sortedWith(compareBy<Track> { it.album.lowercase() }.thenBy { it.title.lowercase() })
+            LibrarySortOrder.MOST_PLAYED -> matched.sortedByDescending { it.playCount }
+            LibrarySortOrder.DURATION -> matched.sortedByDescending { it.durationMs }
         }
     }
 
@@ -356,6 +377,40 @@ fun LibraryScreen(
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (section == LibrarySectionTab.SONGS || section == LibrarySectionTab.ALBUMS) {
+                        Box {
+                            LokalGlassCircleButton(
+                                icon = Icons.Default.SwapVert,
+                                contentDescription = "Sort library",
+                                onClick = { showSortMenu = true }
+                            )
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false },
+                                containerColor = palette.surfaceElevated
+                            ) {
+                                LibrarySortOrder.entries.forEach { order ->
+                                    val selected = state.librarySortOrder == order
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                order.label,
+                                                color = if (selected) palette.accent else palette.textPrimary,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        trailingIcon = if (selected) {
+                                            { Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            controller.setLibrarySortOrder(order)
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     LokalGlassCircleButton(
                         icon = Icons.Default.Add,
                         contentDescription = "Add music or playlist",

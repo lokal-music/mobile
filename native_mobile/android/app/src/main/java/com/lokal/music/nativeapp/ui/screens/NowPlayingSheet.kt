@@ -401,7 +401,8 @@ fun NowPlayingFullSheet(
 
         // Fullscreen Cover Mode (Image 1 design): Uncropped square cover with feathered top/bottom edges
         // + vertically mirrored heavily blurred reflection extending down behind all controls.
-        if (isFullscreenCover && track != null) {
+        val showFullscreenPoster = isFullscreenCover && !mobileOverlayOpen && !spaceModeOpen && !videoStageOpen
+        if (showFullscreenPoster && track != null) {
             val posterScale by animateFloatAsState(
                 targetValue = if (state.isPlaying && !motionDisabledForTrack) 1.03f else 1.0f,
                 animationSpec = tween(3200, easing = LokalSpringEasing),
@@ -477,6 +478,23 @@ fun NowPlayingFullSheet(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .scale(posterScale)
+                                )
+                                val motion = state.activeMotionCover
+                                if (motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
+                                    MotionCoverVideo(
+                                        url = motion.verticalUrl ?: motion.url,
+                                        playing = state.isPlaying,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            // Spotify Canvas fills full vertical backdrop behind controls (1:1 Flutter FullBleedArtworkFrame canvas: true)
+                            val canvasMotion = state.activeMotionCover
+                            if (canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
+                                MotionCoverVideo(
+                                    url = canvasMotion.verticalUrl ?: canvasMotion.url,
+                                    playing = state.isPlaying,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }
@@ -722,6 +740,14 @@ fun NowPlayingFullSheet(
                                                         showBorder = true,
                                                         modifier = Modifier.fillMaxSize()
                                                     )
+                                                    val squareMotion = state.activeMotionCover
+                                                    if (squareMotion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
+                                                        MotionCoverVideo(
+                                                            url = squareMotion.url,
+                                                            playing = state.isPlaying,
+                                                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(LokalRadius.Lg))
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -962,7 +988,7 @@ fun NowPlayingFullSheet(
                             }
                     }
 
-                    if (!isTablet && !isFullscreenCover) {
+                    if (!isTablet) {
                         AnimatedContent(
                             targetState = mobileOverlayOpen,
                             transitionSpec = {
@@ -981,12 +1007,15 @@ fun NowPlayingFullSheet(
                         ) { overlayOpen ->
                             Box(
                                 modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                                contentAlignment = if (!overlayOpen && isFullscreenCover) Alignment.BottomCenter else Alignment.Center
                             ) {
                                 if (overlayOpen) {
                                     rightStageContent(Modifier.fillMaxSize())
                                 } else {
-                                    leftStageContent(Modifier.fillMaxSize().widthIn(max = 410.dp))
+                                    leftStageContent(
+                                        if (isFullscreenCover) Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 8.dp)
+                                        else Modifier.fillMaxSize().widthIn(max = 410.dp)
+                                    )
                                 }
                             }
                         }
@@ -996,13 +1025,13 @@ fun NowPlayingFullSheet(
                                 .fillMaxSize()
                                 .widthIn(max = 1200.dp),
                             horizontalArrangement = if (isTablet && !isFullscreenCover) Arrangement.spacedBy(36.dp) else Arrangement.Center,
-                            verticalAlignment = if (isFullscreenCover) Alignment.Bottom else Alignment.CenterVertically
+                            verticalAlignment = if (isFullscreenCover && !mobileOverlayOpen) Alignment.Bottom else Alignment.CenterVertically
                         ) {
                             leftStageContent(
-                                if (isFullscreenCover) Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 8.dp)
+                                if (isFullscreenCover && !mobileOverlayOpen) Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 8.dp)
                                 else Modifier.weight(0.46f).widthIn(max = 430.dp)
                             )
-                            if (!isFullscreenCover && isTablet) {
+                            if (!isFullscreenCover || mobileOverlayOpen) {
                                 rightStageContent(Modifier.weight(0.54f).fillMaxHeight())
                             }
                         }
@@ -1592,6 +1621,61 @@ private fun CompactVolumeBar(
             )
         }
     }
+}
+
+@Composable
+private fun MotionCoverVideo(
+    url: String,
+    playing: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var firstFrameRendered by remember(url) { mutableStateOf(false) }
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (firstFrameRendered) 1f else 0f,
+        animationSpec = tween(260),
+        label = "motionCoverFadeIn"
+    )
+    val exoPlayer = remember(url) {
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
+            .build()
+            .apply {
+                volume = 0f
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+                setMediaItem(MediaItem.fromUri(url))
+                prepare()
+            }
+    }
+    DisposableEffect(exoPlayer) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+    LaunchedEffect(exoPlayer, playing) {
+        exoPlayer.playWhenReady = playing
+    }
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                player = exoPlayer
+            }
+        },
+        update = { view ->
+            if (view.player !== exoPlayer) view.player = exoPlayer
+        },
+        modifier = modifier.alpha(videoAlpha)
+    )
 }
 
 @Composable

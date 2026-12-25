@@ -870,6 +870,151 @@ struct LyricsSearchCandidate: Codable, Identifiable {
     }
 }
 
+struct RadioNowPlaying: Codable {
+    let artist: String
+    let title: String
+    let display: String
+    let artworkUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case artist, title, display
+        case artworkUrl = "artwork_url"
+    }
+}
+
+struct DiscoveryTrack: Codable, Identifiable {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String
+    let durationMs: Int64
+    let artworkUrl: String?
+    let videoId: String?
+    let sourceProvider: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album
+        case durationMs = "duration_ms"
+        case artworkUrl = "artwork_url"
+        case videoId = "video_id"
+        case sourceProvider = "source_provider"
+    }
+}
+
+struct DiscoveryShelf: Codable, Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let artworkUrl: String?
+    let tracks: [DiscoveryTrack]
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subtitle, tracks
+        case artworkUrl = "artwork_url"
+    }
+}
+
+struct DiscoveryArtist: Codable, Identifiable {
+    var id: String { name }
+    let name: String
+    let subtitle: String
+    let artworkUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, subtitle
+        case artworkUrl = "artwork_url"
+    }
+}
+
+struct DiscoveryAlbum: Codable, Identifiable {
+    var id: String { "\(artist)|\(title)" }
+    let title: String
+    let artist: String
+    let artworkUrl: String?
+    let year: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case title, artist, year
+        case artworkUrl = "artwork_url"
+    }
+}
+
+struct DiscoveryFeed: Codable {
+    let provider: String
+    let username: String
+    let mixes: [DiscoveryShelf]
+    let freshFinds: [DiscoveryTrack]
+    let quickPicks: [DiscoveryTrack]
+    let artists: [DiscoveryArtist]
+    let albums: [DiscoveryAlbum]
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case provider, username, mixes, artists, albums, error
+        case freshFinds = "fresh_finds"
+        case quickPicks = "quick_picks"
+    }
+}
+
+struct MotionCoverResult: Codable, Equatable {
+    let url: String
+    let verticalUrl: String?
+    let source: String
+    let isSpotifyCanvas: Bool
+    let isHls: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case url, source
+        case verticalUrl = "vertical_url"
+        case isSpotifyCanvas = "is_spotify_canvas"
+        case isHls = "is_hls"
+    }
+}
+
+struct PlayHistoryEntry: Codable, Identifiable {
+    let id: Int64
+    let trackId: String
+    let title: String
+    let artist: String
+    let album: String
+    let artworkUri: String?
+    let durationPlayedMs: Int64
+    let playedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album
+        case trackId = "track_id"
+        case artworkUri = "artwork_uri"
+        case durationPlayedMs = "duration_played_ms"
+        case playedAt = "played_at"
+    }
+}
+
+enum LibrarySortOrder: String, CaseIterable, Identifiable {
+    case mostRecent = "most_recent"
+    case oldest = "oldest"
+    case titleAsc = "title_asc"
+    case titleDesc = "title_desc"
+    case artist = "artist"
+    case album = "album"
+    case mostPlayed = "most_played"
+    case duration = "duration"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .mostRecent: return "Most Recent"
+        case .oldest: return "Oldest"
+        case .titleAsc: return "Title A–Z"
+        case .titleDesc: return "Title Z–A"
+        case .artist: return "Artist"
+        case .album: return "Album"
+        case .mostPlayed: return "Most Played"
+        case .duration: return "Duration"
+        }
+    }
+}
+
 enum DetailDestination: Identifiable, Equatable {
     case album(title: String, artist: String, year: Int, collectionId: String?, artworkUrl: String?, initialOnline: Bool)
     case artist(name: String, appleArtistId: String?, initialOnline: Bool)

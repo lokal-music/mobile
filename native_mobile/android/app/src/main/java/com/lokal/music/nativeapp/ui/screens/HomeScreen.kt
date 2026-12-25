@@ -191,9 +191,24 @@ fun HomeScreen(
             .sortedByDescending { it.third.size }
     }
 
+    LaunchedEffect(homeMode, selectedProvider, discoveryRefreshNonce, state.listenBrainzConnected, state.youtubeMusicConnected, state.spotifyConnected, state.lastFmConnected) {
+        if (homeMode == HomeMode.DISCOVERY && selectedProvider != DiscoveryProviderId.RADIO) {
+            val connected = when (selectedProvider) {
+                DiscoveryProviderId.LISTENBRAINZ -> state.listenBrainzConnected
+                DiscoveryProviderId.YOUTUBE_MUSIC -> state.youtubeMusicConnected
+                DiscoveryProviderId.SPOTIFY -> state.spotifyConnected
+                DiscoveryProviderId.LASTFM -> state.lastFmConnected
+                else -> false
+            }
+            if (connected) {
+                controller?.loadDiscoveryFeed(selectedProvider.id, forceRefresh = discoveryRefreshNonce > 0)
+            }
+        }
+    }
+
     LaunchedEffect(homeMode, selectedProvider, radioMode, radioQuery, state.radioCountryCode, state.radioTag) {
         if (homeMode == HomeMode.DISCOVERY && selectedProvider == DiscoveryProviderId.RADIO && radioMode != 1) {
-            if (radioLoadedOnce) delay(320L)
+            if (radioLoadedOnce && radioQuery.isNotBlank()) delay(220L)
             radioLoadedOnce = true
             controller?.searchRadio(
                 query = radioQuery,
@@ -252,30 +267,32 @@ fun HomeScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                if (state.showHomeGreeting) {
+                    Spacer(Modifier.height(14.dp))
 
-                Text(
-                    text = greeting,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.7).sp,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = when (homeMode) {
-                        HomeMode.LOCAL -> if (state.tracks.isEmpty()) "Add local music to start listening." else "${state.tracks.size} songs in your library"
-                        HomeMode.DISCOVERY -> "Fresh picks from your connected sources."
-                        HomeMode.FLOW -> "Endless tailored queue tuned to your taste."
-                    },
-                    fontSize = 14.sp,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    Text(
+                        text = greeting,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.7).sp,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = when (homeMode) {
+                            HomeMode.LOCAL -> if (state.tracks.isEmpty()) "Add local music to start listening." else "${state.tracks.size} songs in your library"
+                            HomeMode.DISCOVERY -> "Fresh picks from your connected sources."
+                            HomeMode.FLOW -> "Endless tailored queue tuned to your taste."
+                        },
+                        fontSize = 14.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -557,15 +574,16 @@ fun HomeScreen(
                                 onSecondary = { onOpenSettings(SettingsCategory.ACCOUNTS) }
                             )
                         } else {
-                            DiscoveryProviderShelf(
-                                title = "ListenBrainz · Weekly Jams",
-                                subtitle = "Open collaborative filtering for ${state.listenBrainzUsername.ifBlank { "Listener" }}",
-                                connected = true,
-                                connectLabel = "Manage",
-                                mixes = state.smartMixes.take(3),
-                                badgeText = "ListenBrainz",
-                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "ListenBrainz · ${mix.title}") }
+                            RealDiscoveryFeedSection(
+                                providerTitle = "ListenBrainz",
+                                subtitle = "Weekly Jams & collaborative filtering for ${state.listenBrainzUsername.ifBlank { "Listener" }}",
+                                feed = state.discoveryFeeds[DiscoveryProviderId.LISTENBRAINZ.id],
+                                loading = state.discoveryLoadingProvider == DiscoveryProviderId.LISTENBRAINZ.id,
+                                onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.LISTENBRAINZ.id, forceRefresh = true) },
+                                onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "ListenBrainz") },
+                                onOpenArtist = { name -> onOpenAlbum(name) },
+                                onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
                         }
                     }
@@ -584,15 +602,16 @@ fun HomeScreen(
                                 onSecondary = { onOpenSettings(SettingsCategory.ACCOUNTS) }
                             )
                         } else {
-                            DiscoveryProviderShelf(
-                                title = "YouTube Music · Personal Mixes",
+                            RealDiscoveryFeedSection(
+                                providerTitle = "YouTube Music",
                                 subtitle = "Signed in (${state.youtubeMusicUsername.ifBlank { "Connected" }})",
-                                connected = true,
-                                connectLabel = "Manage",
-                                mixes = state.smartMixes.reversed().take(3),
-                                badgeText = "YouTube",
-                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "YouTube · ${mix.title}") }
+                                feed = state.discoveryFeeds[DiscoveryProviderId.YOUTUBE_MUSIC.id],
+                                loading = state.discoveryLoadingProvider == DiscoveryProviderId.YOUTUBE_MUSIC.id,
+                                onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.YOUTUBE_MUSIC.id, forceRefresh = true) },
+                                onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "YouTube Music") },
+                                onOpenArtist = { name -> onOpenAlbum(name) },
+                                onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
                         }
                     }
@@ -611,15 +630,16 @@ fun HomeScreen(
                                 onSecondary = { onOpenSettings(SettingsCategory.ACCOUNTS) }
                             )
                         } else {
-                            DiscoveryProviderShelf(
-                                title = "Spotify · Mixed for You",
+                            RealDiscoveryFeedSection(
+                                providerTitle = "Spotify",
                                 subtitle = "Connected (${state.spotifyUsername.ifBlank { "Spotify session" }})",
-                                connected = true,
-                                connectLabel = "Manage",
-                                mixes = state.smartMixes.take(3),
-                                badgeText = "Spotify",
-                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Spotify · ${mix.title}") }
+                                feed = state.discoveryFeeds[DiscoveryProviderId.SPOTIFY.id],
+                                loading = state.discoveryLoadingProvider == DiscoveryProviderId.SPOTIFY.id,
+                                onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.SPOTIFY.id, forceRefresh = true) },
+                                onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "Spotify") },
+                                onOpenArtist = { name -> onOpenAlbum(name) },
+                                onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
                         }
                     }
@@ -641,15 +661,16 @@ fun HomeScreen(
                                 }
                             )
                         } else {
-                            DiscoveryProviderShelf(
-                                title = "Last.fm · Taste Matches",
+                            RealDiscoveryFeedSection(
+                                providerTitle = "Last.fm",
                                 subtitle = "Scrobble graph for ${state.lastFmUsername.ifBlank { "Listener" }}",
-                                connected = true,
-                                connectLabel = "Manage",
-                                mixes = state.smartMixes.take(3),
-                                badgeText = "Last.fm",
-                                onConnect = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayMix = { mix -> onPlayTracks(mix.tracks, 0, "Last.fm · ${mix.title}") }
+                                feed = state.discoveryFeeds[DiscoveryProviderId.LASTFM.id],
+                                loading = state.discoveryLoadingProvider == DiscoveryProviderId.LASTFM.id,
+                                onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.LASTFM.id, forceRefresh = true) },
+                                onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
+                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "Last.fm") },
+                                onOpenArtist = { name -> onOpenAlbum(name) },
+                                onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
                         }
                     }
@@ -717,7 +738,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            // Country selector + Genre tags
+                            // Country selector + Genre tags (update state only; LaunchedEffect dispatches one fast search)
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -726,7 +747,7 @@ fun HomeScreen(
                                     FilterChip(
                                         selected = state.radioCountryCode == code,
                                         onClick = {
-                                            controller?.searchRadio(radioQuery, countryCode = code, tag = state.radioTag, losslessOnly = (radioMode == 2), append = false)
+                                            controller?.setRadioFilters(countryCode = code, tag = state.radioTag)
                                         },
                                         label = { Text(label, fontSize = LokalType.Caption) }
                                     )
@@ -740,7 +761,7 @@ fun HomeScreen(
                                     FilterChip(
                                         selected = state.radioTag == tagId,
                                         onClick = {
-                                            controller?.searchRadio(radioQuery, countryCode = state.radioCountryCode, tag = tagId, losslessOnly = (radioMode == 2), append = false)
+                                            controller?.setRadioFilters(countryCode = state.radioCountryCode, tag = tagId)
                                         },
                                         label = { Text(label, fontSize = LokalType.Caption) }
                                     )
@@ -778,54 +799,62 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                        itemsIndexed(displayedStations, key = { _, st -> "rb_${st.id}_${radioMode}" }) { _, station ->
-                            val isFav = state.radioFavorites.any { it.id == station.id || it.url == station.url }
-                            val isPlayingThis = state.currentTrack?.id == "radio:${station.id}"
-                            Row(
+                        item(key = "radio_stations_list_${radioMode}") {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 4.dp)
-                                    .clip(RoundedCornerShape(LokalRadius.Md))
-                                    .background(if (isPlayingThis) palette.accent.copy(alpha = 0.14f) else palette.surfaceCard.copy(alpha = 0.65f))
-                                    .clickable { controller?.playRadioStation(station) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .padding(horizontal = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                TrackArtwork(
-                                    artworkUri = station.favicon,
-                                    size = 44.dp,
-                                    cornerRadius = 10.dp,
-                                    seed = station.name
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        station.name,
-                                        fontSize = LokalType.BodyLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isPlayingThis) palette.accent else palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            if (station.isLossless) "LOSSLESS · ${station.codec}" else "${station.codec} · ${station.bitrateKbps} kbps",
-                                            fontFamily = DMMonoFontFamily,
-                                            fontSize = LokalType.Micro,
-                                            color = if (station.isLossless) palette.losslessCyan else palette.textSecondary
+                                displayedStations.forEach { station ->
+                                    val isFav = state.radioFavorites.any { it.id == station.id || it.url == station.url }
+                                    val isPlayingThis = state.currentTrack?.id == "radio:${station.id}"
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(LokalRadius.Md))
+                                            .background(if (isPlayingThis) palette.accent.copy(alpha = 0.14f) else palette.surfaceCard.copy(alpha = 0.65f))
+                                            .clickable { controller?.playRadioStation(station) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        TrackArtwork(
+                                            artworkUri = station.favicon,
+                                            size = 44.dp,
+                                            cornerRadius = 10.dp,
+                                            seed = station.name
                                         )
-                                        if (station.country.isNotBlank()) {
-                                            Text("· ${station.country}", fontSize = LokalType.Caption, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                station.name,
+                                                fontSize = LokalType.BodyLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isPlayingThis) palette.accent else palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    if (station.isLossless) "LOSSLESS · ${station.codec}" else "${station.codec} · ${station.bitrateKbps} kbps",
+                                                    fontFamily = DMMonoFontFamily,
+                                                    fontSize = LokalType.Micro,
+                                                    color = if (station.isLossless) palette.losslessCyan else palette.textSecondary
+                                                )
+                                                if (station.country.isNotBlank()) {
+                                                    Text("· ${station.country}", fontSize = LokalType.Caption, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                        }
+                                        IconButton(onClick = { controller?.toggleRadioFavorite(station) }, modifier = Modifier.size(34.dp)) {
+                                            Icon(
+                                                if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                contentDescription = if (isFav) "Remove favorite" else "Save favorite",
+                                                tint = if (isFav) palette.accent else palette.textSecondary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
                                         }
                                     }
-                                }
-                                IconButton(onClick = { controller?.toggleRadioFavorite(station) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(
-                                        if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                        contentDescription = if (isFav) "Remove favorite" else "Save favorite",
-                                        tint = if (isFav) palette.accent else palette.textSecondary,
-                                        modifier = Modifier.size(19.dp)
-                                    )
                                 }
                             }
                         }
@@ -1546,6 +1575,268 @@ private fun CheckCircleBadge(checked: Boolean) {
     ) {
         if (checked) {
             Icon(Icons.Default.Check, null, tint = palette.onAccent, modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+private fun RealDiscoveryFeedSection(
+    providerTitle: String,
+    subtitle: String,
+    feed: DiscoveryFeed?,
+    loading: Boolean,
+    onRefresh: () -> Unit,
+    onManage: () -> Unit,
+    onPlayTrack: (DiscoveryTrack) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onOpenAlbum: (DiscoveryAlbum) -> Unit
+) {
+    val palette = LocalLokalPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(providerTitle, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                Text(subtitle, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = onManage) {
+                Text("Manage", color = palette.accent, fontSize = LokalType.Small)
+            }
+        }
+
+        if (loading && feed == null) {
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                    Text("Loading $providerTitle discovery…", fontSize = LokalType.Small, color = palette.textSecondary)
+                }
+            }
+            return
+        }
+
+        if (feed == null || (feed.mixes.isEmpty() && feed.quickPicks.isEmpty() && feed.freshFinds.isEmpty() && feed.artists.isEmpty() && feed.albums.isEmpty())) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .lokalSurface(cornerRadius = LokalRadius.Xl)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(feed?.error ?: "No $providerTitle picks loaded yet.", fontSize = LokalType.Body, color = palette.textSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onRefresh,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                    ) { Text("Retry") }
+                    OutlinedButton(onClick = onManage) { Text("Accounts", color = palette.textPrimary) }
+                }
+            }
+            return
+        }
+
+        // Personalized Mixes / Shelves
+        if (feed.mixes.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "MADE FOR YOU",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    feed.mixes.forEach { shelf ->
+                        Column(
+                            modifier = Modifier
+                                .width(154.dp)
+                                .lokalSurface(cornerRadius = LokalRadius.Lg)
+                                .clickable { shelf.tracks.firstOrNull()?.let(onPlayTrack) }
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TrackArtwork(
+                                artworkUri = shelf.artworkUrl,
+                                size = 134.dp,
+                                cornerRadius = LokalRadius.Md,
+                                seed = "${providerTitle}:${shelf.title}"
+                            )
+                            Text(shelf.title, fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${shelf.tracks.size} tracks · ${shelf.subtitle}",
+                                fontSize = LokalType.Caption,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick Picks
+        if (feed.quickPicks.isNotEmpty()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "QUICK PICKS",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                feed.quickPicks.take(8).forEach { tr ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(LokalRadius.Md))
+                            .background(palette.surfaceCard.copy(alpha = 0.65f))
+                            .clickable { onPlayTrack(tr) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TrackArtwork(artworkUri = tr.artworkUrl, size = 44.dp, cornerRadius = 8.dp, seed = "${tr.artist}:${tr.title}")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(tr.artist, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.Default.PlayArrow, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+
+        // Fresh Finds
+        if (feed.freshFinds.isNotEmpty()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "FRESH FINDS",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                feed.freshFinds.take(10).forEach { tr ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(LokalRadius.Md))
+                            .background(palette.surfaceCard.copy(alpha = 0.55f))
+                            .clickable { onPlayTrack(tr) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TrackArtwork(artworkUri = tr.artworkUrl, size = 42.dp, cornerRadius = 8.dp, seed = "${tr.artist}:${tr.title}")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr.title, fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                buildString {
+                                    append(tr.artist)
+                                    if (tr.album.isNotBlank()) append(" · ${tr.album}")
+                                },
+                                fontSize = LokalType.Caption,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.Default.PlayArrow, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        // Top Albums
+        if (feed.albums.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "TOP RELEASES",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    feed.albums.take(12).forEach { al ->
+                        Column(
+                            modifier = Modifier
+                                .width(136.dp)
+                                .clickable { onOpenAlbum(al) },
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TrackArtwork(artworkUri = al.artworkUrl, size = 136.dp, cornerRadius = LokalRadius.Md, seed = "${al.artist}:${al.title}")
+                            Text(al.title, fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(al.artist, fontSize = LokalType.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top Artists
+        if (feed.artists.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "ARTISTS FOR YOU",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    feed.artists.take(12).forEach { ar ->
+                        Column(
+                            modifier = Modifier
+                                .width(92.dp)
+                                .clickable { onOpenArtist(ar.name) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TrackArtwork(artworkUri = ar.artworkUrl, size = 76.dp, cornerRadius = 38.dp, seed = ar.name)
+                            Text(ar.name, fontSize = LokalType.Caption, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
         }
     }
 }

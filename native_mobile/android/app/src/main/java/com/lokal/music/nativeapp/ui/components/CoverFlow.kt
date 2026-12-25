@@ -44,6 +44,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -212,8 +213,13 @@ fun AppleCoverFlow(
         }
     }
 
+    val latestAlbums by rememberUpdatedState(albums)
+    val latestOnPlayAlbum by rememberUpdatedState(onPlayAlbum)
+
     fun selectAndPlay(index: Int) {
-        val safe = index.coerceIn(0, lastIndex)
+        val current = latestAlbums
+        if (current.isEmpty()) return
+        val safe = index.coerceIn(0, current.lastIndex)
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (flipAnim.value > 0f) {
             scope.launch {
@@ -223,7 +229,7 @@ fun AppleCoverFlow(
         if (safe != activeIndex) {
             glideTo(safe.toFloat())
         }
-        onPlayAlbum(albums[safe])
+        latestOnPlayAlbum(current[safe])
     }
 
     val active = albums[activeIndex]
@@ -323,7 +329,7 @@ fun AppleCoverFlow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(stageHeightDp)
-                    .pointerInput(albums.size, reduced, sleevePx, stageWidthPx) {
+                    .pointerInput(albums, reduced, sleevePx, stageWidthPx) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val isCenterFlipped = flipAnim.value > 0.5f

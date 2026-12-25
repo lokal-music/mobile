@@ -11,6 +11,9 @@ private struct LibraryAlbumItem: Identifiable {
     let artworkUrl: String?
     let trackCount: Int
     let isOnlineSaved: Bool
+    let latestAddedAt: Int64
+    let totalPlays: Int64
+    let totalDurationMs: Int64
 }
 
 private struct LibraryArtistItem: Identifiable {
@@ -58,6 +61,19 @@ struct LibraryView: View {
         return trimmed.isEmpty ? "Music" : trimmed
     }
 
+    private var sortedSongs: [Track] {
+        switch app.librarySortOrder {
+        case .mostRecent: return app.filteredTracks.sorted { $0.addedAt > $1.addedAt }
+        case .oldest: return app.filteredTracks.sorted { $0.addedAt < $1.addedAt }
+        case .titleAsc: return app.filteredTracks.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .titleDesc: return app.filteredTracks.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedDescending }
+        case .artist: return app.filteredTracks.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+        case .album: return app.filteredTracks.sorted { $0.album.localizedCaseInsensitiveCompare($1.album) == .orderedAscending }
+        case .mostPlayed: return app.filteredTracks.sorted { $0.playCount > $1.playCount }
+        case .duration: return app.filteredTracks.sorted { $0.durationMs > $1.durationMs }
+        }
+    }
+
     private var mergedAlbums: [LibraryAlbumItem] {
         var map: [String: LibraryAlbumItem] = [:]
         let grouped = Dictionary(grouping: app.filteredTracks) {
@@ -76,7 +92,10 @@ struct LibraryView: View {
                 collectionId: nil,
                 artworkUrl: art,
                 trackCount: tracks.count,
-                isOnlineSaved: false
+                isOnlineSaved: false,
+                latestAddedAt: tracks.map(\.addedAt).max() ?? 0,
+                totalPlays: tracks.reduce(0) { $0 + $1.playCount },
+                totalDurationMs: tracks.reduce(0) { $0 + $1.durationMs }
             )
         }
         let q = norm(app.searchQuery)
@@ -94,11 +113,22 @@ struct LibraryView: View {
                     collectionId: saved.id.isEmpty ? nil : saved.id,
                     artworkUrl: saved.artworkUrl.isEmpty ? nil : saved.artworkUrl,
                     trackCount: saved.trackCount ?? 0,
-                    isOnlineSaved: true
+                    isOnlineSaved: true,
+                    latestAddedAt: 0,
+                    totalPlays: 0,
+                    totalDurationMs: 0
                 )
             }
         }
-        return map.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        switch app.librarySortOrder {
+        case .mostRecent: return map.values.sorted { $0.latestAddedAt > $1.latestAddedAt }
+        case .oldest: return map.values.sorted { $0.latestAddedAt < $1.latestAddedAt }
+        case .titleDesc: return map.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedDescending }
+        case .artist: return map.values.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+        case .mostPlayed: return map.values.sorted { $0.totalPlays > $1.totalPlays }
+        case .duration: return map.values.sorted { $0.totalDurationMs > $1.totalDurationMs }
+        default: return map.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
     }
 
     private var mergedArtists: [LibraryArtistItem] {
@@ -215,6 +245,29 @@ struct LibraryView: View {
                         .font(.system(size: 26, weight: .heavy))
                         .foregroundColor(.white)
                     Spacer()
+                    if selectedTab == 0 || selectedTab == 1 {
+                        Menu {
+                            ForEach(LibrarySortOrder.allCases) { order in
+                                Button {
+                                    app.setLibrarySortOrder(order)
+                                } label: {
+                                    if app.librarySortOrder == order {
+                                        Label(order.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(order.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.white.opacity(0.08))
+                                .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                                .clipShape(Circle())
+                        }
+                    }
                     Menu {
                         Button {
                             showNewPlaylist = true
@@ -516,16 +569,17 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func songsTab(accent: Color) -> some View {
-        if app.filteredTracks.isEmpty {
+        let songs = sortedSongs
+        if songs.isEmpty {
             emptyState(icon: "music.note", title: "No songs found", subtitle: "Import audio files or clear your search filter.")
         } else {
             LazyVStack(spacing: 2) {
-                ForEach(Array(app.filteredTracks.enumerated()), id: \.element.id) { idx, track in
+                ForEach(Array(songs.enumerated()), id: \.element.id) { idx, track in
                     TrackRowView(
                         track: track,
                         isActive: app.currentTrack?.id == track.id,
                         accent: accent,
-                        onTap: { app.playQueue(app.filteredTracks, startIndex: idx, source: "Library") },
+                        onTap: { app.playQueue(songs, startIndex: idx, source: "Library") },
                         onLike: { app.toggleLike(track.id) },
                         onPlayNext: { app.playNext(track) },
                         onAddQueue: { app.addToQueue(track) },

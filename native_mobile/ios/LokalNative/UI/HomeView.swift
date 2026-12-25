@@ -108,10 +108,12 @@ struct HomeView: View {
                     }
                     .frame(height: 44)
 
-                    Text(greeting)
-                        .font(.system(size: 28, weight: .heavy))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
+                    if app.showHomeGreeting {
+                        Text(greeting)
+                            .font(.system(size: 28, weight: .heavy))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    }
 
                     if homeMode == 1 {
                         // Centered thin glass capsule for Discovery sources (long-press any source except Releases to customize feed)
@@ -402,11 +404,13 @@ struct HomeView: View {
                     onSecondary: onOpenSettings
                 )
             } else {
-                Text("ListenBrainz · Connected (\(app.accountsStatus.listenbrainzUsername))")
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
-                ForEach(app.smartMixes) { mix in
-                    editorialMixCard(mix: mix, accent: accent, cardFill: cardFill)
-                }
+                realDiscoveryFeedView(
+                    providerKey: "listenbrainz",
+                    title: "ListenBrainz",
+                    subtitle: "Weekly Jams & collaborative filtering (\(app.accountsStatus.listenbrainzUsername))",
+                    accent: accent,
+                    cardFill: cardFill
+                )
             }
         case "YouTube":
             if !app.accountsStatus.ytmConnected {
@@ -422,8 +426,13 @@ struct HomeView: View {
                     onSecondary: onOpenSettings
                 )
             } else {
-                Text("YouTube Music · Signed in")
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+                realDiscoveryFeedView(
+                    providerKey: "youtube",
+                    title: "YouTube Music",
+                    subtitle: "Signed in (\(app.accountsStatus.ytmUsername.isEmpty ? "Connected" : app.accountsStatus.ytmUsername))",
+                    accent: accent,
+                    cardFill: cardFill
+                )
             }
         case "Spotify":
             if !app.accountsStatus.spotifyConnected {
@@ -439,8 +448,13 @@ struct HomeView: View {
                     onSecondary: onOpenSettings
                 )
             } else {
-                Text("Spotify · Connected (\(app.accountsStatus.spotifyUsername))")
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+                realDiscoveryFeedView(
+                    providerKey: "spotify",
+                    title: "Spotify",
+                    subtitle: "Connected (\(app.accountsStatus.spotifyUsername))",
+                    accent: accent,
+                    cardFill: cardFill
+                )
             }
         case "Last.fm":
             if !app.accountsStatus.lastfmConnected {
@@ -456,11 +470,151 @@ struct HomeView: View {
                     onSecondary: { selectedSource = "ListenBrainz" }
                 )
             } else {
-                Text("Last.fm · Connected (\(app.accountsStatus.lastfmUsername))")
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+                realDiscoveryFeedView(
+                    providerKey: "lastfm",
+                    title: "Last.fm",
+                    subtitle: "Scrobble graph for \(app.accountsStatus.lastfmUsername)",
+                    accent: accent,
+                    cardFill: cardFill
+                )
             }
         default: // "Radio"
             onlineRadioSection(accent: accent, cardFill: cardFill)
+        }
+    }
+
+    @ViewBuilder
+    private func realDiscoveryFeedView(providerKey: String, title: String, subtitle: String, accent: Color, cardFill: Color) -> some View {
+        let feed = app.discoveryFeeds[providerKey]
+        let loading = app.discoveryLoadingProvider == providerKey
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(.gray)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button("Manage", action: onOpenSettings)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(accent)
+            }
+
+            if loading && feed == nil {
+                HStack {
+                    Spacer()
+                    ProgressView().tint(accent)
+                    Spacer()
+                }
+                .padding(.vertical, 28)
+            } else if let feed, (!feed.mixes.isEmpty || !feed.quickPicks.isEmpty || !feed.freshFinds.isEmpty || !feed.albums.isEmpty) {
+                if !feed.mixes.isEmpty {
+                    Text("MADE FOR YOU")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(.gray)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(feed.mixes) { shelf in
+                                Button {
+                                    if let first = shelf.tracks.first {
+                                        app.playDiscoveryTrack(first, sourceLabel: title)
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        TrackArtworkView(urlString: shelf.artworkUrl, size: 134, cornerRadius: 12, accent: accent, seed: "\(title):\(shelf.title)")
+                                        Text(shelf.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text("\(shelf.tracks.count) tracks")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.gray)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: 144)
+                                    .padding(8)
+                                    .obsidianCard(cornerRadius: 16, fill: cardFill)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                if !feed.quickPicks.isEmpty {
+                    Text("QUICK PICKS")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(.gray)
+                    VStack(spacing: 8) {
+                        ForEach(Array(feed.quickPicks.prefix(8))) { tr in
+                            Button {
+                                app.playDiscoveryTrack(tr, sourceLabel: title)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    TrackArtworkView(urlString: tr.artworkUrl, size: 42, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.title)")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(tr.title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                                        Text(tr.artist).font(.system(size: 12)).foregroundColor(.gray).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.fill").font(.system(size: 13)).foregroundColor(accent)
+                                }
+                                .padding(10)
+                                .obsidianCard(cornerRadius: 12, fill: cardFill)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !feed.freshFinds.isEmpty {
+                    Text("FRESH FINDS")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(.gray)
+                    VStack(spacing: 8) {
+                        ForEach(Array(feed.freshFinds.prefix(8))) { tr in
+                            Button {
+                                app.playDiscoveryTrack(tr, sourceLabel: title)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    TrackArtworkView(urlString: tr.artworkUrl, size: 40, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.title)")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(tr.title).font(.system(size: 13, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                                        Text(tr.artist).font(.system(size: 11)).foregroundColor(.gray).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.fill").font(.system(size: 12)).foregroundColor(.gray)
+                                }
+                                .padding(9)
+                                .obsidianCard(cornerRadius: 12, fill: cardFill)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(feed?.error ?? "No \(title) recommendations loaded yet.")
+                        .font(.system(size: 13))
+                        .foregroundColor(.gray)
+                    Button("Retry") {
+                        app.loadDiscoveryFeed(provider: providerKey, forceRefresh: true)
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(accent)
+                    .clipShape(Capsule())
+                }
+                .padding(14)
+                .obsidianCard(cornerRadius: 16, fill: cardFill)
+            }
+        }
+        .onAppear {
+            app.loadDiscoveryFeed(provider: providerKey, forceRefresh: false)
         }
     }
 

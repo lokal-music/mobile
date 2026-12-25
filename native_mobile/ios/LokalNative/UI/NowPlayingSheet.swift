@@ -1,4 +1,5 @@
 import AVKit
+import AVFoundation
 import SwiftUI
 import UIKit
 import WebKit
@@ -227,6 +228,57 @@ private struct AirPlayRoutePickerView: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
+private struct MotionCoverAVPlayerView: UIViewRepresentable {
+    let urlString: String
+    let isPlaying: Bool
+
+    final class PlayerHostView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        var queuePlayer: AVQueuePlayer?
+        var looper: AVPlayerLooper?
+        var loadedUrl: String?
+    }
+
+    func makeUIView(context: Context) -> PlayerHostView {
+        let view = PlayerHostView()
+        view.backgroundColor = .clear
+        view.playerLayer.videoGravity = .resizeAspectFill
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerHostView, context: Context) {
+        if uiView.loadedUrl != urlString {
+            uiView.looper?.disableLooping()
+            uiView.looper = nil
+            uiView.queuePlayer?.pause()
+            uiView.loadedUrl = urlString
+            if let url = URL(string: urlString) {
+                let item = AVPlayerItem(url: url)
+                let qp = AVQueuePlayer(playerItem: item)
+                qp.isMuted = true
+                qp.actionAtItemEnd = .none
+                uiView.looper = AVPlayerLooper(player: qp, templateItem: item)
+                uiView.queuePlayer = qp
+                uiView.playerLayer.player = qp
+            }
+        }
+        if isPlaying {
+            uiView.queuePlayer?.play()
+        } else {
+            uiView.queuePlayer?.pause()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: PlayerHostView, coordinator: ()) {
+        uiView.looper?.disableLooping()
+        uiView.looper = nil
+        uiView.queuePlayer?.pause()
+        uiView.queuePlayer = nil
+        uiView.playerLayer.player = nil
+    }
+}
+
 struct NowPlayingSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -363,6 +415,18 @@ struct NowPlayingSheet: View {
                                 )
                                 .id("fc-art-" + urlStr)
                                 .transition(.opacity)
+                        }
+                        if let motion = app.activeMotionCover, app.motionCoversEnabled, !reduceMotion {
+                            if motion.isSpotifyCanvas {
+                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: app.isPlaying)
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .clipped()
+                            } else {
+                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: app.isPlaying)
+                                    .frame(width: geo.size.width, height: bannerH)
+                                    .clipped()
+                                    .mask(LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom))
+                            }
                         }
                         LinearGradient(
                             stops: [
@@ -803,13 +867,19 @@ struct NowPlayingSheet: View {
                     .rotationEffect(.degrees(cdAngle))
                     .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
                 } else {
-                    ResponsiveTrackArtworkView(
-                        urlString: track.artworkUri,
-                        cornerRadius: 18,
-                        accent: accent,
-                        seed: "\(track.artist):\(track.album)",
-                        showBorder: true
-                    )
+                    ZStack {
+                        ResponsiveTrackArtworkView(
+                            urlString: track.artworkUri,
+                            cornerRadius: 18,
+                            accent: accent,
+                            seed: "\(track.artist):\(track.album)",
+                            showBorder: true
+                        )
+                        if let motion = app.activeMotionCover, app.motionCoversEnabled, !reduceMotion {
+                            MotionCoverAVPlayerView(urlString: motion.url, isPlaying: app.isPlaying)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        }
+                    }
                     .frame(width: side, height: side)
                     .scaleEffect(app.isPlaying || reduceMotion ? 1.0 : 0.93)
                     .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)

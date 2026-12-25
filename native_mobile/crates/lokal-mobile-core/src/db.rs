@@ -60,6 +60,27 @@ pub struct Playlist {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayHistoryEntry {
+    pub id: i64,
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork_uri: Option<String>,
+    pub duration_played_ms: i64,
+    pub played_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayHistoryImportEntry {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_played_ms: i64,
+    pub played_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartMix {
     pub id: String,
     pub title: String,
@@ -449,6 +470,112 @@ impl LibraryDb {
             .map_err(|e| format!("insert play_history: {e}"))?;
 
         Ok(())
+    }
+
+    pub fn play_history_list(&self, limit: usize, offset: usize) -> Result<Vec<PlayHistoryEntry>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT ph.id, ph.track_id, ph.title, ph.artist,
+                       COALESCE(t.album, ''), t.artwork_uri,
+                       ph.duration_played_ms, ph.played_at
+                FROM play_history ph
+                LEFT JOIN tracks t ON t.id = ph.track_id
+                ORDER BY ph.played_at DESC
+                LIMIT ?1 OFFSET ?2
+                ",
+            )
+            .map_err(|e| format!("prepare play_history_list: {e}"))?;
+
+        let rows = stmt
+            .query_map(params![limit as i64, offset as i64], |r| {
+                Ok(PlayHistoryEntry {
+                    id: r.get(0)?,
+                    track_id: r.get(1)?,
+                    title: r.get(2)?,
+                    artist: r.get(3)?,
+                    album: r.get(4)?,
+                    artwork_uri: r.get(5)?,
+                    duration_played_ms: r.get(6)?,
+                    played_at: r.get(7)?,
+                })
+            })
+            .map_err(|e| format!("query play_history_list: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("map play_history_list: {e}"))
+    }
+
+    pub fn import_play_history_batch(&self, entries: &[PlayHistoryImportEntry]) -> Result<usize, String> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let mut existing_keys = std::collections::HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT track_id, played_at FROM play_history")
+                .map_err(|e| format!("prepare existing play_history: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| format!("query existing play_history: {e}"))?;
+            for r in rows.flatten() {
+                existing_keys.insert(r);
+            }
+        }
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("begin import_play_history tx: {e}"))?;
+        let mut inserted = 0usize;
+        let mut track_stats: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
+        {
+            let mut ins = tx
+                .prepare(
+                    "INSERT INTO play_history (track_id, title, artist, duration_played_ms, played_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(|e| format!("prepare import insert: {e}"))?;
+
+            for e in entries {
+                if e.played_at_ms <= 0 || e.track_id.is_empty() {
+                    continue;
+                }
+                if !existing_keys.insert((e.track_id.clone(), e.played_at_ms)) {
+                    continue;
+                }
+                ins.execute(params![
+                    &e.track_id,
+                    &e.title,
+                    &e.artist,
+                    e.duration_played_ms.max(0),
+                    e.played_at_ms
+                ])
+                .map_err(|err| format!("insert imported play_history: {err}"))?;
+                inserted += 1;
+                let st = track_stats.entry(e.track_id.clone()).or_insert((0, 0));
+                st.0 += 1;
+                if e.played_at_ms > st.1 {
+                    st.1 = e.played_at_ms;
+                }
+            }
+        }
+        if !track_stats.is_empty() {
+            let mut upd = tx
+                .prepare(
+                    "UPDATE tracks
+                     SET play_count = play_count + ?1,
+                         last_played_at = MAX(COALESCE(last_played_at, 0), ?2)
+                     WHERE id = ?3",
+                )
+                .map_err(|e| format!("prepare track_stats update: {e}"))?;
+            for (tid, (cnt, max_ts)) in track_stats {
+                let _ = upd.execute(params![cnt, max_ts, tid]);
+            }
+        }
+        tx.commit().map_err(|e| format!("commit import_play_history: {e}"))?;
+        Ok(inserted)
     }
 
     pub fn recently_played(&self, limit: usize) -> Result<Vec<Track>, String> {

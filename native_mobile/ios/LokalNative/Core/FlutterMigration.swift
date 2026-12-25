@@ -9,6 +9,7 @@ import zlib
 /// automatic `.json.gz` backup history, and Morneye add-ons.
 enum FlutterMigration {
     private static let doneKey = "flutter_migration_v1_done"
+    private static let historyV2Key = "flutter_history_migration_v2_done"
     private static let secureService = "flutter_secure_storage_service"
 
     /// Ensures `lokal_native.db` lives in `Library/Application Support/` (never exposed in iOS Files app).
@@ -36,46 +37,69 @@ enum FlutterMigration {
     }
 
     static func runIfNeeded(core: LokalCoreBridge) {
-        if getSetting(core, doneKey) == "true" { return }
         let defaults = UserDefaults.standard
-        let allDefaults = defaults.dictionaryRepresentation()
-        let hasFlutterPrefs = allDefaults.keys.contains { $0.hasPrefix("flutter.") }
-        let hasFlutterSecrets = readKeychain("konnekted.spotify.tokens.v1") != nil
-            || readKeychain("lokal.ytmusic.session.v1") != nil
-            || readKeychain("lastfm_session_key") != nil
-            || readKeychain("listenbrainz_user_token") != nil
-            || readKeychain("kouzu_api_key") != nil
-            || readKeychain("konnekted.discovery.sources.v1") != nil
-
-        if !hasFlutterPrefs && !hasFlutterSecrets {
-            setSetting(core, doneKey, "true")
-            return
-        }
-
-        DiagnosticsLogger.shared.log(level: "INFO", tag: "Migration", message: "Starting seamless Flutter -> Native 1.0.0 migration")
         let oldContainerRoot = defaults.string(forKey: "flutter.lokal.ios.container_root")
         let currentHome = NSHomeDirectory()
 
-        // 1. Accounts, tokens, cookies, Kouzu, HTTP addons (via accounts_import_bundle)
-        migrateAccountsAndSources(core: core, defaults: defaults)
+        if getSetting(core, doneKey) != "true" {
+            let allDefaults = defaults.dictionaryRepresentation()
+            let hasFlutterPrefs = allDefaults.keys.contains { $0.hasPrefix("flutter.") }
+            let hasFlutterSecrets = readKeychain("konnekted.spotify.tokens.v1") != nil
+                || readKeychain("lokal.ytmusic.session.v1") != nil
+                || readKeychain("lastfm_session_key") != nil
+                || readKeychain("listenbrainz_user_token") != nil
+                || readKeychain("kouzu_api_key") != nil
+                || readKeychain("konnekted.discovery.sources.v1") != nil
 
-        // 2. Profile, appearance, playback/lyrics/swipe preferences
-        migratePreferences(core: core, defaults: defaults, oldRoot: oldContainerRoot, newRoot: currentHome)
+            if hasFlutterPrefs || hasFlutterSecrets {
+                DiagnosticsLogger.shared.log(level: "INFO", tag: "Migration", message: "Starting seamless Flutter -> Native migration")
+                migrateAccountsAndSources(core: core, defaults: defaults)
+                migratePreferences(core: core, defaults: defaults, oldRoot: oldContainerRoot, newRoot: currentHome)
+                migrateCollectionsAndRadio(core: core, defaults: defaults)
+                migratePlaylistsAndLikes(core: core, defaults: defaults, oldRoot: oldContainerRoot, newRoot: currentHome)
+                migrateMorneyeAddons()
+            }
+            setSetting(core, doneKey, "true")
+        }
 
-        // 3. Followed artists, saved online albums, radio favorites
-        migrateCollectionsAndRadio(core: core, defaults: defaults)
+        if getSetting(core, historyV2Key) != "true" {
+            migrateV2PrefsAndHistory(core: core, defaults: defaults, oldRoot: oldContainerRoot, newRoot: currentHome)
+            setSetting(core, historyV2Key, "true")
+        }
+    }
 
-        // 4. Playlists & Liked Songs (with embedded snapshots so likes/playlists survive immediately)
-        migratePlaylistsAndLikes(core: core, defaults: defaults, oldRoot: oldContainerRoot, newRoot: currentHome)
+    private static func migrateV2PrefsAndHistory(core: LokalCoreBridge, defaults: UserDefaults, oldRoot: String?, newRoot: String) {
+        if let appearance = parseJsonDict(defaults.string(forKey: "flutter.lokal.appearance.v1")),
+           let showGreeting = appearance["showHomeGreeting"] as? Bool,
+           getSetting(core, "show_home_greeting") == nil {
+            setSetting(core, "show_home_greeting", showGreeting ? "true" : "false")
+        }
+        if defaults.object(forKey: "flutter.animated_album_art") != nil,
+           getSetting(core, "motion_covers_enabled") == nil {
+            setSetting(core, "motion_covers_enabled", defaults.bool(forKey: "flutter.animated_album_art") ? "true" : "false")
+        }
+        if let sources = defaults.stringArray(forKey: "flutter.lokal.motion.sources"),
+           !sources.isEmpty, getSetting(core, "motion_cover_sources") == nil {
+            setSetting(core, "motion_cover_sources", sources.joined(separator: ","))
+        }
+        if defaults.object(forKey: "flutter.lokal.motion.spotify_first") != nil,
+           getSetting(core, "motion_spotify_first") == nil {
+            setSetting(core, "motion_spotify_first", defaults.bool(forKey: "flutter.lokal.motion.spotify_first") ? "true" : "false")
+        }
 
-        // 5. Automatic backup (.json.gz) play history & song recovery if present
-        migrateLatestAutoBackup(core: core, oldRoot: oldContainerRoot, newRoot: currentHome)
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let isarCandidates = [
+            appSupport?.appendingPathComponent("flick_player.isar"),
+            docs?.appendingPathComponent("flick_player.isar"),
+            docs?.appendingPathComponent("flick_player.pre-storage-migration.isar")
+        ].compactMap { $0 }
+        for isarUrl in isarCandidates where fm.fileExists(atPath: isarUrl.path) {
+            _ = core.dispatchRaw(op: "import_flutter_isar", payload: ["path": isarUrl.path])
+        }
 
-        // 6. Morneye add-ons layout + encrypted state decryption
-        migrateMorneyeAddons()
-
-        setSetting(core, doneKey, "true")
-        DiagnosticsLogger.shared.log(level: "INFO", tag: "Migration", message: "Completed seamless Flutter -> Native 1.0.0 migration")
+        migrateLatestAutoBackup(core: core, oldRoot: oldRoot, newRoot: newRoot)
     }
 
     private static func rebasePath(_ raw: String?, oldRoot: String?, newRoot: String) -> String? {
@@ -222,6 +246,9 @@ enum FlutterMigration {
             if let fs = appearance["fullscreenCover"] as? Bool, fs {
                 setSetting(core, "player_artwork_style", PlayerArtworkStyle.fullscreenCover.rawValue)
                 setSetting(core, "fullscreen_cover_mode", "true")
+            }
+            if let showGreeting = appearance["showHomeGreeting"] as? Bool {
+                setSetting(core, "show_home_greeting", showGreeting ? "true" : "false")
             }
             if let accent = appearance["accent"] as? String, !accent.isEmpty {
                 setSetting(core, "accent_theme", accent)

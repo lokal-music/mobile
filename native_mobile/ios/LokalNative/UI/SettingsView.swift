@@ -171,6 +171,23 @@ struct SettingsView: View {
                         .foregroundColor(.white)
 
                     Toggle(isOn: Binding(
+                        get: { app.showHomeGreeting },
+                        set: { app.setShowHomeGreeting($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Home greeting and subheader")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Show the greeting on Local, Discovery and Flow")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .tint(accent)
+
+                    Divider().background(Color.white.opacity(0.08))
+
+                    Toggle(isOn: Binding(
                         get: { app.artworkStyle == .fullscreenCover },
                         set: { app.setArtworkStyle($0 ? .fullscreenCover : .cover) }
                     )) {
@@ -184,6 +201,55 @@ struct SettingsView: View {
                         }
                     }
                     .tint(accent)
+
+                    Divider().background(Color.white.opacity(0.08))
+
+                    Toggle(isOn: Binding(
+                        get: { app.motionCoversEnabled },
+                        set: { app.setMotionCoversEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Moving covers")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Play animated covers or Spotify Canvas in the player when available")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .tint(accent)
+
+                    if app.motionCoversEnabled {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach([("apple", "Apple Music"), ("spotify", "Spotify Canvas"), ("tidal", "Tidal"), ("community", "Community"), ("m8tec", "m8tec")], id: \.0) { item in
+                                    let on = app.motionCoverSources.contains(item.0)
+                                    Button {
+                                        app.toggleMotionCoverSource(item.0)
+                                    } label: {
+                                        Text(item.1)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(on ? .black : .white.opacity(0.8))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(on ? accent : Color.white.opacity(0.08))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        Toggle(isOn: Binding(
+                            get: { app.motionSpotifyFirst },
+                            set: { app.setMotionSpotifyFirst($0) }
+                        )) {
+                            Text("Prioritize Spotify Canvas")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white.opacity(0.9))
+                        }
+                        .tint(accent)
+                    }
 
                     Divider().background(Color.white.opacity(0.08))
 

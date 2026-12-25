@@ -112,6 +112,18 @@ final class AppState: ObservableObject {
 
     // Theme & Settings
     @Published var accentTheme: AccentTheme = .acidLime
+    @Published var showHomeGreeting: Bool = true
+    @Published var motionCoversEnabled: Bool = true
+    @Published var motionCoverSources: Set<String> = ["apple", "tidal", "community", "m8tec", "spotify"]
+    @Published var motionSpotifyFirst: Bool = false
+    @Published var activeMotionCover: MotionCoverResult? = nil
+    @Published var librarySortOrder: LibrarySortOrder = .mostRecent
+    @Published var discoveryFeeds: [String: DiscoveryFeed] = [:]
+    @Published var discoveryLoadingProvider: String? = nil
+    @Published var artistPortraits: [String: String] = [:]
+    @Published var fullPlayHistory: [PlayHistoryEntry] = []
+    @Published var activeRadioStationName: String? = nil
+    @Published var activeRadioStationIcon: String? = nil
     @Published var linkAutoDiscovery: Bool = false
 
     // Real Rust-backed Accounts, Online Sources, HTTP Add-ons, Network Servers & Radio
@@ -198,6 +210,9 @@ final class AppState: ObservableObject {
                 self.volume = vol
             }
         }
+        engine.onTimedMetadataTitle = { [weak self] icy in
+            self?.handleRadioIcyMetadata(icy)
+        }
         let initialRoute = engine.currentOutputRoute()
         activeOutputDeviceName = initialRoute.name
         activeOutputIconName = initialRoute.symbol
@@ -214,6 +229,15 @@ final class AppState: ObservableObject {
         bgQueue.async { [weak self] in
             let core = LokalCoreBridge.shared
             let accentStr = Self.getSettingSync("accent_theme")
+            let showGreeting = Self.getSettingSync("show_home_greeting") != "false"
+            let motionOn = Self.getSettingSync("motion_covers_enabled") != "false"
+            let motionSrcRaw = Self.getSettingSync("motion_cover_sources") ?? ""
+            let motionSrcs: Set<String> = {
+                let parsed = Set(motionSrcRaw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+                return parsed.isEmpty ? ["apple", "tidal", "community", "m8tec", "spotify"] : parsed
+            }()
+            let motionSpFirst = Self.getSettingSync("motion_spotify_first") == "true"
+            let sortOrd = LibrarySortOrder(rawValue: Self.getSettingSync("library_sort_order") ?? "") ?? .mostRecent
             let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") != "false"
             let invertSwipe = Self.getSettingSync("swipe_queue_directions_reversed") == "true"
             let linkAuto = Self.getSettingSync("link_auto_discovery") == "true"
@@ -224,6 +248,7 @@ final class AppState: ObservableObject {
             let eq = core.dispatchDecode(op: "eq_catalog", as: EqCatalog.self) ?? EqCatalog(bands: [], presets: [])
             let allTracks = core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
             let recent = core.dispatchDecode(op: "recently_played", payload: ["limit": 20], as: [Track].self) ?? []
+            let historyFull = core.dispatchDecode(op: "play_history_list", payload: ["limit": 500, "offset": 0], as: [PlayHistoryEntry].self) ?? []
             let mixes = core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
             let pls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
             let recapStats = core.dispatchDecode(op: "recap_stats", payload: ["top_limit": 5], as: RecapStats.self) ?? .empty
@@ -263,6 +288,12 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 self.deviceId = savedDevId
                 self.accentTheme = AccentTheme(rawValue: accentStr ?? "") ?? .acidLime
+                self.showHomeGreeting = showGreeting
+                self.motionCoversEnabled = motionOn
+                self.motionCoverSources = motionSrcs
+                self.motionSpotifyFirst = motionSpFirst
+                self.librarySortOrder = sortOrd
+                self.fullPlayHistory = historyFull
                 if let raw = artStyleRaw, let style = PlayerArtworkStyle(rawValue: raw) {
                     self.artworkStyle = style
                 }
@@ -579,6 +610,221 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setShowHomeGreeting(_ enabled: Bool) {
+        showHomeGreeting = enabled
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "show_home_greeting", "value": enabled ? "true" : "false"])
+        }
+    }
+
+    func setMotionCoversEnabled(_ enabled: Bool) {
+        motionCoversEnabled = enabled
+        if !enabled { activeMotionCover = nil }
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_covers_enabled", "value": enabled ? "true" : "false"])
+        }
+        if enabled, let cur = currentTrack { resolveMotionCover(for: cur) }
+    }
+
+    func toggleMotionCoverSource(_ sourceId: String) {
+        if motionCoverSources.contains(sourceId) {
+            motionCoverSources.remove(sourceId)
+        } else {
+            motionCoverSources.insert(sourceId)
+        }
+        let csv = motionCoverSources.sorted().joined(separator: ",")
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_cover_sources", "value": csv])
+        }
+        if let cur = currentTrack { resolveMotionCover(for: cur) }
+    }
+
+    func setMotionSpotifyFirst(_ enabled: Bool) {
+        motionSpotifyFirst = enabled
+        if enabled { motionCoverSources.insert("spotify") }
+        let csv = motionCoverSources.sorted().joined(separator: ",")
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_spotify_first", "value": enabled ? "true" : "false"])
+            if enabled {
+                _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_cover_sources", "value": csv])
+            }
+        }
+        if let cur = currentTrack { resolveMotionCover(for: cur) }
+    }
+
+    func resolveMotionCover(for track: Track) {
+        guard motionCoversEnabled, !track.id.hasPrefix("radio:") else {
+            activeMotionCover = nil
+            return
+        }
+        let expectedId = track.id
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchDecode(
+                op: "motion_cover_resolve",
+                payload: ["title": track.title, "artist": track.artist, "album": track.album],
+                as: MotionCoverResult.self
+            )
+            DispatchQueue.main.async {
+                if self.currentTrack?.id == expectedId {
+                    self.activeMotionCover = res
+                }
+            }
+        }
+    }
+
+    private func handleRadioIcyMetadata(_ icy: String) {
+        guard let cur = currentTrack, cur.id.hasPrefix("radio:") else { return }
+        let clean = icy.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean != lastIcyRaw, clean != activeRadioStationName else { return }
+        lastIcyRaw = clean
+        let trackId = cur.id
+        let uri = cur.uri
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            if let np = self.core.dispatchDecode(op: "radio_now_playing", payload: ["url": uri, "icy_title": clean], as: RadioNowPlaying.self) {
+                DispatchQueue.main.async {
+                    self.applyRadioMetadataUpdate(trackId: trackId, np: np)
+                }
+            }
+        }
+    }
+
+    private func startRadioNowPlayingPoller(for track: Track) {
+        let trackId = track.id
+        let uri = track.uri
+        let pollOnce = { [weak self] in
+            guard let self else { return }
+            self.bgQueue.async {
+                if let np = self.core.dispatchDecode(op: "radio_now_playing", payload: ["url": uri], as: RadioNowPlaying.self) {
+                    DispatchQueue.main.async {
+                        self.applyRadioMetadataUpdate(trackId: trackId, np: np)
+                    }
+                }
+            }
+        }
+        pollOnce()
+        radioPollTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { _ in
+            pollOnce()
+        }
+    }
+
+    private func applyRadioMetadataUpdate(trackId: String, np: RadioNowPlaying) {
+        guard let cur = currentTrack, cur.id == trackId else { return }
+        let stationName = activeRadioStationName ?? (cur.album.isEmpty ? "Live Radio" : cur.album)
+        let newTitle = np.title.isEmpty ? stationName : np.title
+        let newArtist = np.artist.isEmpty ? stationName : np.artist
+        let newArt = np.artworkUrl ?? activeRadioStationIcon ?? cur.artworkUri
+        if cur.title == newTitle && cur.artist == newArtist && cur.artworkUri == newArt { return }
+        let updated = Track(
+            id: cur.id, title: newTitle, artist: newArtist, album: stationName,
+            genre: cur.genre, durationMs: cur.durationMs, uri: cur.uri,
+            artworkUri: newArt, codec: cur.codec, sampleRateHz: cur.sampleRateHz,
+            bitDepth: cur.bitDepth, bitrateKbps: cur.bitrateKbps, qualityTier: cur.qualityTier,
+            liked: cur.liked, playCount: cur.playCount, lastPlayedAt: cur.lastPlayedAt,
+            addedAt: cur.addedAt, folderPath: cur.folderPath, year: cur.year,
+            isRemoteStream: cur.isRemoteStream, httpHeaders: cur.httpHeaders
+        )
+        currentTrack = updated
+        queue = queue.map { $0.id == trackId ? updated : $0 }
+        engine.updateNowPlayingMetadata(track: updated, positionMs: positionMs, isPlaying: isPlaying)
+    }
+
+    func loadDiscoveryFeed(provider: String, forceRefresh: Bool = false) {
+        let key = provider.lowercased()
+        let rustProv: String = {
+            switch key {
+            case "youtube", "youtube_music": return "youtube"
+            case "last.fm", "lastfm": return "lastfm"
+            default: return key
+            }
+        }()
+        if !forceRefresh, let existing = discoveryFeeds[key], existing.error == nil { return }
+        discoveryLoadingProvider = key
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let feed = self.core.dispatchDecode(
+                op: "discovery_fetch",
+                payload: ["provider": rustProv, "force_refresh": forceRefresh],
+                as: DiscoveryFeed.self
+            ) ?? DiscoveryFeed(provider: rustProv, username: "", mixes: [], freshFinds: [], quickPicks: [], artists: [], albums: [], error: "Discovery unavailable")
+            DispatchQueue.main.async {
+                self.discoveryFeeds[key] = feed
+                if self.discoveryLoadingProvider == key {
+                    self.discoveryLoadingProvider = nil
+                }
+            }
+        }
+    }
+
+    func playDiscoveryTrack(_ track: DiscoveryTrack, sourceLabel: String = "Discovery") {
+        if let local = tracks.first(where: {
+            $0.title.caseInsensitiveCompare(track.title) == .orderedSame &&
+            ($0.artist.localizedCaseInsensitiveContains(track.artist) || track.artist.localizedCaseInsensitiveContains($0.artist))
+        }) {
+            playQueue([local], startIndex: 0, source: sourceLabel)
+            return
+        }
+        if let vid = track.videoId, !vid.isEmpty {
+            playOnlineTrack(OnlineTrack(
+                id: vid, title: track.title, artist: track.artist, album: track.album,
+                durationMs: track.durationMs, artworkUrl: track.artworkUrl,
+                streamUrl: "https://music.youtube.com/watch?v=\(vid)",
+                headers: [:], sourceId: "ytm", sourceName: "YouTube Music",
+                codec: "aac", quality: "HIGH", needsStreamResolve: true
+            ))
+            return
+        }
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let q = "\(track.artist) \(track.title)".trimmingCharacters(in: .whitespacesAndNewlines)
+            if let res = self.core.dispatchDecode(op: "online_search_all", payload: ["query": q, "limit": 6], as: OnlineSearchResult.self),
+               let first = res.tracks.first {
+                DispatchQueue.main.async {
+                    self.playOnlineTrack(first)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self.playbackError = "No playable stream found for \(track.title)"
+                }
+            }
+        }
+    }
+
+    func resolveArtistPortrait(_ artist: String) {
+        let key = artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty, artistPortraits[key] == nil, !pendingPortraits.contains(key) else { return }
+        pendingPortraits.insert(key)
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let res = self.core.dispatchRaw(op: "artist_portrait_resolve", payload: ["artist": artist])
+            let url = (res.data as? [String: Any])?["url"] as? String
+            DispatchQueue.main.async {
+                self.pendingPortraits.remove(key)
+                if let url, !url.isEmpty {
+                    self.artistPortraits[key] = url
+                }
+            }
+        }
+    }
+
+    func loadFullPlayHistory() {
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            let entries = self.core.dispatchDecode(op: "play_history_list", payload: ["limit": 500, "offset": 0], as: [PlayHistoryEntry].self) ?? []
+            DispatchQueue.main.async {
+                self.fullPlayHistory = entries
+            }
+        }
+    }
+
+    func setLibrarySortOrder(_ order: LibrarySortOrder) {
+        librarySortOrder = order
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "library_sort_order", "value": order.rawValue])
+        }
+    }
+
     func refreshOutputRoute() {
         let route = engine.currentOutputRoute()
         activeOutputDeviceName = route.name
@@ -848,11 +1094,28 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var radioPollTimer: Timer?
+    private var radioSearchSeq: Int = 0
+    private var lastIcyRaw: String? = nil
+    private var pendingPortraits: Set<String> = []
+
     private func onActiveTrackChanged(_ track: Track) {
         updateSignalPath(for: track)
         loadLyrics(for: track, forceNetwork: false)
         discoverMusicVideo(for: track, force: false)
         recordShuffleVisit(track.id)
+        radioPollTimer?.invalidate()
+        radioPollTimer = nil
+        lastIcyRaw = nil
+        if track.id.hasPrefix("radio:") {
+            activeMotionCover = nil
+            startRadioNowPlayingPoller(for: track)
+        } else {
+            activeRadioStationName = nil
+            activeRadioStationIcon = nil
+            activeMotionCover = nil
+            resolveMotionCover(for: track)
+        }
         bgQueue.async { [weak self] in
             guard let self else { return }
             _ = self.core.dispatchRaw(op: "scrobble_event", payload: [
@@ -2052,11 +2315,13 @@ final class AppState: ObservableObject {
     }
 
     func playRadioStation(_ station: RadioStation) {
+        activeRadioStationName = station.name
+        activeRadioStationIcon = station.favicon
         let track = Track(
             id: "radio:\(station.id)",
             title: station.name,
             artist: station.tags.isEmpty ? "Live Radio" : station.tags,
-            album: station.country.isEmpty ? "Internet Radio" : station.country,
+            album: station.name,
             genre: "",
             durationMs: 0,
             uri: station.url,

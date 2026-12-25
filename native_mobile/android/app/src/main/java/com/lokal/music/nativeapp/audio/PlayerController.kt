@@ -108,12 +108,24 @@ data class LokalUiState(
     val layoutMode: LayoutMode = LayoutMode.ADAPTIVE,
     val playerArtworkStyle: PlayerArtworkStyle = PlayerArtworkStyle.COVER,
     val fullscreenCoverMode: Boolean = false,
+    val showHomeGreeting: Boolean = true,
     val seekbarStyle: SeekbarStyle = SeekbarStyle.WAVEFORM,
     val backgroundBlurIntensity: Int = 78,
     val renderingBudget: RenderingBudget = RenderingBudget.FULL,
     val musicVideosEnabled: Boolean = true,
     val movingCoverProvider: String = "Apple Music",
+    val motionCoversEnabled: Boolean = true,
+    val motionCoverSources: Set<String> = setOf("apple", "tidal", "community", "m8tec", "spotify"),
+    val motionSpotifyFirst: Boolean = false,
+    val activeMotionCover: MotionCoverResult? = null,
     val perSongDisabledMotionIds: Set<String> = emptySet(),
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.MOST_RECENT,
+    val discoveryFeeds: Map<String, DiscoveryFeed> = emptyMap(),
+    val discoveryLoadingProvider: String? = null,
+    val artistPortraits: Map<String, String?> = emptyMap(),
+    val fullPlayHistory: List<PlayHistoryEntry> = emptyList(),
+    val activeRadioStationName: String? = null,
+    val activeRadioStationIcon: String? = null,
     val crossfadeSec: Int = 0,
     val gapless: Boolean = true,
     val skipSilence: Boolean = false,
@@ -199,6 +211,12 @@ class PlayerController(
     private var volumeObserver: ContentObserver? = null
     private var volumeReceiver: BroadcastReceiver? = null
     private var dlnaPollJob: Job? = null
+    private var radioSearchJob: Job? = null
+    private var radioSearchSeq: Int = 0
+    private var radioNowPlayingJob: Job? = null
+    private var motionCoverJob: Job? = null
+    private var lastIcyRaw: String? = null
+    private val pendingPortraitLookups = java.util.Collections.synchronizedSet(HashSet<String>())
     private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -409,6 +427,14 @@ class PlayerController(
             val savedYtmMatchVideos = core.getSetting("ytm_match_videos") != "false"
 
             val lyricsOptIn = core.getSetting("lyrics_auto_fetch") != "false"
+            val savedShowHomeGreeting = core.getSetting("show_home_greeting") != "false"
+            val savedMotionEnabled = core.getSetting("motion_covers_enabled") != "false"
+            val savedMotionSources = core.getSetting("motion_cover_sources")
+                ?.split(",")?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet()
+                ?.takeIf { it.isNotEmpty() }
+                ?: setOf("apple", "tidal", "community", "m8tec", "spotify")
+            val savedMotionSpFirst = core.getSetting("motion_spotify_first") == "true"
+            val savedLibrarySort = LibrarySortOrder.fromId(core.getSetting("library_sort_order"))
             val invertSwipe = core.getSetting("swipe_queue_directions_reversed") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
             val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
@@ -416,6 +442,7 @@ class PlayerController(
             val eqCatalog = core.eqCatalog()
             val tracks = core.listTracks()
             val recent = core.recentlyPlayed()
+            val historyFull = core.playHistoryList(500, 0)
             val mixes = core.smartMixes()
             val playlists = core.listPlaylists()
             val recap = core.recapStats()
@@ -430,12 +457,18 @@ class PlayerController(
                     layoutMode = savedLayoutMode,
                     playerArtworkStyle = savedArtworkStyle,
                     fullscreenCoverMode = savedFullscreenCover,
+                    showHomeGreeting = savedShowHomeGreeting,
                     seekbarStyle = savedSeekbarStyle,
                     backgroundBlurIntensity = savedBlurIntensity,
                     renderingBudget = savedBudget,
                     musicVideosEnabled = savedVideos,
                     movingCoverProvider = savedMotionProvider,
+                    motionCoversEnabled = savedMotionEnabled,
+                    motionCoverSources = savedMotionSources,
+                    motionSpotifyFirst = savedMotionSpFirst,
                     perSongDisabledMotionIds = savedPerSongDisabledMotion,
+                    librarySortOrder = savedLibrarySort,
+                    fullPlayHistory = historyFull,
                     atmosMode = savedAtmosMode,
                     atmosSpatialWidth = savedAtmosWidth,
                     atmosCapabilities = atmosCaps,
@@ -571,6 +604,22 @@ class PlayerController(
                 }
             }
 
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                val track = _state.value.currentTrack ?: return
+                if (!track.id.startsWith("radio:")) return
+                val icy = mediaMetadata.title?.toString()?.trim().orEmpty()
+                if (icy.isBlank() || icy == lastIcyRaw || icy == _state.value.activeRadioStationName) return
+                lastIcyRaw = icy
+                scope.launch(Dispatchers.IO) {
+                    val np = core.radioNowPlaying(track.uri, icy)
+                    if (np != null) {
+                        withContext(Dispatchers.Main) {
+                            applyRadioMetadataUpdate(track.id, np)
+                        }
+                    }
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     val dur = player.duration.takeIf { it > 0 } ?: _state.value.currentTrack?.durationMs ?: 0L
@@ -593,6 +642,16 @@ class PlayerController(
         loadLyricsForTrack(track, forceNetwork = false)
         discoverMusicVideoForTrack(track, force = false)
         persistLastPlayed()
+        radioNowPlayingJob?.cancel()
+        motionCoverJob?.cancel()
+        lastIcyRaw = null
+        if (track.id.startsWith("radio:")) {
+            _state.update { it.copy(activeMotionCover = null) }
+            startRadioNowPlayingPoller(track)
+        } else {
+            _state.update { it.copy(activeRadioStationName = null, activeRadioStationIcon = null, activeMotionCover = null) }
+            resolveMotionCoverForTrack(track)
+        }
         // Always notify Rust Smart Shuffle visit immediately (even for quick <3s skips).
         scope.launch(Dispatchers.IO) {
             core.recordShuffleVisit(track.id)
@@ -1919,6 +1978,11 @@ class PlayerController(
         scope.launch(Dispatchers.IO) { core.setSetting("fullscreen_cover_mode", enabled.toString()) }
     }
 
+    fun setShowHomeGreeting(enabled: Boolean) {
+        _state.update { it.copy(showHomeGreeting = enabled) }
+        scope.launch(Dispatchers.IO) { core.setSetting("show_home_greeting", enabled.toString()) }
+    }
+
     fun setSeekbarStyle(style: SeekbarStyle) {
         _state.update { it.copy(seekbarStyle = style) }
         scope.launch(Dispatchers.IO) { core.setSetting("seekbar_style", style.id) }
@@ -2596,6 +2660,10 @@ class PlayerController(
         }
     }
 
+    fun setRadioFilters(countryCode: String = _state.value.radioCountryCode, tag: String = _state.value.radioTag) {
+        _state.update { it.copy(radioCountryCode = countryCode, radioTag = tag) }
+    }
+
     fun searchRadio(
         query: String,
         countryCode: String = _state.value.radioCountryCode,
@@ -2603,6 +2671,7 @@ class PlayerController(
         losslessOnly: Boolean = _state.value.radioLosslessOnly,
         append: Boolean = false
     ) {
+        val seq = ++radioSearchSeq
         val currentOffset = if (append) _state.value.radioStations.size else 0
         _state.update {
             it.copy(
@@ -2612,7 +2681,8 @@ class PlayerController(
                 radioLosslessOnly = losslessOnly
             )
         }
-        scope.launch(Dispatchers.IO) {
+        radioSearchJob?.cancel()
+        radioSearchJob = scope.launch(Dispatchers.IO) {
             val pageSize = 60
             val fetched = try {
                 core.radioSearch(
@@ -2626,7 +2696,9 @@ class PlayerController(
             } catch (_: Throwable) {
                 emptyList()
             }
+            if (seq != radioSearchSeq) return@launch
             withContext(Dispatchers.Main) {
+                if (seq != radioSearchSeq) return@withContext
                 _state.update { prev ->
                     val merged = if (append) {
                         val seen = prev.radioStations.map { it.id }.toHashSet()
@@ -2642,6 +2714,211 @@ class PlayerController(
                 }
             }
         }
+    }
+
+    private fun startRadioNowPlayingPoller(track: Track) {
+        radioNowPlayingJob?.cancel()
+        radioNowPlayingJob = scope.launch(Dispatchers.IO) {
+            while (true) {
+                val cur = _state.value.currentTrack
+                if (cur == null || cur.id != track.id) break
+                val np = runCatching { core.radioNowPlaying(track.uri, null) }.getOrNull()
+                if (np != null) {
+                    withContext(Dispatchers.Main) {
+                        applyRadioMetadataUpdate(track.id, np)
+                    }
+                }
+                delay(30_000L)
+            }
+        }
+    }
+
+    private fun applyRadioMetadataUpdate(trackId: String, np: RadioNowPlaying) {
+        val st = _state.value
+        val cur = st.currentTrack ?: return
+        if (cur.id != trackId) return
+        val stationName = st.activeRadioStationName ?: cur.album.ifBlank { "Live Radio" }
+        val stationIcon = st.activeRadioStationIcon
+        val newTitle = np.title.ifBlank { stationName }
+        val newArtist = np.artist.ifBlank { stationName }
+        val newArt = np.artworkUrl ?: stationIcon ?: cur.artworkUri
+        if (cur.title == newTitle && cur.artist == newArtist && cur.artworkUri == newArt) return
+        val updated = cur.copy(
+            title = newTitle,
+            artist = newArtist,
+            album = stationName,
+            artworkUri = newArt
+        )
+        _state.update { s ->
+            val q = s.queue.map { if (it.id == trackId) updated else it }
+            s.copy(currentTrack = updated, queue = q)
+        }
+        // Keep lockscreen notification in sync when live radio track changes
+        val mc = mediaController ?: return
+        val curItem = mc.currentMediaItem ?: return
+        val newMeta = curItem.mediaMetadata.buildUpon()
+            .setTitle(newTitle)
+            .setArtist(newArtist)
+            .setAlbumTitle(stationName)
+            .apply { if (!newArt.isNullOrBlank()) setArtworkUri(Uri.parse(newArt)) }
+            .build()
+        runCatching {
+            mc.replaceMediaItem(mc.currentMediaItemIndex, curItem.buildUpon().setMediaMetadata(newMeta).build())
+        }
+    }
+
+    // --- Real Online Personalized Discovery Feeds ---
+
+    fun loadDiscoveryFeed(providerId: String, forceRefresh: Boolean = false) {
+        val normProv = when (providerId) {
+            "youtube_music" -> "youtube"
+            else -> providerId
+        }
+        if (!forceRefresh && _state.value.discoveryFeeds[providerId]?.error == null && _state.value.discoveryFeeds.containsKey(providerId)) {
+            return
+        }
+        _state.update { it.copy(discoveryLoadingProvider = providerId) }
+        scope.launch(Dispatchers.IO) {
+            val feed = runCatching {
+                core.discoveryFetch(provider = normProv, forceRefresh = forceRefresh)
+            }.getOrElse { err ->
+                DiscoveryFeed(normProv, "", emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), err.message ?: "Discovery unavailable")
+            }
+            withContext(Dispatchers.Main) {
+                _state.update { st ->
+                    st.copy(
+                        discoveryFeeds = st.discoveryFeeds + (providerId to feed),
+                        discoveryLoadingProvider = if (st.discoveryLoadingProvider == providerId) null else st.discoveryLoadingProvider
+                    )
+                }
+            }
+        }
+    }
+
+    fun playDiscoveryTrack(track: DiscoveryTrack, sourceLabel: String = "Discovery") {
+        // 1. Check local library match first for instant lossless playback
+        val localMatch = _state.value.tracks.firstOrNull {
+            it.title.equals(track.title, ignoreCase = true) &&
+                (it.artist.equals(track.artist, ignoreCase = true) ||
+                    it.artist.contains(track.artist, ignoreCase = true) ||
+                    track.artist.contains(it.artist, ignoreCase = true))
+        }
+        if (localMatch != null) {
+            playQueue(listOf(localMatch), 0, source = sourceLabel, keepShuffleOrder = true)
+            return
+        }
+        // 2. If YouTube Music videoId is already known, play directly via YTM resolver
+        if (!track.videoId.isNullOrBlank()) {
+            playOnlineTrack(
+                OnlineTrack(
+                    id = track.videoId,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    artworkUrl = track.artworkUrl,
+                    streamUrl = "https://music.youtube.com/watch?v=${track.videoId}",
+                    headers = emptyMap(),
+                    sourceId = "ytm",
+                    sourceName = "YouTube Music",
+                    codec = "aac",
+                    quality = "HIGH",
+                    needsStreamResolve = true
+                )
+            )
+            return
+        }
+        // 3. Otherwise resolve best enabled online source (Kouzu / Monochrome / SoundCloud / YTM)
+        scope.launch(Dispatchers.IO) {
+            val query = "${track.artist} ${track.title}".trim()
+            val search = core.onlineSearchAll(query, limit = 6)
+            val best = search.tracks.firstOrNull()
+            if (best != null) {
+                playOnlineTrack(best.copy(artworkUrl = best.artworkUrl ?: track.artworkUrl))
+            } else {
+                withContext(Dispatchers.Main) {
+                    _state.update { it.copy(playbackError = "No playable source found for ${track.title}") }
+                }
+            }
+        }
+    }
+
+    // --- Moving Covers & Spotify Canvas ---
+
+    fun setMotionCoversEnabled(enabled: Boolean) {
+        _state.update { it.copy(motionCoversEnabled = enabled, activeMotionCover = if (enabled) it.activeMotionCover else null) }
+        scope.launch(Dispatchers.IO) { core.setSetting("motion_covers_enabled", enabled.toString()) }
+        if (enabled) {
+            _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+        }
+    }
+
+    fun toggleMotionCoverSource(sourceId: String) {
+        val cur = _state.value.motionCoverSources
+        val next = if (sourceId in cur) cur - sourceId else cur + sourceId
+        _state.update { it.copy(motionCoverSources = next) }
+        scope.launch(Dispatchers.IO) { core.setSetting("motion_cover_sources", next.joinToString(",")) }
+        _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+    }
+
+    fun setMotionSpotifyFirst(enabled: Boolean) {
+        val nextSources = if (enabled) _state.value.motionCoverSources + "spotify" else _state.value.motionCoverSources
+        _state.update { it.copy(motionSpotifyFirst = enabled, motionCoverSources = nextSources) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("motion_spotify_first", enabled.toString())
+            if (enabled) core.setSetting("motion_cover_sources", nextSources.joinToString(","))
+        }
+        _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+    }
+
+    fun resolveMotionCoverForTrack(track: Track) {
+        motionCoverJob?.cancel()
+        val st = _state.value
+        if (!st.motionCoversEnabled || st.ecoDataMode || st.renderingBudget != RenderingBudget.FULL || track.id in st.perSongDisabledMotionIds) {
+            _state.update { it.copy(activeMotionCover = null) }
+            return
+        }
+        motionCoverJob = scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                core.motionCoverResolve(title = track.title, artist = track.artist, album = track.album)
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (_state.value.currentTrack?.id == track.id) {
+                    _state.update { it.copy(activeMotionCover = res) }
+                }
+            }
+        }
+    }
+
+    // --- Artist Portraits (You page Week / Month / Year cards) ---
+
+    fun resolveArtistPortrait(artist: String) {
+        val key = artist.trim().lowercase()
+        if (key.isEmpty()) return
+        if (_state.value.artistPortraits.containsKey(key) || !pendingPortraitLookups.add(key)) return
+        scope.launch(Dispatchers.IO) {
+            val url = runCatching { core.artistPortraitResolve(artist) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(artistPortraits = it.artistPortraits + (key to url)) }
+            }
+            pendingPortraitLookups.remove(key)
+        }
+    }
+
+    // --- Full Play History & Library Sort ---
+
+    fun loadFullPlayHistory() {
+        scope.launch(Dispatchers.IO) {
+            val list = core.playHistoryList(500, 0)
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(fullPlayHistory = list) }
+            }
+        }
+    }
+
+    fun setLibrarySortOrder(order: LibrarySortOrder) {
+        _state.update { it.copy(librarySortOrder = order) }
+        scope.launch(Dispatchers.IO) { core.setSetting("library_sort_order", order.id) }
     }
 
     fun toggleRadioFavorite(station: RadioStation) {
@@ -2810,11 +3087,17 @@ class PlayerController(
     }
 
     fun playRadioStation(station: RadioStation) {
+        _state.update {
+            it.copy(
+                activeRadioStationName = station.name,
+                activeRadioStationIcon = station.favicon
+            )
+        }
         val playable = Track(
             id = "radio:${station.id}",
             title = station.name,
             artist = station.tags.ifBlank { "Live Radio" },
-            album = station.country.ifBlank { "Internet Radio" },
+            album = station.name,
             durationMs = 0L,
             uri = station.url,
             artworkUri = station.favicon,

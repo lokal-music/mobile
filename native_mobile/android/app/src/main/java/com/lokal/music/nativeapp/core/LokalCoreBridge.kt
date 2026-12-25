@@ -1053,6 +1053,178 @@ class LokalCoreClient {
         return parseRadioArray(arr)
     }
 
+    fun radioNowPlaying(url: String, icyTitle: String? = null): RadioNowPlaying? {
+        val p = JSONObject().put("url", url)
+        if (!icyTitle.isNullOrBlank()) p.put("icy_title", icyTitle)
+        val o = dispatchRaw("radio_now_playing", p).getOrNull() as? JSONObject ?: return null
+        val title = o.optString("title")
+        if (title.isBlank()) return null
+        return RadioNowPlaying(
+            artist = o.optString("artist"),
+            title = title,
+            display = o.optString("display", title),
+            artworkUrl = if (o.isNull("artwork_url")) null else o.optString("artwork_url").takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun discoveryFetch(
+        provider: String,
+        forceRefresh: Boolean = false,
+        spotifyAccessToken: String? = null,
+        spotifyClientToken: String? = null,
+        spotifyHashes: JSONObject? = null
+    ): DiscoveryFeed {
+        val p = JSONObject()
+            .put("provider", provider)
+            .put("force_refresh", forceRefresh)
+        if (!spotifyAccessToken.isNullOrBlank()) p.put("spotify_access_token", spotifyAccessToken)
+        if (!spotifyClientToken.isNullOrBlank()) p.put("spotify_client_token", spotifyClientToken)
+        if (spotifyHashes != null) p.put("spotify_hashes", spotifyHashes)
+        val o = dispatchRaw("discovery_fetch", p).getOrNull() as? JSONObject
+            ?: return DiscoveryFeed(provider, "", emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), "Discovery request failed")
+        fun parseTracks(arr: JSONArray?): List<DiscoveryTrack> = buildList {
+            if (arr == null) return@buildList
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                add(
+                    DiscoveryTrack(
+                        id = t.optString("id"),
+                        title = t.optString("title"),
+                        artist = t.optString("artist"),
+                        album = t.optString("album"),
+                        durationMs = t.optLong("duration_ms", 0L),
+                        artworkUrl = if (t.isNull("artwork_url")) null else t.optString("artwork_url").takeIf { it.isNotBlank() },
+                        videoId = if (t.isNull("video_id")) null else t.optString("video_id").takeIf { it.isNotBlank() },
+                        sourceProvider = t.optString("source_provider", provider)
+                    )
+                )
+            }
+        }
+        val mixes = buildList {
+            val arr = o.optJSONArray("mixes") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                add(
+                    DiscoveryShelf(
+                        id = m.optString("id"),
+                        title = m.optString("title"),
+                        subtitle = m.optString("subtitle"),
+                        artworkUrl = if (m.isNull("artwork_url")) null else m.optString("artwork_url").takeIf { it.isNotBlank() },
+                        tracks = parseTracks(m.optJSONArray("tracks"))
+                    )
+                )
+            }
+        }
+        val artists = buildList {
+            val arr = o.optJSONArray("artists") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                add(
+                    DiscoveryArtist(
+                        name = a.optString("name"),
+                        subtitle = a.optString("subtitle"),
+                        artworkUrl = if (a.isNull("artwork_url")) null else a.optString("artwork_url").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+        val albums = buildList {
+            val arr = o.optJSONArray("albums") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val al = arr.optJSONObject(i) ?: continue
+                add(
+                    DiscoveryAlbum(
+                        title = al.optString("title"),
+                        artist = al.optString("artist"),
+                        artworkUrl = if (al.isNull("artwork_url")) null else al.optString("artwork_url").takeIf { it.isNotBlank() },
+                        year = if (al.isNull("year")) null else al.optInt("year")
+                    )
+                )
+            }
+        }
+        return DiscoveryFeed(
+            provider = o.optString("provider", provider),
+            username = o.optString("username"),
+            mixes = mixes,
+            freshFinds = parseTracks(o.optJSONArray("fresh_finds")),
+            quickPicks = parseTracks(o.optJSONArray("quick_picks")),
+            artists = artists,
+            albums = albums,
+            error = if (o.isNull("error")) null else o.optString("error").takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun motionCoverResolve(
+        title: String,
+        artist: String,
+        album: String,
+        spotifyAccessToken: String? = null,
+        spotifyClientToken: String? = null,
+        spotifyCanvasHash: String? = null,
+        spotifySearchHash: String? = null
+    ): MotionCoverResult? {
+        val p = JSONObject()
+            .put("title", title)
+            .put("artist", artist)
+            .put("album", album)
+        if (!spotifyAccessToken.isNullOrBlank()) p.put("spotify_access_token", spotifyAccessToken)
+        if (!spotifyClientToken.isNullOrBlank()) p.put("spotify_client_token", spotifyClientToken)
+        if (!spotifyCanvasHash.isNullOrBlank()) p.put("spotify_canvas_hash", spotifyCanvasHash)
+        if (!spotifySearchHash.isNullOrBlank()) p.put("spotify_search_hash", spotifySearchHash)
+        val o = dispatchRaw("motion_cover_resolve", p).getOrNull() as? JSONObject ?: return null
+        val url = o.optString("url")
+        if (url.isBlank()) return null
+        return MotionCoverResult(
+            url = url,
+            verticalUrl = if (o.isNull("vertical_url")) null else o.optString("vertical_url").takeIf { it.isNotBlank() },
+            source = o.optString("source", "apple"),
+            isSpotifyCanvas = o.optBoolean("is_spotify_canvas", false),
+            isHls = o.optBoolean("is_hls", url.contains(".m3u8"))
+        )
+    }
+
+    fun artistPortraitResolve(artist: String): String? {
+        if (artist.isBlank()) return null
+        val o = dispatchRaw("artist_portrait_resolve", JSONObject().put("artist", artist)).getOrNull() as? JSONObject
+            ?: return null
+        return if (o.isNull("url")) null else o.optString("url").takeIf { it.isNotBlank() }
+    }
+
+    fun playHistoryList(limit: Int = 500, offset: Int = 0): List<PlayHistoryEntry> {
+        val arr = dispatchRaw("play_history_list", JSONObject().put("limit", limit).put("offset", offset))
+            .getOrNull() as? JSONArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    PlayHistoryEntry(
+                        id = o.optLong("id"),
+                        trackId = o.optString("track_id"),
+                        title = o.optString("title"),
+                        artist = o.optString("artist"),
+                        album = o.optString("album"),
+                        artworkUri = if (o.isNull("artwork_uri")) null else o.optString("artwork_uri").takeIf { it.isNotBlank() },
+                        durationPlayedMs = o.optLong("duration_played_ms"),
+                        playedAt = o.optLong("played_at")
+                    )
+                )
+            }
+        }
+    }
+
+    fun importPlayHistory(entries: JSONArray): Int {
+        if (entries.length() == 0) return 0
+        val o = dispatchRaw("import_play_history", JSONObject().put("entries", entries)).getOrNull() as? JSONObject
+            ?: return 0
+        return o.optInt("imported", 0)
+    }
+
+    fun importFlutterIsar(path: String): Int {
+        val o = dispatchRaw("import_flutter_isar", JSONObject().put("path", path)).getOrNull() as? JSONObject
+            ?: return 0
+        return o.optInt("history_imported", 0)
+    }
+
     fun radioFavoritesList(): List<RadioStation> {
         val arr = dispatchRaw("radio_favorites_list").getOrNull() as? JSONArray ?: return emptyList()
         return parseRadioArray(arr)

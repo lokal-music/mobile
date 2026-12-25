@@ -35,6 +35,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 object FlutterMigration {
     private const val DONE_KEY = "flutter_migration_v1_done"
+    private const val HISTORY_V2_KEY = "flutter_history_migration_v2_done"
     private const val FLUTTER_DOUBLE_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBEb3VibGUu"
     private const val FLUTTER_LIST_JSON_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!"
     private const val FLUTTER_LIST_LEGACY_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu"
@@ -44,42 +45,93 @@ object FlutterMigration {
     private const val AES_KEY_PREF_V9 = "VGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"
 
     fun runIfNeeded(context: Context, core: LokalCoreClient) {
-        if (core.getSetting(DONE_KEY) == "true") return
-        try {
-            val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            val allPrefs = prefs.all
-            val secure = readAllFlutterSecureStorage(context)
+        val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        if (core.getSetting(DONE_KEY) != "true") {
+            try {
+                val allPrefs = prefs.all
+                val secure = readAllFlutterSecureStorage(context)
 
-            val hasFlutterPrefs = allPrefs.keys.any { it.startsWith("flutter.") }
-            val hasFlutterSecrets = secure.isNotEmpty()
-            val hasFlutterMorneye = File(context.filesDir, "morneye/index.json").exists() ||
-                File(context.filesDir, "spotiflac/index.json").exists()
-            val backupFile = findLatestAutoBackup(context)
+                val hasFlutterPrefs = allPrefs.keys.any { it.startsWith("flutter.") }
+                val hasFlutterSecrets = secure.isNotEmpty()
+                val hasFlutterMorneye = File(context.filesDir, "morneye/index.json").exists() ||
+                    File(context.filesDir, "spotiflac/index.json").exists()
+                val backupFile = findLatestAutoBackup(context)
 
-            if (!hasFlutterPrefs && !hasFlutterSecrets && !hasFlutterMorneye && backupFile == null) {
+                if (hasFlutterPrefs || hasFlutterSecrets || hasFlutterMorneye || backupFile != null) {
+                    LokalDiagnostics.info("Migration", "Starting seamless Flutter -> Native migration (prefs=${allPrefs.size}, secrets=${secure.size})")
+                    migrateAccountsAndSources(core, prefs, secure)
+                    migratePreferences(core, prefs)
+                    migrateCollectionsAndRadio(core, prefs)
+                    migratePlaylistsAndLikes(core, prefs)
+                    migrateMorneyeAddons(context, secure["lokal.morneye.master.v1"])
+                    LokalDiagnostics.info("Migration", "Completed core Flutter -> Native v1 migration")
+                }
                 core.setSetting(DONE_KEY, "true")
-                return
+            } catch (t: Throwable) {
+                LokalDiagnostics.error("Migration", "Flutter v1 migration encountered a recoverable error", t)
+                runCatching { core.setSetting(DONE_KEY, "true") }
             }
-
-            LokalDiagnostics.info("Migration", "Starting seamless Flutter -> Native 1.0.0 migration (prefs=${allPrefs.size}, secrets=${secure.size})")
-
-            migrateAccountsAndSources(core, prefs, secure)
-            migratePreferences(core, prefs)
-            migrateCollectionsAndRadio(core, prefs)
-            migratePlaylistsAndLikes(core, prefs)
-            if (backupFile != null) {
-                migrateAutoBackup(core, backupFile)
-            }
-            migrateMorneyeAddons(context, secure["lokal.morneye.master.v1"])
-
-            core.setSetting(DONE_KEY, "true")
-            LokalDiagnostics.info("Migration", "Completed seamless Flutter -> Native 1.0.0 migration")
-        } catch (t: Throwable) {
-            LokalDiagnostics.error("Migration", "Flutter migration encountered a recoverable error", t)
-            // Mark done only if partial core prefs were written? No: leave retryable only if nothing succeeded;
-            // to avoid crash loops on malformed prefs, mark done after logging.
-            runCatching { core.setSetting(DONE_KEY, "true") }
         }
+
+        // Incremental v2 pass: recover FULL pre-migration play history directly from flick_player.isar
+        // + uncapped Lokal Backups (with original timestamps!) and migrate greeting + motion cover prefs.
+        if (core.getSetting(HISTORY_V2_KEY) != "true") {
+            try {
+                migrateV2PrefsAndHistory(context, core, prefs)
+                core.setSetting(HISTORY_V2_KEY, "true")
+            } catch (t: Throwable) {
+                LokalDiagnostics.error("Migration", "Flutter history v2 migration error", t)
+                runCatching { core.setSetting(HISTORY_V2_KEY, "true") }
+            }
+        }
+    }
+
+    private fun migrateV2PrefsAndHistory(context: Context, core: LokalCoreClient, prefs: SharedPreferences) {
+        // Migrate showHomeGreeting & motion cover preferences if not yet explicitly set in Native
+        prefString(prefs, "lokal.appearance.v1")?.let { raw ->
+            runCatching { JSONObject(raw) }.getOrNull()?.let { a ->
+                if (a.has("showHomeGreeting") && core.getSetting("show_home_greeting") == null) {
+                    core.setSetting("show_home_greeting", a.optBoolean("showHomeGreeting", true).toString())
+                }
+            }
+        }
+        prefBool(prefs, "animated_album_art")?.let { enabled ->
+            if (core.getSetting("motion_covers_enabled") == null) {
+                core.setSetting("motion_covers_enabled", enabled.toString())
+            }
+        }
+        val motionSources = prefStringList(prefs, "lokal.motion.sources")
+        if (motionSources.isNotEmpty() && core.getSetting("motion_cover_sources") == null) {
+            core.setSetting("motion_cover_sources", motionSources.joinToString(","))
+        }
+        prefBool(prefs, "lokal.motion.spotify_first")?.let { spFirst ->
+            if (core.getSetting("motion_spotify_first") == null) {
+                core.setSetting("motion_spotify_first", spFirst.toString())
+            }
+        }
+
+        // 1. Directly read Flutter's live Isar database (app_flutter/flick_player.isar)
+        val appFlutter = context.getDir("flutter", Context.MODE_PRIVATE)
+        val isarCandidates = listOf(
+            File(appFlutter, "flick_player.isar"),
+            File(context.filesDir, "flick_player.isar")
+        )
+        var totalImported = 0
+        for (isarFile in isarCandidates) {
+            if (isarFile.isFile && isarFile.length() > 512L) {
+                val n = runCatching { core.importFlutterIsar(isarFile.absolutePath) }.getOrDefault(0)
+                totalImported += n
+                LokalDiagnostics.info("Migration", "Imported $n full history plays directly from ${isarFile.name}")
+            }
+        }
+
+        // 2. Also import from latest auto-backup (uncapped, preserving exact playedAt timestamps)
+        findLatestAutoBackup(context)?.let { backup ->
+            val n = migrateAutoBackup(core, backup)
+            totalImported += n
+            LokalDiagnostics.info("Migration", "Imported $n plays from auto-backup ${backup.name}")
+        }
+        LokalDiagnostics.info("Migration", "Completed v2 full history recovery: $totalImported plays imported")
     }
 
     // --- FlutterSharedPreferences typed decoders ---
@@ -352,6 +404,9 @@ object FlutterMigration {
                 if (a.has("fullscreenCover")) {
                     core.setSetting("fullscreen_cover_mode", a.optBoolean("fullscreenCover", false).toString())
                 }
+                if (a.has("showHomeGreeting")) {
+                    core.setSetting("show_home_greeting", a.optBoolean("showHomeGreeting", true).toString())
+                }
                 if (a.optBoolean("ultraPerformanceMode", false)) {
                     core.setSetting("rendering_budget", "ultra")
                 } else if (a.optBoolean("performanceMode", false)) {
@@ -486,11 +541,11 @@ object FlutterMigration {
             ?.maxByOrNull { it.name }
     }
 
-    private fun migrateAutoBackup(core: LokalCoreClient, backupFile: File) {
+    private fun migrateAutoBackup(core: LokalCoreClient, backupFile: File): Int {
         val raw = runCatching {
             GZIPInputStream(backupFile.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull() ?: return
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        }.getOrNull() ?: return 0
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return 0
 
         val songById = HashMap<String, JSONObject>()
         val tracks = mutableListOf<Track>()
@@ -509,17 +564,63 @@ object FlutterMigration {
             core.upsertTracks(tracks)
         }
 
+        val entries = JSONArray()
         root.optJSONArray("recentlyPlayed")?.let { recent ->
-            val limit = minOf(recent.length(), 100)
-            for (i in 0 until limit) {
+            for (i in 0 until recent.length()) {
                 val entry = recent.optJSONObject(i) ?: continue
                 val sid = entry.opt("songId")?.toString().orEmpty()
                 val s = songById[sid] ?: continue
                 val fp = s.optString("filePath")
                 if (fp.isBlank()) continue
-                val listened = entry.optLong("listenedMs", 30_000L).coerceAtLeast(30_000L)
-                core.recordPlay(jsonToTrack(fp, fp, s, liked = false), listened)
+                val playedAt = parseFlutterTimestampMs(entry.opt("playedAt")) ?: continue
+                val listened = entry.optLong("listenedMs", 180_000L).coerceAtLeast(30_000L)
+                entries.put(
+                    JSONObject()
+                        .put("track_id", fp)
+                        .put("title", s.optString("title").ifBlank { "Unknown Track" })
+                        .put("artist", s.optString("artist").ifBlank { "Unknown Artist" })
+                        .put("duration_played_ms", listened)
+                        .put("played_at_ms", playedAt)
+                )
             }
+        }
+        root.optJSONArray("playEvents")?.let { evs ->
+            for (i in 0 until evs.length()) {
+                val ev = evs.optJSONObject(i) ?: continue
+                val playedAt = parseFlutterTimestampMs(ev.opt("playedAt")) ?: continue
+                val msPlayed = ev.optLong("msPlayed", 30_000L).coerceAtLeast(1_000L)
+                val tj = runCatching { JSONObject(ev.optString("trackJson")) }.getOrNull() ?: continue
+                val title = tj.optString("title").trim()
+                if (title.isEmpty()) continue
+                val artist = tj.optString("artist").ifBlank { "Unknown Artist" }
+                val tkey = ev.optString("trackKey").ifBlank { "$artist|$title" }
+                entries.put(
+                    JSONObject()
+                        .put("track_id", "flutter_event:$tkey")
+                        .put("title", title)
+                        .put("artist", artist)
+                        .put("duration_played_ms", msPlayed)
+                        .put("played_at_ms", playedAt)
+                )
+            }
+        }
+        return core.importPlayHistory(entries)
+    }
+
+    private fun parseFlutterTimestampMs(raw: Any?): Long? {
+        return when (raw) {
+            is Number -> {
+                val v = raw.toLong()
+                when {
+                    v <= 0L -> null
+                    v > 100_000_000_000_000L -> v / 1000L // Isar microseconds -> ms
+                    v < 10_000_000_000L -> v * 1000L // Unix seconds -> ms
+                    else -> v
+                }
+            }
+            is String -> raw.toLongOrNull()?.let { parseFlutterTimestampMs(it) }
+                ?: runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
+            else -> null
         }
     }
 

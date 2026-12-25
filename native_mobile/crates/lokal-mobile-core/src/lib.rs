@@ -2,8 +2,10 @@ pub mod accounts;
 pub mod cast_dlna;
 pub mod catalogue;
 pub mod db;
+pub mod discovery;
 pub mod eq;
 pub mod ffi;
+pub mod isar_import;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
 pub mod link_client;
@@ -12,6 +14,7 @@ pub mod morneye_crypto;
 #[cfg(target_os = "android")]
 pub mod morneye_jni;
 pub mod lyrics;
+pub mod motion_art;
 pub mod music_video;
 pub mod quality;
 pub mod recap;
@@ -854,6 +857,79 @@ impl LokalCore {
                     .map_err(|e| format!("Invalid radio station payload: {e}"))?;
                 let favs = sources::radio_favorite_toggle(&self.db.lock(), station)?;
                 serde_json::to_value(favs).map_err(|e| e.to_string())
+            }
+            "radio_now_playing" => {
+                let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let icy_title = payload.get("icy_title").and_then(|v| v.as_str());
+                let np = sources::radio_now_playing(url, icy_title);
+                serde_json::to_value(np).map_err(|e| e.to_string())
+            }
+            "discovery_fetch" => {
+                let provider = require_str(payload, "provider")?;
+                let force = payload.get("force_refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+                let sp_access = payload.get("spotify_access_token").and_then(|v| v.as_str());
+                let sp_client = payload.get("spotify_client_token").and_then(|v| v.as_str());
+                let sp_hashes = payload.get("spotify_hashes");
+                let feed = discovery::fetch_discovery_feed(
+                    &self.db.lock(),
+                    provider,
+                    force,
+                    sp_access,
+                    sp_client,
+                    sp_hashes,
+                );
+                serde_json::to_value(feed).map_err(|e| e.to_string())
+            }
+            "motion_cover_resolve" => {
+                let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let artist = payload.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+                let album = payload.get("album").and_then(|v| v.as_str()).unwrap_or("");
+                let sp_access = payload.get("spotify_access_token").and_then(|v| v.as_str());
+                let sp_client = payload.get("spotify_client_token").and_then(|v| v.as_str());
+                let sp_canvas_h = payload.get("spotify_canvas_hash").and_then(|v| v.as_str());
+                let sp_search_h = payload.get("spotify_search_hash").and_then(|v| v.as_str());
+                let res = motion_art::resolve_motion_cover(
+                    &self.db.lock(),
+                    title,
+                    artist,
+                    album,
+                    sp_access,
+                    sp_client,
+                    sp_canvas_h,
+                    sp_search_h,
+                );
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            "artist_portrait_resolve" => {
+                let artist = require_str(payload, "artist")?;
+                let cache_key = format!("portrait_v1:{}", catalogue::normalize_key(artist));
+                let cached = self.db.lock().get_setting(&cache_key).ok().flatten();
+                if let Some(val) = cached {
+                    let url = if val == "NONE" { None } else { Some(val) };
+                    return Ok(json!({ "url": url }));
+                }
+                let fetched = catalogue::fetch_artist_portrait_network(artist);
+                let store = fetched.as_deref().unwrap_or("NONE");
+                let _ = self.db.lock().set_setting(&cache_key, store);
+                Ok(json!({ "url": fetched }))
+            }
+            "play_history_list" => {
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize;
+                let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let entries = self.db.lock().play_history_list(limit, offset)?;
+                serde_json::to_value(entries).map_err(|e| e.to_string())
+            }
+            "import_play_history" => {
+                let entries: Vec<db::PlayHistoryImportEntry> = serde_json::from_value(
+                    payload.get("entries").cloned().unwrap_or(Value::Array(vec![])),
+                )
+                .map_err(|e| format!("Invalid play history entries: {e}"))?;
+                let imported = self.db.lock().import_play_history_batch(&entries)?;
+                Ok(json!({ "imported": imported }))
+            }
+            "import_flutter_isar" => {
+                let path = require_str(payload, "path")?;
+                isar_import::import_flutter_isar_history(&mut self.db.lock(), path)
             }
 
             // --- Sonos & DLNA/UPnP Casting + Embedded LAN HTTP Server ---

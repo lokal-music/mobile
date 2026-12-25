@@ -335,11 +335,68 @@ fun SettingsScreen(
                                     )
 
                                     SettingsToggleRow(
+                                        title = "Home greeting and subheader",
+                                        subtitle = "Show the greeting and listening subtitle on Local, Discovery and Flow. Turn off to free up vertical space.",
+                                        checked = state.showHomeGreeting,
+                                        onCheckedChange = { controller.setShowHomeGreeting(it) }
+                                    )
+
+                                    SettingsToggleRow(
                                         title = "Fullscreen Cover Mode",
                                         subtitle = "Edge-to-edge poster art behind player controls (or double-tap artwork)",
                                         checked = state.fullscreenCoverMode,
                                         onCheckedChange = { controller.setFullscreenCoverMode(it) }
                                     )
+
+                                    SettingsToggleRow(
+                                        title = "Moving covers",
+                                        subtitle = "Play an animated cover or Spotify Canvas in the player when available",
+                                        checked = state.motionCoversEnabled,
+                                        onCheckedChange = { controller.setMotionCoversEnabled(it) }
+                                    )
+
+                                    if (state.motionCoversEnabled) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .lokalSurface(cornerRadius = 14.dp)
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                "MOVING COVER SOURCES",
+                                                fontFamily = DMMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                letterSpacing = 0.8.sp,
+                                                color = palette.textSecondary
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                listOf(
+                                                    "apple" to "Apple Music",
+                                                    "spotify" to "Spotify Canvas",
+                                                    "tidal" to "Tidal",
+                                                    "community" to "Community",
+                                                    "m8tec" to "m8tec"
+                                                ).forEach { (id, label) ->
+                                                    val enabled = id in state.motionCoverSources
+                                                    FilterChip(
+                                                        selected = enabled,
+                                                        onClick = { controller.toggleMotionCoverSource(id) },
+                                                        label = { Text(label, fontSize = LokalType.Caption) }
+                                                    )
+                                                }
+                                            }
+                                            SettingsToggleRow(
+                                                title = "Prioritize Spotify Canvas",
+                                                subtitle = "Check Spotify Canvas before album motion covers",
+                                                checked = state.motionSpotifyFirst,
+                                                onCheckedChange = { controller.setMotionSpotifyFirst(it) }
+                                            )
+                                        }
+                                    }
 
                                     SettingsPillChoiceRow(
                                         title = "Seekbar Style",

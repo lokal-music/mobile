@@ -679,6 +679,91 @@ val LOKAL_ACCENT_PRESETS: List<LokalAccentPreset> = listOf(
     LokalAccentPreset("gray", "Gray", 0xFF888888, 0xFF666666)
 )
 
+data class RadioNowPlaying(
+    val artist: String,
+    val title: String,
+    val display: String,
+    val artworkUrl: String?
+)
+
+data class DiscoveryTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val artworkUrl: String?,
+    val videoId: String?,
+    val sourceProvider: String
+)
+
+data class DiscoveryShelf(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String?,
+    val tracks: List<DiscoveryTrack>
+)
+
+data class DiscoveryArtist(
+    val name: String,
+    val subtitle: String,
+    val artworkUrl: String?
+)
+
+data class DiscoveryAlbum(
+    val title: String,
+    val artist: String,
+    val artworkUrl: String?,
+    val year: Int?
+)
+
+data class DiscoveryFeed(
+    val provider: String,
+    val username: String,
+    val mixes: List<DiscoveryShelf>,
+    val freshFinds: List<DiscoveryTrack>,
+    val quickPicks: List<DiscoveryTrack>,
+    val artists: List<DiscoveryArtist>,
+    val albums: List<DiscoveryAlbum>,
+    val error: String?
+)
+
+data class MotionCoverResult(
+    val url: String,
+    val verticalUrl: String?,
+    val source: String,
+    val isSpotifyCanvas: Boolean,
+    val isHls: Boolean
+)
+
+data class PlayHistoryEntry(
+    val id: Long,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val artworkUri: String?,
+    val durationPlayedMs: Long,
+    val playedAt: Long
+)
+
+enum class LibrarySortOrder(val id: String, val label: String) {
+    MOST_RECENT("most_recent", "Most Recent"),
+    OLDEST("oldest", "Oldest"),
+    TITLE_ASC("title_asc", "Title A–Z"),
+    TITLE_DESC("title_desc", "Title Z–A"),
+    ARTIST("artist", "Artist"),
+    ALBUM("album", "Album"),
+    MOST_PLAYED("most_played", "Most Played"),
+    DURATION("duration", "Duration");
+
+    companion object {
+        fun fromId(id: String?): LibrarySortOrder =
+            entries.firstOrNull { it.id == id } ?: MOST_RECENT
+    }
+}
+
 /** Legacy AccentTheme preserved for compatibility with older settings keys. */
 enum class AccentTheme(val id: String, val label: String, val hex: Long, val secondaryHex: Long) {
     ACID_LIME("acid_lime", "Lokal Acid Lime", 0xFFE8FF57, 0xFF57FFD4),

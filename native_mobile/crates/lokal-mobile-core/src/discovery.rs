@@ -1,0 +1,1255 @@
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use crate::accounts::percent_encode;
+use crate::db::LibraryDb;
+use crate::sources::sha1_hex;
+
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+const LOKAL_UA: &str = "Lokal/10.0 (https://lokal-music.github.io)";
+const YTM_CLIENT_VERSION: &str = "1.20250901.03.00";
+const SPOTIFY_HOME_HASH: &str = "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1";
+const SPOTIFY_PLAYLIST_HASH: &str = "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf";
+const SPOTIFY_LIBRARY_HASH: &str = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+    pub artwork_url: Option<String>,
+    pub video_id: Option<String>,
+    pub source_provider: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryShelf {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub artwork_url: Option<String>,
+    pub tracks: Vec<DiscoveryTrack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryArtist {
+    pub name: String,
+    pub subtitle: String,
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryAlbum {
+    pub title: String,
+    pub artist: String,
+    pub artwork_url: Option<String>,
+    pub year: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryFeed {
+    pub provider: String,
+    pub username: String,
+    pub mixes: Vec<DiscoveryShelf>,
+    pub fresh_finds: Vec<DiscoveryTrack>,
+    pub quick_picks: Vec<DiscoveryTrack>,
+    pub artists: Vec<DiscoveryArtist>,
+    pub albums: Vec<DiscoveryAlbum>,
+    pub error: Option<String>,
+}
+
+impl DiscoveryFeed {
+    pub fn empty(provider: &str, username: &str, error: Option<String>) -> Self {
+        Self {
+            provider: provider.to_string(),
+            username: username.to_string(),
+            mixes: Vec::new(),
+            fresh_finds: Vec::new(),
+            quick_picks: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+            error,
+        }
+    }
+}
+
+static DISCOVERY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, DiscoveryFeed)>>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<HashMap<String, (Instant, DiscoveryFeed)>> {
+    DISCOVERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(7))
+        .timeout_read(Duration::from_secs(12))
+        .timeout_write(Duration::from_secs(7))
+        .user_agent(LOKAL_UA)
+        .build()
+}
+
+fn browser_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(7))
+        .timeout_read(Duration::from_secs(14))
+        .timeout_write(Duration::from_secs(7))
+        .user_agent(BROWSER_UA)
+        .build()
+}
+
+fn norm_key(artist: &str, title: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    };
+    format!("{}|{}", clean(artist), clean(title))
+}
+
+pub fn fetch_discovery_feed(
+    db: &LibraryDb,
+    provider: &str,
+    force_refresh: bool,
+    spotify_access_token: Option<&str>,
+    spotify_client_token: Option<&str>,
+    spotify_hashes: Option<&Value>,
+) -> DiscoveryFeed {
+    let prov = provider.trim().to_ascii_lowercase();
+    let cache_key = format!("disc:{prov}");
+    if !force_refresh {
+        if let Some((ts, cached)) = cache().lock().get(&cache_key) {
+            if ts.elapsed() < Duration::from_secs(300) && cached.error.is_none() {
+                return cached.clone();
+            }
+        }
+    }
+
+    let feed = match prov.as_str() {
+        "listenbrainz" => fetch_listenbrainz(db),
+        "lastfm" => fetch_lastfm(db),
+        "youtube" | "ytm" | "youtube_music" => fetch_ytm(db),
+        "spotify" => fetch_spotify(db, spotify_access_token, spotify_client_token, spotify_hashes),
+        _ => DiscoveryFeed::empty(&prov, "", Some(format!("Unknown discovery provider: {prov}"))),
+    };
+
+    if feed.error.is_none() {
+        cache().lock().insert(cache_key, (Instant::now(), feed.clone()));
+    }
+    feed
+}
+
+// ========================= LISTENBRAINZ =========================
+
+fn lb_get(url: &str, token: &str) -> Result<Value, String> {
+    let mut req = http_agent().get(url).set("Accept", "application/json");
+    if !token.is_empty() {
+        req = req.set("Authorization", &format!("Token {token}"));
+    }
+    req.call()
+        .map_err(|e| format!("ListenBrainz request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Invalid ListenBrainz JSON: {e}"))
+}
+
+fn caa_art(mbid: Option<&str>) -> Option<String> {
+    let id = mbid?.trim();
+    if id.len() < 8 {
+        return None;
+    }
+    Some(format!("https://coverartarchive.org/release/{id}/front-250"))
+}
+
+fn fetch_listenbrainz(db: &LibraryDb) -> DiscoveryFeed {
+    let user = db.get_setting("lb_username").ok().flatten().unwrap_or_default().trim().to_string();
+    let token = db.get_setting("lb_token").ok().flatten().unwrap_or_default().trim().to_string();
+    if user.is_empty() {
+        return DiscoveryFeed::empty("listenbrainz", "", Some("Connect ListenBrainz in Accounts to load personalized mixes.".to_string()));
+    }
+    let enc_user = percent_encode(&user);
+
+    let (mixes_res, cf_res, listens_res, artists_res, releases_res) = std::thread::scope(|s| {
+        let h_mixes = s.spawn(|| {
+            let url = format!("https://api.listenbrainz.org/1/user/{enc_user}/playlists/createdfor?count=25");
+            let val = lb_get(&url, &token)?;
+            let mut candidates: Vec<(u8, String, String, String)> = Vec::new();
+            if let Some(arr) = val.get("playlists").and_then(|v| v.as_array()) {
+                for item in arr {
+                    let Some(pl) = item.get("playlist") else { continue };
+                    let ident = pl.get("identifier").and_then(|v| v.as_str()).unwrap_or("");
+                    let mbid = ident.rsplit('/').next().unwrap_or("").trim();
+                    if mbid.is_empty() {
+                        continue;
+                    }
+                    let title = pl.get("title").and_then(|v| v.as_str()).unwrap_or("ListenBrainz Mix").trim().to_string();
+                    let patch = pl
+                        .pointer("/extension/https:~1~1musicbrainz.org~1doc~1jspf#playlist/additional_metadata/algorithm_metadata/source_patch")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let prio = if patch.contains("daily-jams") {
+                        0
+                    } else if patch.contains("weekly-jams") {
+                        1
+                    } else if patch.contains("weekly-exploration") {
+                        2
+                    } else if patch.contains("weekly-new") {
+                        3
+                    } else if patch.contains("top-discoveries") {
+                        4
+                    } else {
+                        5
+                    };
+                    let sub = if patch.is_empty() { "Created for you".to_string() } else { patch.replace('-', " ") };
+                    candidates.push((prio, mbid.to_string(), title, sub));
+                }
+            }
+            candidates.sort_by_key(|c| c.0);
+            candidates.truncate(6);
+
+            let mut shelves = Vec::new();
+            for (_, mbid, title, sub) in candidates {
+                let purl = format!("https://api.listenbrainz.org/1/playlist/{mbid}");
+                let Ok(pval) = lb_get(&purl, &token) else { continue };
+                let mut tracks = Vec::new();
+                if let Some(tarr) = pval.pointer("/playlist/track").and_then(|v| v.as_array()) {
+                    for (idx, t) in tarr.iter().take(30).enumerate() {
+                        let ttitle = t.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let artist = t.get("creator").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if ttitle.is_empty() || artist.is_empty() {
+                            continue;
+                        }
+                        let album = t.get("album").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let dur = t.get("duration").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let caa = t
+                            .pointer("/extension/https:~1~1musicbrainz.org~1doc~1jspf#track/additional_metadata/caa_release_mbid")
+                            .and_then(|v| v.as_str());
+                        tracks.push(DiscoveryTrack {
+                            id: format!("lb:{mbid}:{idx}"),
+                            title: ttitle.to_string(),
+                            artist: artist.to_string(),
+                            album,
+                            duration_ms: dur,
+                            artwork_url: caa_art(caa),
+                            video_id: None,
+                            source_provider: "listenbrainz".to_string(),
+                        });
+                    }
+                }
+                if !tracks.is_empty() {
+                    let cover = tracks.iter().find_map(|t| t.artwork_url.clone());
+                    shelves.push(DiscoveryShelf {
+                        id: format!("lb_{mbid}"),
+                        title,
+                        subtitle: sub,
+                        artwork_url: cover,
+                        tracks,
+                    });
+                }
+            }
+            Ok::<Vec<DiscoveryShelf>, String>(shelves)
+        });
+
+        let h_cf = s.spawn(|| {
+            let url = format!("https://api.listenbrainz.org/1/cf/recommendation/user/{enc_user}/recording?count=40");
+            let val = lb_get(&url, &token)?;
+            let mbids: Vec<String> = val
+                .pointer("/payload/mbids")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.get("recording_mbid").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .take(25)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if mbids.is_empty() {
+                return Ok::<Vec<DiscoveryTrack>, String>(Vec::new());
+            }
+            let csv = mbids.join(",");
+            let murl = format!("https://api.listenbrainz.org/1/metadata/recording/?recording_mbids={csv}&inc=artist+release");
+            let meta = lb_get(&murl, &token)?;
+            let mut out = Vec::new();
+            for mbid in mbids {
+                let Some(entry) = meta.get(&mbid) else { continue };
+                let title = entry.pointer("/recording/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = entry
+                    .pointer("/artist/name")
+                    .or_else(|| entry.pointer("/artist/artist_credit_name"))
+                    .or_else(|| entry.pointer("/artist/artists/0/name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if title.is_empty() || artist.is_empty() {
+                    continue;
+                }
+                let album = entry.pointer("/release/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let dur = entry.pointer("/recording/length").and_then(|v| v.as_i64()).unwrap_or(0);
+                let caa = entry.pointer("/release/caa_release_mbid").and_then(|v| v.as_str());
+                out.push(DiscoveryTrack {
+                    id: format!("lb:cf:{mbid}"),
+                    title: title.to_string(),
+                    artist: artist.to_string(),
+                    album,
+                    duration_ms: dur,
+                    artwork_url: caa_art(caa),
+                    video_id: None,
+                    source_provider: "listenbrainz".to_string(),
+                });
+            }
+            Ok(out)
+        });
+
+        let h_listens = s.spawn(|| {
+            let url = format!("https://api.listenbrainz.org/1/user/{enc_user}/listens?count=100");
+            let val = lb_get(&url, &token)?;
+            let mut counts: HashMap<String, (usize, DiscoveryTrack)> = HashMap::new();
+            if let Some(arr) = val.pointer("/payload/listens").and_then(|v| v.as_array()) {
+                for (idx, l) in arr.iter().enumerate() {
+                    let Some(tm) = l.get("track_metadata") else { continue };
+                    let title = tm.get("track_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let artist = tm.get("artist_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if title.is_empty() || artist.is_empty() {
+                        continue;
+                    }
+                    let key = norm_key(artist, title);
+                    let album = tm.get("release_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    let dur = tm.pointer("/additional_info/duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let caa = tm.pointer("/mbid_mapping/caa_release_mbid").and_then(|v| v.as_str());
+                    let entry = counts.entry(key).or_insert_with(|| {
+                        (
+                            0,
+                            DiscoveryTrack {
+                                id: format!("lb:qp:{idx}"),
+                                title: title.to_string(),
+                                artist: artist.to_string(),
+                                album,
+                                duration_ms: dur,
+                                artwork_url: caa_art(caa),
+                                video_id: None,
+                                source_provider: "listenbrainz".to_string(),
+                            },
+                        )
+                    });
+                    entry.0 += 1;
+                }
+            }
+            let mut ranked: Vec<(usize, DiscoveryTrack)> = counts.into_values().collect();
+            ranked.sort_by(|a, b| b.0.cmp(&a.0));
+            Ok::<Vec<DiscoveryTrack>, String>(ranked.into_iter().take(12).map(|(_, t)| t).collect())
+        });
+
+        let h_artists = s.spawn(|| {
+            for range in ["month", "quarter", "all_time"] {
+                let url = format!("https://api.listenbrainz.org/1/stats/user/{enc_user}/artists?range={range}&count=20");
+                if let Ok(val) = lb_get(&url, &token) {
+                    if let Some(arr) = val.pointer("/payload/artists").and_then(|v| v.as_array()) {
+                        let list: Vec<DiscoveryArtist> = arr
+                            .iter()
+                            .filter_map(|a| {
+                                let name = a.get("artist_name").and_then(|v| v.as_str())?.trim();
+                                if name.is_empty() { return None; }
+                                let plays = a.get("listen_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                                Some(DiscoveryArtist {
+                                    name: name.to_string(),
+                                    subtitle: format!("{plays} listens"),
+                                    artwork_url: None,
+                                })
+                            })
+                            .collect();
+                        if !list.is_empty() {
+                            return Ok::<Vec<DiscoveryArtist>, String>(list);
+                        }
+                    }
+                }
+            }
+            Ok(Vec::new())
+        });
+
+        let h_releases = s.spawn(|| {
+            for range in ["month", "quarter", "all_time"] {
+                let url = format!("https://api.listenbrainz.org/1/stats/user/{enc_user}/releases?range={range}&count=20");
+                if let Ok(val) = lb_get(&url, &token) {
+                    if let Some(arr) = val.pointer("/payload/releases").and_then(|v| v.as_array()) {
+                        let list: Vec<DiscoveryAlbum> = arr
+                            .iter()
+                            .filter_map(|r| {
+                                let title = r.get("release_name").and_then(|v| v.as_str())?.trim();
+                                let artist = r.get("artist_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                if title.is_empty() { return None; }
+                                let caa = r.get("caa_release_mbid").and_then(|v| v.as_str());
+                                Some(DiscoveryAlbum {
+                                    title: title.to_string(),
+                                    artist: artist.to_string(),
+                                    artwork_url: caa_art(caa),
+                                    year: None,
+                                })
+                            })
+                            .collect();
+                        if !list.is_empty() {
+                            return Ok::<Vec<DiscoveryAlbum>, String>(list);
+                        }
+                    }
+                }
+            }
+            Ok(Vec::new())
+        });
+
+        (
+            h_mixes.join().unwrap_or(Ok(Vec::new())),
+            h_cf.join().unwrap_or(Ok(Vec::new())),
+            h_listens.join().unwrap_or(Ok(Vec::new())),
+            h_artists.join().unwrap_or(Ok(Vec::new())),
+            h_releases.join().unwrap_or(Ok(Vec::new())),
+        )
+    });
+
+    let mixes = mixes_res.unwrap_or_default();
+    let mut fresh = cf_res.unwrap_or_default();
+    let quick = listens_res.unwrap_or_default();
+    let artists = artists_res.unwrap_or_default();
+    let albums = releases_res.unwrap_or_default();
+
+    if fresh.is_empty() {
+        for m in &mixes {
+            if m.title.to_ascii_lowercase().contains("exploration") || m.title.to_ascii_lowercase().contains("discover") {
+                fresh.extend(m.tracks.iter().take(15).cloned());
+            }
+        }
+    }
+
+    let err = if mixes.is_empty() && fresh.is_empty() && quick.is_empty() && artists.is_empty() {
+        Some("No ListenBrainz discovery data available yet for this account.".to_string())
+    } else {
+        None
+    };
+
+    DiscoveryFeed {
+        provider: "listenbrainz".to_string(),
+        username: user,
+        mixes,
+        fresh_finds: fresh,
+        quick_picks: quick,
+        artists,
+        albums,
+        error: err,
+    }
+}
+
+// ========================= LAST.FM =========================
+
+fn lfm_get(params: &[(&str, &str)]) -> Result<Value, String> {
+    let qs: String = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let url = format!("https://ws.audioscrobbler.com/2.0/?{qs}&format=json");
+    http_agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("Last.fm request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Invalid Last.fm JSON: {e}"))
+}
+
+fn lfm_best_image(v: &Value) -> Option<String> {
+    let arr = v.get("image").and_then(|x| x.as_array())?;
+    for size in ["extralarge", "large", "medium"] {
+        if let Some(u) = arr
+            .iter()
+            .find(|img| img.get("size").and_then(|s| s.as_str()) == Some(size))
+            .and_then(|img| img.get("#text").and_then(|t| t.as_str()))
+            .filter(|u| u.starts_with("http") && !u.contains("2a96cbd8b46e442fc41c2b86b821562f"))
+        {
+            return Some(u.to_string());
+        }
+    }
+    None
+}
+
+fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
+    let user = db.get_setting("lastfm_username").ok().flatten().unwrap_or_default().trim().to_string();
+    let api_key = db.get_setting("lastfm_api_key").ok().flatten().unwrap_or_default().trim().to_string();
+    if user.is_empty() || api_key.is_empty() {
+        return DiscoveryFeed::empty("lastfm", &user, Some("Connect Last.fm in Accounts to load scrobble discovery.".to_string()));
+    }
+
+    let (recent_res, top_tracks_res, top_artists_res, top_albums_res) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| lfm_get(&[("method", "user.getRecentTracks"), ("user", &user), ("api_key", &api_key), ("limit", "100"), ("extended", "1")]));
+        let h2 = s.spawn(|| lfm_get(&[("method", "user.getTopTracks"), ("user", &user), ("api_key", &api_key), ("period", "1month"), ("limit", "40")]));
+        let h3 = s.spawn(|| lfm_get(&[("method", "user.getTopArtists"), ("user", &user), ("api_key", &api_key), ("period", "1month"), ("limit", "20")]));
+        let h4 = s.spawn(|| lfm_get(&[("method", "user.getTopAlbums"), ("user", &user), ("api_key", &api_key), ("period", "1month"), ("limit", "20")]));
+        (
+            h1.join().unwrap_or_else(|_| Err("join".into())),
+            h2.join().unwrap_or_else(|_| Err("join".into())),
+            h3.join().unwrap_or_else(|_| Err("join".into())),
+            h4.join().unwrap_or_else(|_| Err("join".into())),
+        )
+    });
+
+    let mut heard_keys = HashSet::new();
+    let mut quick_counts: HashMap<String, (usize, DiscoveryTrack)> = HashMap::new();
+    if let Ok(val) = recent_res {
+        if let Some(arr) = val.pointer("/recenttracks/track").and_then(|v| v.as_array()) {
+            for (idx, t) in arr.iter().enumerate() {
+                if t.pointer("/@attr/nowplaying").and_then(|v| v.as_str()) == Some("true") {
+                    continue;
+                }
+                let title = t.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = t.pointer("/artist/name").or_else(|| t.pointer("/artist/#text")).and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() || artist.is_empty() { continue; }
+                let key = norm_key(artist, title);
+                heard_keys.insert(key.clone());
+                let album = t.pointer("/album/#text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let art = lfm_best_image(t);
+                let e = quick_counts.entry(key).or_insert_with(|| {
+                    (0, DiscoveryTrack {
+                        id: format!("lfm:qp:{idx}"),
+                        title: title.to_string(),
+                        artist: artist.to_string(),
+                        album,
+                        duration_ms: 0,
+                        artwork_url: art,
+                        video_id: None,
+                        source_provider: "lastfm".to_string(),
+                    })
+                });
+                e.0 += 1;
+            }
+        }
+    }
+    let mut quick_ranked: Vec<(usize, DiscoveryTrack)> = quick_counts.into_values().collect();
+    quick_ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    let quick_picks: Vec<DiscoveryTrack> = quick_ranked.into_iter().take(12).map(|(_, t)| t).collect();
+
+    let mut top_tracks = Vec::new();
+    if let Ok(val) = top_tracks_res {
+        if let Some(arr) = val.pointer("/toptracks/track").and_then(|v| v.as_array()) {
+            for (idx, t) in arr.iter().enumerate() {
+                let title = t.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = t.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() || artist.is_empty() { continue; }
+                let dur = t.get("duration").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) * 1000;
+                top_tracks.push(DiscoveryTrack {
+                    id: format!("lfm:top:{idx}"),
+                    title: title.to_string(),
+                    artist: artist.to_string(),
+                    album: String::new(),
+                    duration_ms: dur,
+                    artwork_url: lfm_best_image(t),
+                    video_id: None,
+                    source_provider: "lastfm".to_string(),
+                });
+            }
+        }
+    }
+
+    let mut artists = Vec::new();
+    if let Ok(val) = top_artists_res {
+        if let Some(arr) = val.pointer("/topartists/artist").and_then(|v| v.as_array()) {
+            for a in arr {
+                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if name.is_empty() { continue; }
+                let plays = a.get("playcount").and_then(|v| v.as_str()).unwrap_or("0");
+                artists.push(DiscoveryArtist {
+                    name: name.to_string(),
+                    subtitle: format!("{plays} scrobbles"),
+                    artwork_url: lfm_best_image(a),
+                });
+            }
+        }
+    }
+
+    let mut albums = Vec::new();
+    if let Ok(val) = top_albums_res {
+        if let Some(arr) = val.pointer("/topalbums/album").and_then(|v| v.as_array()) {
+            for al in arr {
+                let title = al.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = al.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() { continue; }
+                albums.push(DiscoveryAlbum {
+                    title: title.to_string(),
+                    artist: artist.to_string(),
+                    artwork_url: lfm_best_image(al),
+                    year: None,
+                });
+            }
+        }
+    }
+
+    // Fresh Finds via track.getSimilar on top 4 distinct-artist seeds
+    let mut seeds = Vec::new();
+    let mut seen_seed_artist = HashSet::new();
+    for t in top_tracks.iter().chain(quick_picks.iter()) {
+        let ak = t.artist.to_ascii_lowercase();
+        if seen_seed_artist.insert(ak) {
+            seeds.push((t.artist.clone(), t.title.clone()));
+            if seeds.len() >= 4 { break; }
+        }
+    }
+
+    let mut fresh_finds = Vec::new();
+    let mut seen_fresh = heard_keys;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = seeds
+            .iter()
+            .map(|(artist, title)| {
+                let ak = api_key.clone();
+                let a = artist.clone();
+                let t = title.clone();
+                s.spawn(move || {
+                    lfm_get(&[("method", "track.getSimilar"), ("artist", &a), ("track", &t), ("autocorrect", "1"), ("limit", "20"), ("api_key", &ak)])
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok(Ok(val)) = h.join() {
+                if let Some(arr) = val.pointer("/similartracks/track").and_then(|v| v.as_array()) {
+                    for (idx, tr) in arr.iter().enumerate() {
+                        let title = tr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let artist = tr.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if title.is_empty() || artist.is_empty() { continue; }
+                        let key = norm_key(artist, title);
+                        if !seen_fresh.insert(key) { continue; }
+                        fresh_finds.push(DiscoveryTrack {
+                            id: format!("lfm:sim:{idx}:{}", fresh_finds.len()),
+                            title: title.to_string(),
+                            artist: artist.to_string(),
+                            album: String::new(),
+                            duration_ms: 0,
+                            artwork_url: lfm_best_image(tr),
+                            video_id: None,
+                            source_provider: "lastfm".to_string(),
+                        });
+                        if fresh_finds.len() >= 25 { break; }
+                    }
+                }
+            }
+        }
+    });
+
+    let mut mixes = Vec::new();
+    if !top_tracks.is_empty() {
+        mixes.push(DiscoveryShelf {
+            id: "lfm_top_month".to_string(),
+            title: "Last.fm Top Tracks".to_string(),
+            subtitle: format!("Most scrobbled by {user} this month"),
+            artwork_url: top_tracks.iter().find_map(|t| t.artwork_url.clone()),
+            tracks: top_tracks.into_iter().take(25).collect(),
+        });
+    }
+    if !fresh_finds.is_empty() {
+        mixes.push(DiscoveryShelf {
+            id: "lfm_fresh_finds".to_string(),
+            title: "Similar to Your Rotation".to_string(),
+            subtitle: "Tracks matched from your Last.fm taste".to_string(),
+            artwork_url: fresh_finds.iter().find_map(|t| t.artwork_url.clone()),
+            tracks: fresh_finds.iter().take(20).cloned().collect(),
+        });
+    }
+
+    let err = if mixes.is_empty() && quick_picks.is_empty() && artists.is_empty() {
+        Some("No Last.fm scrobbles found for this account yet.".to_string())
+    } else {
+        None
+    };
+
+    DiscoveryFeed {
+        provider: "lastfm".to_string(),
+        username: user,
+        mixes,
+        fresh_finds,
+        quick_picks,
+        artists,
+        albums,
+        error: err,
+    }
+}
+
+// ========================= YOUTUBE MUSIC =========================
+
+fn parse_cookie_map(raw: &str) -> (String, HashMap<String, String>) {
+    let mut map = HashMap::new();
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                map.insert(k, s.to_string());
+            }
+        }
+    } else if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(raw) {
+        for item in arr {
+            if let (Some(k), Some(v)) = (item.get("name").and_then(|x| x.as_str()), item.get("value").and_then(|x| x.as_str())) {
+                map.insert(k.to_string(), v.to_string());
+            }
+        }
+    } else {
+        for part in raw.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    let header = map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+    (header, map)
+}
+
+fn build_sapisid_auth(cookies: &HashMap<String, String>) -> Option<String> {
+    let origin = "https://music.youtube.com";
+    let ts = chrono::Utc::now().timestamp();
+    let sapisid = cookies
+        .get("SAPISID")
+        .or_else(|| cookies.get("__Secure-3PAPISID"))
+        .or_else(|| cookies.get("__Secure-1PAPISID"))?;
+    let mut parts = vec![format!("SAPISIDHASH {ts}_{}", sha1_hex(format!("{ts} {sapisid} {origin}").as_bytes()))];
+    if let Some(p1) = cookies.get("__Secure-1PAPISID") {
+        parts.push(format!("SAPISID1PHASH {ts}_{}", sha1_hex(format!("{ts} {p1} {origin}").as_bytes())));
+    }
+    if let Some(p3) = cookies.get("__Secure-3PAPISID") {
+        parts.push(format!("SAPISID3PHASH {ts}_{}", sha1_hex(format!("{ts} {p3} {origin}").as_bytes())));
+    }
+    Some(parts.join(" "))
+}
+
+fn upscale_ytm_thumb(url: &str) -> String {
+    if let Some(idx) = url.find("=w") {
+        format!("{}=w544-h544-l90-rj", &url[..idx])
+    } else {
+        url.to_string()
+    }
+}
+
+fn extract_ytm_text(v: &Value) -> String {
+    if let Some(runs) = v.get("runs").and_then(|r| r.as_array()) {
+        return runs.iter().filter_map(|r| r.get("text").and_then(|t| t.as_str())).collect::<String>().trim().to_string();
+    }
+    v.get("simpleText").and_then(|s| s.as_str()).unwrap_or("").trim().to_string()
+}
+
+fn extract_ytm_thumb(v: &Value) -> Option<String> {
+    let thumbs = v
+        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+        .or_else(|| v.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"))
+        .or_else(|| v.pointer("/thumbnail/thumbnails"))
+        .and_then(|t| t.as_array())?;
+    thumbs
+        .last()
+        .and_then(|t| t.get("url").and_then(|u| u.as_str()))
+        .map(upscale_ytm_thumb)
+}
+
+fn parse_ytm_track_node(node: &Value) -> Option<DiscoveryTrack> {
+    if let Some(r) = node.get("musicResponsiveListItemRenderer") {
+        let vid = r
+            .pointer("/playlistItemData/videoId")
+            .or_else(|| r.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId"))
+            .and_then(|v| v.as_str())?
+            .trim();
+        if vid.len() != 11 { return None; }
+        let cols = r.get("flexColumns").and_then(|c| c.as_array())?;
+        let title = cols
+            .first()
+            .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
+            .map(extract_ytm_text)
+            .unwrap_or_default();
+        if title.is_empty() { return None; }
+        let sub_runs = cols
+            .get(1)
+            .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs"))
+            .and_then(|a| a.as_array());
+        let mut artist = String::new();
+        let mut album = String::new();
+        if let Some(runs) = sub_runs {
+            let parts: Vec<String> = runs
+                .iter()
+                .filter_map(|run| run.get("text").and_then(|t| t.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != "•" && s != "·" && s != "Song" && s != "Video")
+                .collect();
+            if let Some(a) = parts.first() { artist = a.clone(); }
+            if let Some(al) = parts.get(1) {
+                if !al.contains("plays") && !al.contains(':') { album = al.clone(); }
+            }
+        }
+        return Some(DiscoveryTrack {
+            id: format!("ytm:{vid}"),
+            title,
+            artist: if artist.is_empty() { "YouTube Music".to_string() } else { artist },
+            album,
+            duration_ms: 0,
+            artwork_url: extract_ytm_thumb(r),
+            video_id: Some(vid.to_string()),
+            source_provider: "youtube".to_string(),
+        });
+    }
+    if let Some(r) = node.get("musicTwoRowItemRenderer") {
+        let vid = r
+            .pointer("/navigationEndpoint/watchEndpoint/videoId")
+            .or_else(|| r.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId"))
+            .and_then(|v| v.as_str())?
+            .trim();
+        if vid.len() != 11 { return None; }
+        let title = r.get("title").map(extract_ytm_text).unwrap_or_default();
+        if title.is_empty() { return None; }
+        let sub = r.get("subtitle").map(extract_ytm_text).unwrap_or_default();
+        let artist = sub.split('•').next().unwrap_or("YouTube Music").trim().to_string();
+        return Some(DiscoveryTrack {
+            id: format!("ytm:{vid}"),
+            title,
+            artist: if artist.is_empty() { "YouTube Music".to_string() } else { artist },
+            album: String::new(),
+            duration_ms: 0,
+            artwork_url: extract_ytm_thumb(r),
+            video_id: Some(vid.to_string()),
+            source_provider: "youtube".to_string(),
+        });
+    }
+    None
+}
+
+fn walk_ytm_shelves(node: &Value, shelves: &mut Vec<DiscoveryShelf>, tracks_out: &mut Vec<DiscoveryTrack>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(carousel) = map.get("musicCarouselShelfRenderer") {
+                let title = carousel
+                    .pointer("/header/musicCarouselShelfBasicHeaderRenderer/title")
+                    .map(extract_ytm_text)
+                    .unwrap_or_default();
+                let mut shelf_tracks = Vec::new();
+                if let Some(contents) = carousel.get("contents").and_then(|c| c.as_array()) {
+                    for item in contents {
+                        if let Some(t) = parse_ytm_track_node(item) {
+                            shelf_tracks.push(t);
+                        }
+                    }
+                }
+                if !title.is_empty() && !shelf_tracks.is_empty() {
+                    let cover = shelf_tracks.iter().find_map(|t| t.artwork_url.clone());
+                    shelves.push(DiscoveryShelf {
+                        id: format!("ytm_shelf_{}", shelves.len()),
+                        title,
+                        subtitle: "YouTube Music".to_string(),
+                        artwork_url: cover,
+                        tracks: shelf_tracks,
+                    });
+                    return;
+                }
+            }
+            if let Some(t) = parse_ytm_track_node(node) {
+                tracks_out.push(t);
+                return;
+            }
+            for v in map.values() {
+                walk_ytm_shelves(v, shelves, tracks_out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                walk_ytm_shelves(v, shelves, tracks_out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ytm_browse(
+    browse_id: &str,
+    cookie_header: &str,
+    auth: &str,
+    visitor_data: &str,
+    client_ver: &str,
+) -> Result<Value, String> {
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": client_ver,
+                "hl": "en",
+                "gl": "US",
+                "visitorData": visitor_data
+            }
+        },
+        "browseId": browse_id
+    });
+    let mut req = browser_agent()
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .set("Content-Type", "application/json")
+        .set("Origin", "https://music.youtube.com")
+        .set("Referer", "https://music.youtube.com/")
+        .set("X-Origin", "https://music.youtube.com")
+        .set("X-YouTube-Client-Name", "67")
+        .set("X-YouTube-Client-Version", client_ver)
+        .set("X-Goog-AuthUser", "0")
+        .set("Authorization", auth)
+        .set("Cookie", cookie_header);
+    if !visitor_data.is_empty() {
+        req = req.set("X-Goog-Visitor-Id", visitor_data);
+    }
+    req.send_json(body)
+        .map_err(|e| format!("YouTube Music browse error: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Invalid YouTube Music JSON: {e}"))
+}
+
+fn fetch_ytm(db: &LibraryDb) -> DiscoveryFeed {
+    let cookies_raw = db.get_setting("ytm_cookies_json").ok().flatten().unwrap_or_default();
+    let username = db.get_setting("ytm_username").ok().flatten().unwrap_or_else(|| "YouTube Music".to_string());
+    let visitor = db.get_setting("ytm_visitor_data").ok().flatten().unwrap_or_default();
+    let client_ver = db
+        .get_setting("ytm_client_version")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| YTM_CLIENT_VERSION.to_string());
+    if cookies_raw.trim().is_empty() {
+        return DiscoveryFeed::empty("youtube", "", Some("Sign in to YouTube Music to load your mixes and Quick Picks.".to_string()));
+    }
+    let (cookie_header, cookie_map) = parse_cookie_map(&cookies_raw);
+    let Some(auth) = build_sapisid_auth(&cookie_map) else {
+        return DiscoveryFeed::empty("youtube", &username, Some("YouTube Music session is missing SAPISID — please sign in again.".to_string()));
+    };
+
+    let (home_res, liked_res) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| ytm_browse("FEmusic_home", &cookie_header, &auth, &visitor, &client_ver));
+        let h2 = s.spawn(|| ytm_browse("VLLM", &cookie_header, &auth, &visitor, &client_ver));
+        (
+            h1.join().unwrap_or_else(|_| Err("join".into())),
+            h2.join().unwrap_or_else(|_| Err("join".into())),
+        )
+    });
+
+    let mut mixes = Vec::new();
+    let mut loose_home = Vec::new();
+    if let Ok(home) = home_res {
+        walk_ytm_shelves(&home, &mut mixes, &mut loose_home);
+    }
+    let mut liked_shelves = Vec::new();
+    let mut liked_tracks = Vec::new();
+    if let Ok(liked) = liked_res {
+        walk_ytm_shelves(&liked, &mut liked_shelves, &mut liked_tracks);
+    }
+    if !liked_tracks.is_empty() {
+        let cover = liked_tracks.iter().find_map(|t| t.artwork_url.clone());
+        mixes.push(DiscoveryShelf {
+            id: "ytm_liked".to_string(),
+            title: "Your Likes".to_string(),
+            subtitle: format!("{} songs from YouTube Music", liked_tracks.len()),
+            artwork_url: cover,
+            tracks: liked_tracks.iter().take(25).cloned().collect(),
+        });
+    }
+
+    let quick_picks: Vec<DiscoveryTrack> = mixes
+        .iter()
+        .find(|m| m.title.to_ascii_lowercase().contains("quick pick"))
+        .map(|m| m.tracks.iter().take(12).cloned().collect())
+        .unwrap_or_else(|| loose_home.iter().take(12).cloned().collect());
+    let fresh_finds: Vec<DiscoveryTrack> = mixes
+        .iter()
+        .flat_map(|m| m.tracks.iter().take(5).cloned())
+        .take(24)
+        .collect();
+
+    let err = if mixes.is_empty() && quick_picks.is_empty() {
+        Some("YouTube Music returned no shelves — your Google session may have expired.".to_string())
+    } else {
+        None
+    };
+
+    DiscoveryFeed {
+        provider: "youtube".to_string(),
+        username,
+        mixes,
+        fresh_finds,
+        quick_picks,
+        artists: Vec::new(),
+        albums: Vec::new(),
+        error: err,
+    }
+}
+
+// ========================= SPOTIFY =========================
+
+fn spotify_mint_token_direct(sp_dc: &str) -> Option<String> {
+    let resp = browser_agent()
+        .get("https://open.spotify.com/get_access_token?reason=transport&productType=web_player")
+        .set("Cookie", &format!("sp_dc={sp_dc}"))
+        .set("Accept", "application/json")
+        .set("App-Platform", "WebPlayer")
+        .call()
+        .ok()?;
+    let val: Value = resp.into_json().ok()?;
+    if val.get("isAnonymous").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    val.get("accessToken").and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn spotify_pathfinder(
+    op_name: &str,
+    sha256: &str,
+    variables: Value,
+    access_token: &str,
+    client_token: &str,
+) -> Result<Value, String> {
+    let body = json!({
+        "variables": variables,
+        "operationName": op_name,
+        "extensions": {
+            "persistedQuery": {
+                "version": 1,
+                "sha256Hash": sha256
+            }
+        }
+    });
+    let mut req = browser_agent()
+        .post("https://api-partner.spotify.com/pathfinder/v2/query")
+        .set("Authorization", &format!("Bearer {access_token}"))
+        .set("App-Platform", "WebPlayer")
+        .set("Origin", "https://open.spotify.com")
+        .set("Referer", "https://open.spotify.com/")
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json");
+    if !client_token.is_empty() {
+        req = req.set("client-token", client_token);
+    }
+    req.send_json(body)
+        .map_err(|e| format!("Spotify Pathfinder {op_name} failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Invalid Spotify Pathfinder JSON: {e}"))
+}
+
+fn fetch_spotify(
+    db: &LibraryDb,
+    access_token_arg: Option<&str>,
+    client_token_arg: Option<&str>,
+    hashes_arg: Option<&Value>,
+) -> DiscoveryFeed {
+    let sp_dc = db.get_setting("spotify_cookie").ok().flatten().unwrap_or_default().trim().to_string();
+    let username = db.get_setting("spotify_username").ok().flatten().unwrap_or_else(|| "Spotify".to_string());
+    if sp_dc.is_empty() && access_token_arg.unwrap_or("").is_empty() {
+        return DiscoveryFeed::empty("spotify", "", Some("Connect Spotify (sp_dc cookie) in Accounts to load Mixed for You.".to_string()));
+    }
+
+    let cached_tokens: Value = db
+        .get_setting("spotify_web_tokens_v1")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+
+    let access_token = access_token_arg
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| cached_tokens.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .or_else(|| spotify_mint_token_direct(&sp_dc))
+        .unwrap_or_default();
+    let client_token = client_token_arg
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| cached_tokens.get("clientToken").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default();
+
+    if access_token.is_empty() {
+        return DiscoveryFeed::empty(
+            "spotify",
+            &username,
+            Some("Refreshing Spotify session token — pull to refresh in a moment or re-paste your sp_dc cookie.".to_string()),
+        );
+    }
+
+    let hash_for = |name: &str, default: &str| -> String {
+        hashes_arg
+            .and_then(|h| h.get(name))
+            .or_else(|| cached_tokens.pointer(&format!("/queryHashes/{name}")))
+            .and_then(|v| v.as_str())
+            .filter(|s| s.len() == 64)
+            .unwrap_or(default)
+            .to_string()
+    };
+
+    let home_hash = hash_for("home", SPOTIFY_HOME_HASH);
+    let pl_hash = hash_for("fetchPlaylist", SPOTIFY_PLAYLIST_HASH);
+    let lib_hash = hash_for("fetchLibraryTracks", SPOTIFY_LIBRARY_HASH);
+
+    let mut mixes = Vec::new();
+    let mut quick_picks = Vec::new();
+
+    if let Ok(home_val) = spotify_pathfinder(
+        "home",
+        &home_hash,
+        json!({
+            "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            "timeZone": "UTC",
+            "sp_t": "",
+            "facet": "",
+            "sectionItemsLimit": 20,
+            "includeHomeChapterVideoCards": false,
+            "includeEpisodeContentRatingsV2": false
+        }),
+        &access_token,
+        &client_token,
+    ) {
+        let mut playlists: Vec<(u8, String, String, String, Option<String>)> = Vec::new();
+        let mut seen_uri = HashSet::new();
+        if let Some(sections) = home_val.pointer("/data/home/sectionContainer/sections/items").and_then(|v| v.as_array()) {
+            for sec in sections {
+                if let Some(items) = sec.pointer("/sectionItems/items").and_then(|v| v.as_array()) {
+                    for item in items {
+                        let Some(data) = item.pointer("/content/data") else { continue };
+                        if data.get("__typename").and_then(|v| v.as_str()) != Some("Playlist") {
+                            continue;
+                        }
+                        let uri = data.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                        let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if uri.is_empty() || name.is_empty() || !seen_uri.insert(uri.to_string()) {
+                            continue;
+                        }
+                        let owner = data.pointer("/ownerV2/data/name").and_then(|v| v.as_str()).unwrap_or("");
+                        let is_personal = uri.starts_with("spotify:playlist:37i9dQZEVX") || uri.starts_with("spotify:playlist:37i9dQZF1E");
+                        if !is_personal && owner != "Spotify" {
+                            continue;
+                        }
+                        let art = data
+                            .pointer("/images/items/0/sources/0/url")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        let desc = data.get("description").and_then(|v| v.as_str()).unwrap_or("Spotify Mix").to_string();
+                        playlists.push((if is_personal { 0 } else { 1 }, uri.to_string(), name.to_string(), desc, art));
+                    }
+                }
+            }
+        }
+        playlists.sort_by_key(|p| p.0);
+        playlists.truncate(5);
+
+        for (_, uri, name, desc, cover) in playlists {
+            if let Ok(pval) = spotify_pathfinder(
+                "fetchPlaylist",
+                &pl_hash,
+                json!({
+                    "uri": uri,
+                    "offset": 0,
+                    "limit": 25,
+                    "enableWatchFeedEntrypoint": false,
+                    "includeEpisodeContentRatingsV2": false
+                }),
+                &access_token,
+                &client_token,
+            ) {
+                let mut tracks = Vec::new();
+                if let Some(items) = pval.pointer("/data/playlistV2/content/items").and_then(|v| v.as_array()) {
+                    for (idx, it) in items.iter().take(25).enumerate() {
+                        let Some(td) = it.pointer("/itemV2/data") else { continue };
+                        let title = td.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let artist = td
+                            .pointer("/artists/items/0/profile/name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if title.is_empty() || artist.is_empty() { continue; }
+                        let album = td.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let art = td
+                            .pointer("/albumOfTrack/coverArt/sources/0/url")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        let dur = td.pointer("/trackDuration/totalMilliseconds").and_then(|v| v.as_i64()).unwrap_or(0);
+                        tracks.push(DiscoveryTrack {
+                            id: format!("sp:{uri}:{idx}"),
+                            title: title.to_string(),
+                            artist: artist.to_string(),
+                            album,
+                            duration_ms: dur,
+                            artwork_url: art,
+                            video_id: None,
+                            source_provider: "spotify".to_string(),
+                        });
+                    }
+                }
+                if !tracks.is_empty() {
+                    if quick_picks.is_empty() {
+                        quick_picks.extend(tracks.iter().take(10).cloned());
+                    }
+                    mixes.push(DiscoveryShelf {
+                        id: uri,
+                        title: name,
+                        subtitle: desc,
+                        artwork_url: cover.or_else(|| tracks.iter().find_map(|t| t.artwork_url.clone())),
+                        tracks,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Ok(lib_val) = spotify_pathfinder(
+        "fetchLibraryTracks",
+        &lib_hash,
+        json!({ "offset": 0, "limit": 30 }),
+        &access_token,
+        &client_token,
+    ) {
+        let mut liked = Vec::new();
+        if let Some(items) = lib_val.pointer("/data/me/library/tracks/items").and_then(|v| v.as_array()) {
+            for (idx, it) in items.iter().enumerate() {
+                let Some(td) = it.pointer("/track/data") else { continue };
+                let title = td.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = td.pointer("/artists/items/0/profile/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() || artist.is_empty() { continue; }
+                let album = td.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let art = td.pointer("/albumOfTrack/coverArt/sources/0/url").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let dur = td.pointer("/duration/totalMilliseconds").and_then(|v| v.as_i64()).unwrap_or(0);
+                liked.push(DiscoveryTrack {
+                    id: format!("sp:liked:{idx}"),
+                    title: title.to_string(),
+                    artist: artist.to_string(),
+                    album,
+                    duration_ms: dur,
+                    artwork_url: art,
+                    video_id: None,
+                    source_provider: "spotify".to_string(),
+                });
+            }
+        }
+        if !liked.is_empty() {
+            if quick_picks.is_empty() {
+                quick_picks.extend(liked.iter().take(10).cloned());
+            }
+            mixes.push(DiscoveryShelf {
+                id: "spotify_liked".to_string(),
+                title: "Spotify Liked Songs".to_string(),
+                subtitle: "Synced from your Spotify library".to_string(),
+                artwork_url: liked.iter().find_map(|t| t.artwork_url.clone()),
+                tracks: liked,
+            });
+        }
+    }
+
+    let fresh_finds: Vec<DiscoveryTrack> = mixes
+        .iter()
+        .flat_map(|m| m.tracks.iter().take(5).cloned())
+        .take(20)
+        .collect();
+    let err = if mixes.is_empty() && quick_picks.is_empty() {
+        Some("Spotify Web Player returned no shelves — refresh your sp_dc session cookie in Accounts.".to_string())
+    } else {
+        None
+    };
+
+    DiscoveryFeed {
+        provider: "spotify".to_string(),
+        username,
+        mixes,
+        fresh_finds,
+        quick_picks,
+        artists: Vec::new(),
+        albums: Vec::new(),
+        error: err,
+    }
+}

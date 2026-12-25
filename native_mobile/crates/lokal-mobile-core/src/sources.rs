@@ -41,7 +41,7 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-fn sha1_hex(data: &[u8]) -> String {
+pub(crate) fn sha1_hex(data: &[u8]) -> String {
     let mut h0: u32 = 0x6745_2301;
     let mut h1: u32 = 0xEFCD_AB89;
     let mut h2: u32 = 0x98BA_DCFE;
@@ -2479,22 +2479,50 @@ fn extract_xml_hrefs(xml: &str) -> Vec<String> {
 
 // --- Internet Radio (1:1 Flutter RadioBrowser) ---
 
+static RADIO_FAST_MIRROR: OnceLock<Mutex<usize>> = OnceLock::new();
+static RADIO_SEARCH_CACHE: OnceLock<Mutex<HashMap<String, (std::time::Instant, Vec<RadioStation>)>>> = OnceLock::new();
+static RADIO_NOW_PLAYING_CACHE: OnceLock<Mutex<HashMap<String, (std::time::Instant, Option<RadioNowPlaying>)>>> = OnceLock::new();
+static RADIO_ART_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioNowPlaying {
+    pub artist: String,
+    pub title: String,
+    pub display: String,
+    pub artwork_url: Option<String>,
+}
+
+fn fast_radio_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(6))
+        .timeout_write(Duration::from_secs(4))
+        .user_agent("Lokal-Stations/10.0")
+        .build()
+}
+
 fn is_lossless_radio_codec(codec: &str) -> bool {
     matches!(codec.trim().to_ascii_uppercase().as_str(), "FLAC" | "ALAC" | "WAV" | "PCM")
 }
 
 fn fetch_radio_mirror(query_string: &str) -> Result<Vec<Value>, String> {
+    let mirror_lock = RADIO_FAST_MIRROR.get_or_init(|| Mutex::new(0));
+    let start_idx = *mirror_lock.lock() % RADIO_BROWSER_MIRRORS.len();
     let mut last_err = String::from("All Radio Browser mirrors failed.");
-    for mirror in RADIO_BROWSER_MIRRORS {
+    for step in 0..RADIO_BROWSER_MIRRORS.len() {
+        let idx = (start_idx + step) % RADIO_BROWSER_MIRRORS.len();
+        let mirror = RADIO_BROWSER_MIRRORS[idx];
         let url = format!("{mirror}?{query_string}");
-        match agent()
+        match fast_radio_agent()
             .get(&url)
             .set("Accept", "application/json")
-            .set("User-Agent", "Lokal-Stations/1.0")
             .call()
         {
             Ok(resp) => match resp.into_json::<Vec<Value>>() {
-                Ok(arr) => return Ok(arr),
+                Ok(arr) => {
+                    *mirror_lock.lock() = idx;
+                    return Ok(arr);
+                }
                 Err(e) => last_err = format!("Invalid radio JSON: {e}"),
             },
             Err(e) => last_err = format!("Radio mirror error: {e}"),
@@ -2591,6 +2619,22 @@ pub fn radio_search_filtered(
 ) -> Result<Vec<RadioStation>, String> {
     let safe_limit = limit.clamp(1, 80);
     let safe_offset = offset.min(20_000);
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}|{}",
+        query.trim().to_ascii_lowercase(),
+        country_code.trim().to_ascii_uppercase(),
+        tag.trim().to_ascii_lowercase(),
+        safe_offset,
+        safe_limit,
+        lossless_only
+    );
+    let cache_lock = RADIO_SEARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((ts, cached)) = cache_lock.lock().get(&cache_key) {
+        if ts.elapsed() < Duration::from_secs(300) {
+            return Ok(cached.clone());
+        }
+    }
+
     let mut params = vec![
         "hidebroken=true".to_string(),
         "order=clickcount".to_string(),
@@ -2618,20 +2662,305 @@ pub fn radio_search_filtered(
     } else {
         format!("bitrateMin={RADIO_MIN_LOSSY_KBPS}")
     });
-    let mut collected: Vec<RadioStation> = fetch_radio_mirror(&primary_params.join("&"))?
-        .iter()
-        .filter_map(parse_radio_station)
-        .collect();
+    let primary_qs = primary_params.join("&");
 
-    if safe_offset == 0 && !lossless_only {
+    let mut collected: Vec<RadioStation> = if safe_offset == 0 && !lossless_only {
         let mut flac_params = params;
         flac_params.push("limit=25".to_string());
         flac_params.push("codec=FLAC".to_string());
-        if let Ok(extra) = fetch_radio_mirror(&flac_params.join("&")) {
-            collected.extend(extra.iter().filter_map(parse_radio_station));
+        let flac_qs = flac_params.join("&");
+        let (p_res, f_res) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| fetch_radio_mirror(&primary_qs));
+            let h2 = s.spawn(|| fetch_radio_mirror(&flac_qs));
+            (h1.join().unwrap_or(Err("join".into())), h2.join().unwrap_or(Err("join".into())))
+        });
+        let mut list: Vec<RadioStation> = p_res?.iter().filter_map(parse_radio_station).collect();
+        if let Ok(extra) = f_res {
+            list.extend(extra.iter().filter_map(parse_radio_station));
+        }
+        list
+    } else {
+        fetch_radio_mirror(&primary_qs)?
+            .iter()
+            .filter_map(parse_radio_station)
+            .collect()
+    };
+
+    let merged = merge_and_sort_radio_stations(collected.drain(..).collect(), lossless_only);
+    let mut g = cache_lock.lock();
+    if g.len() > 64 {
+        g.clear();
+    }
+    g.insert(cache_key, (std::time::Instant::now(), merged.clone()));
+    Ok(merged)
+}
+
+fn radio_norm(s: &str) -> String {
+    s.to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn split_radio_artist_title(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    for sep in [" - ", " — ", " – ", " / "] {
+        if let Some((a, t)) = trimmed.split_once(sep) {
+            let a = a.trim();
+            let t = t.trim();
+            if !a.is_empty() && !t.is_empty() {
+                return (a.to_string(), t.to_string());
+            }
         }
     }
-    Ok(merge_and_sort_radio_stations(collected, lossless_only))
+    (String::new(), trimmed.to_string())
+}
+
+fn lookup_itunes_song_cover(artist: &str, title: &str) -> Option<String> {
+    let na = radio_norm(artist);
+    let nt = radio_norm(title);
+    if na.is_empty() || nt.is_empty() {
+        return None;
+    }
+    let key = format!("{na}|{nt}");
+    let art_cache = RADIO_ART_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = art_cache.lock().get(&key) {
+        return hit.clone();
+    }
+    let term = percent_encode(&format!("{artist} {title}"));
+    let url = format!("https://itunes.apple.com/search?term={term}&media=music&entity=song&limit=5");
+    let resolved = fast_radio_agent()
+        .get(&url)
+        .call()
+        .ok()
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|val| {
+            let arr = val.get("results")?.as_array()?;
+            for item in arr {
+                let ra = radio_norm(item.get("artistName")?.as_str()?);
+                let rt = radio_norm(item.get("trackName")?.as_str()?);
+                if (ra == na || ra.contains(&na) || na.contains(&ra))
+                    && (rt == nt || rt.contains(&nt) || nt.contains(&rt))
+                {
+                    if let Some(u) = item.get("artworkUrl100").and_then(|v| v.as_str()) {
+                        return Some(u.replace("100x100bb.", "600x600bb.").replace("100x100bb-", "600x600bb-"));
+                    }
+                }
+            }
+            None
+        });
+    let mut g = art_cache.lock();
+    if g.len() > 200 {
+        g.clear();
+    }
+    g.insert(key, resolved.clone());
+    resolved
+}
+
+fn extract_origin_and_path(url: &str) -> Option<(String, String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let host = authority.split(':').next().unwrap_or(authority).to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+    {
+        return None;
+    }
+    Some((format!("{scheme}://{authority}"), host, path.to_string()))
+}
+
+pub fn radio_now_playing(station_url: &str, icy_title: Option<&str>) -> Option<RadioNowPlaying> {
+    let icy_clean = icy_title.map(|s| s.trim()).filter(|s| !s.is_empty());
+
+    // Fast path: if live ICY metadata gave us "Artist - Title", immediately enrich with iTunes 600x600 art
+    if let Some(icy) = icy_clean {
+        let (artist, title) = split_radio_artist_title(icy);
+        let art = if !artist.is_empty() && !title.is_empty() {
+            lookup_itunes_song_cover(&artist, &title)
+        } else {
+            None
+        };
+        if !title.is_empty() {
+            return Some(RadioNowPlaying {
+                display: if !artist.is_empty() { format!("{artist} — {title}") } else { title.clone() },
+                artist,
+                title,
+                artwork_url: art,
+            });
+        }
+    }
+
+    let (origin, host, path) = extract_origin_and_path(station_url)?;
+    let np_cache = RADIO_NOW_PLAYING_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((ts, cached)) = np_cache.lock().get(station_url) {
+        let ttl = if cached.is_some() { Duration::from_secs(45) } else { Duration::from_secs(300) };
+        if ts.elapsed() < ttl {
+            return cached.clone();
+        }
+    }
+
+    let mut found: Option<RadioNowPlaying> = None;
+
+    // 1. Radio Nova infomaniak endpoints
+    if host.contains("nova") || path.to_ascii_lowercase().contains("nova") {
+        if let Ok(resp) = fast_radio_agent().get("https://www.nova.fr/radios-data/www.nova.fr/all.json").call() {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(arr) = val.as_array() {
+                    for entry in arr {
+                        if let Some(ct) = entry.get("currentTrack") {
+                            let t = ct.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                            let a = ct.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim();
+                            if !t.is_empty() {
+                                let img = ct.get("image").and_then(|v| v.as_str()).filter(|s| s.starts_with("http")).map(|s| s.to_string());
+                                found = Some(RadioNowPlaying {
+                                    display: if !a.is_empty() { format!("{a} — {t}") } else { t.to_string() },
+                                    artist: a.to_string(),
+                                    title: t.to_string(),
+                                    artwork_url: img,
+                                });
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Icecast JSON (<origin>/status-json.xsl)
+    if found.is_none() {
+        if let Ok(resp) = fast_radio_agent().get(&format!("{origin}/status-json.xsl")).call() {
+            if let Ok(val) = resp.into_json::<Value>() {
+                let sources: Vec<&Value> = match val.pointer("/icestats/source") {
+                    Some(Value::Array(arr)) => arr.iter().collect(),
+                    Some(obj @ Value::Object(_)) => vec![obj],
+                    _ => vec![],
+                };
+                let mount = path.split('?').next().unwrap_or(&path);
+                let matched = sources
+                    .iter()
+                    .copied()
+                    .find(|s| {
+                        s.get("listenurl")
+                            .and_then(|v| v.as_str())
+                            .map(|u| !mount.is_empty() && u.ends_with(mount))
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| if sources.len() == 1 { Some(sources[0]) } else { None });
+                if let Some(src) = matched {
+                    let raw = src
+                        .get("title")
+                        .or_else(|| src.get("yp_currently_playing"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !raw.is_empty() {
+                        let (a, t) = split_radio_artist_title(raw);
+                        found = Some(RadioNowPlaying {
+                            display: if !a.is_empty() { format!("{a} — {t}") } else { t.clone() },
+                            artist: a,
+                            title: t,
+                            artwork_url: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. AzuraCast API (<origin>/api/nowplaying)
+    if found.is_none() {
+        if let Ok(resp) = fast_radio_agent().get(&format!("{origin}/api/nowplaying")).call() {
+            if let Ok(val) = resp.into_json::<Value>() {
+                let arr: Vec<&Value> = match &val {
+                    Value::Array(a) => a.iter().collect(),
+                    Value::Object(_) => vec![&val],
+                    _ => vec![],
+                };
+                let matched = arr
+                    .iter()
+                    .copied()
+                    .find(|st| {
+                        st.pointer("/station/listen_url")
+                            .and_then(|v| v.as_str())
+                            .map(|u| u.eq_ignore_ascii_case(station_url))
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| if arr.len() == 1 { Some(arr[0]) } else { None });
+                if let Some(st) = matched {
+                    if let Some(song) = st.pointer("/now_playing/song") {
+                        let title = song.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let artist = song.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let text = song.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let (a, t) = if !title.is_empty() {
+                            (artist.to_string(), title.to_string())
+                        } else {
+                            split_radio_artist_title(text)
+                        };
+                        if !t.is_empty() {
+                            let art = song.get("art").and_then(|v| v.as_str()).filter(|s| s.starts_with("http")).map(|s| s.to_string());
+                            found = Some(RadioNowPlaying {
+                                display: if !a.is_empty() { format!("{a} — {t}") } else { t.clone() },
+                                artist: a,
+                                title: t,
+                                artwork_url: art,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. SHOUTcast v2 (<origin>/stats?sid=<sid>&json=1)
+    if found.is_none() {
+        let sid = path
+            .split("/stream/")
+            .nth(1)
+            .and_then(|s| s.split(&['/', '?'][..]).next())
+            .filter(|s| s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty())
+            .unwrap_or("1");
+        if let Ok(resp) = fast_radio_agent().get(&format!("{origin}/stats?sid={sid}&json=1")).call() {
+            if let Ok(val) = resp.into_json::<Value>() {
+                let status = val.get("streamstatus").and_then(|v| v.as_i64()).unwrap_or(1);
+                if status != 0 {
+                    if let Some(raw) = val.get("songtitle").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                        let (a, t) = split_radio_artist_title(raw);
+                        found = Some(RadioNowPlaying {
+                            display: if !a.is_empty() { format!("{a} — {t}") } else { t.clone() },
+                            artist: a,
+                            title: t,
+                            artwork_url: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ref mut np) = found {
+        if np.artwork_url.is_none() && !np.artist.is_empty() && !np.title.is_empty() {
+            np.artwork_url = lookup_itunes_song_cover(&np.artist, &np.title);
+        }
+    }
+
+    let mut g = np_cache.lock();
+    if g.len() > 150 {
+        g.clear();
+    }
+    g.insert(station_url.to_string(), (std::time::Instant::now(), found.clone()));
+    found
 }
 
 pub fn radio_search(query: &str, limit: usize) -> Result<Vec<RadioStation>, String> {

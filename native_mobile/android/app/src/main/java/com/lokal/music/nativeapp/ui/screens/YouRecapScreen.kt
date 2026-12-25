@@ -35,6 +35,7 @@ import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.model.MilestoneRecord
 import com.lokal.music.nativeapp.model.RecapStats
+import com.lokal.music.nativeapp.model.splitArtistCredits
 import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.components.TrackRow
@@ -212,14 +213,8 @@ fun YouRecapScreen(
             }
         }
 
-        // 2. RECAP carousel
-        YouSectionLabel("RECAP")
-        Text(
-            text = "Your week, month and year in music. Tap one for the story.",
-            fontSize = 13.sp,
-            color = palette.textSecondary,
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
-        )
+        // 2. Period story cards (Week / Month / Year — no redundant RECAP header/subtitle)
+        Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -229,17 +224,28 @@ fun YouRecapScreen(
         ) {
             YouPeriod.entries.forEach { period ->
                 val stats = statsFor(period)
-                val topArtistName = stats.topArtists.firstOrNull()?.artist.orEmpty()
-                val artistArt = remember(topArtistName, state.tracks) {
-                    if (topArtistName.isBlank()) null
+                val rawArtistName = stats.topArtists.firstOrNull()?.artist.orEmpty()
+                val primaryArtist = remember(rawArtistName) {
+                    splitArtistCredits(rawArtistName).firstOrNull().orEmpty()
+                }
+                LaunchedEffect(primaryArtist) {
+                    if (primaryArtist.isNotBlank()) {
+                        controller.resolveArtistPortrait(primaryArtist)
+                    }
+                }
+                val portraitUrl = state.artistPortraits[primaryArtist.lowercase()]
+                val localFallback = remember(primaryArtist, rawArtistName, state.tracks) {
+                    if (primaryArtist.isBlank()) null
                     else state.tracks.firstOrNull {
-                        it.artist.equals(topArtistName, ignoreCase = true) && !it.artworkUri.isNullOrBlank()
+                        (it.artist.equals(rawArtistName, ignoreCase = true) ||
+                            it.artist.contains(primaryArtist, ignoreCase = true)) &&
+                            !it.artworkUri.isNullOrBlank()
                     }?.artworkUri
                 }
                 YouRecapStoryCard(
                     label = period.label.uppercase(),
                     recap = stats,
-                    artistArt = artistArt,
+                    artistArt = portraitUrl ?: localFallback,
                     onClick = { storyPeriod = period }
                 )
             }
@@ -562,26 +568,89 @@ fun YouRecapScreen(
         }
     }
 
-    // Full History Sheet
+    // Full History Sheet (chronological play_history including migrated Flutter history)
     if (showHistorySheet) {
+        LaunchedEffect(Unit) {
+            controller.loadFullPlayHistory()
+        }
+        val trackMap = remember(state.tracks) { state.tracks.associateBy { it.id } }
+        val dateFmt = remember { java.text.SimpleDateFormat("MMM d · HH:mm", java.util.Locale.getDefault()) }
         ModalBottomSheet(
             onDismissRequest = { showHistorySheet = false },
             containerColor = palette.surfaceElevated
         ) {
-            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
-                Text("Recently played", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
-                    itemsIndexed(state.recentlyPlayed, key = { idx, tr -> "${idx}_${tr.id}" }) { idx, tr ->
-                        TrackRow(
-                            track = tr,
-                            isActive = state.currentTrack?.id == tr.id,
-                            isPlaying = state.isPlaying,
-                            onClick = { controller.playQueue(state.recentlyPlayed, idx, source = "History") },
-                            onToggleLike = { controller.toggleLike(tr.id) },
-                            onPlayNext = { controller.playNext(tr) },
-                            onAddToQueue = { controller.addToQueue(tr) },
-                            onAddToPlaylist = {}
-                        )
+            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.78f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Full history", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                    Text(
+                        "${state.fullPlayHistory.size} plays",
+                        fontFamily = DMMonoFontFamily,
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                }
+                if (state.fullPlayHistory.isEmpty()) {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
+                        itemsIndexed(state.recentlyPlayed, key = { idx, tr -> "${idx}_${tr.id}" }) { idx, tr ->
+                            TrackRow(
+                                track = tr,
+                                isActive = state.currentTrack?.id == tr.id,
+                                isPlaying = state.isPlaying,
+                                onClick = { controller.playQueue(state.recentlyPlayed, idx, source = "History") },
+                                onToggleLike = { controller.toggleLike(tr.id) },
+                                onPlayNext = { controller.playNext(tr) },
+                                onAddToQueue = { controller.addToQueue(tr) },
+                                onAddToPlaylist = {}
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
+                        itemsIndexed(state.fullPlayHistory, key = { _, e -> "hist_${e.id}" }) { _, entry ->
+                            val local = trackMap[entry.trackId]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (local != null) {
+                                            controller.playQueue(listOf(local), 0, source = "History")
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TrackArtwork(
+                                    artworkUri = local?.artworkUri ?: entry.artworkUri,
+                                    size = 44.dp,
+                                    cornerRadius = 8.dp,
+                                    seed = "${entry.artist}:${entry.title}"
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.title, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        buildString {
+                                            append(entry.artist)
+                                            if (entry.album.isNotBlank()) append(" · ${entry.album}")
+                                        },
+                                        fontSize = LokalType.Small,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    dateFmt.format(java.util.Date(entry.playedAt)),
+                                    fontFamily = DMMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
                     }
                 }
             }

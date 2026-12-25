@@ -104,20 +104,22 @@ struct YouRecapView: View {
                     }
                 }
 
-                // 2. RECAP carousel
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel("RECAP")
-                    Text("Your week, month and year in music. Tap one for the story.")
-                        .font(.system(size: 13))
-                        .foregroundColor(.gray)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(Period.allCases) { p in
-                                let st = stats(for: p)
-                                let topName = st.topArtists.first?.artist ?? ""
-                                let artUri = topName.isEmpty ? nil : app.tracks.first(where: { $0.artist.caseInsensitiveCompare(topName) == .orderedSame && $0.artworkUri != nil })?.artworkUri
-                                recapStoryCard(period: p, stats: st, artUri: artUri, accent: accent, cardFill: cardFill)
-                            }
+                // 2. Period story cards (Week / Month / Year — no redundant RECAP header/subtitle)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Period.allCases) { p in
+                            let st = stats(for: p)
+                            let rawName = st.topArtists.first?.artist ?? ""
+                            let primary = splitArtistCredits(rawName).first ?? rawName
+                            let portrait = app.artistPortraits[primary.lowercased()]
+                            let localArt = primary.isEmpty ? nil : app.tracks.first(where: {
+                                ($0.artist.caseInsensitiveCompare(rawName) == .orderedSame ||
+                                 $0.artist.localizedCaseInsensitiveContains(primary)) && $0.artworkUri != nil
+                            })?.artworkUri
+                            recapStoryCard(period: p, stats: st, artUri: portrait ?? localArt, accent: accent, cardFill: cardFill)
+                                .onAppear {
+                                    if !primary.isEmpty { app.resolveArtistPortrait(primary) }
+                                }
                         }
                     }
                 }
@@ -271,25 +273,51 @@ struct YouRecapView: View {
         }
         .sheet(isPresented: $showHistorySheet) {
             NavigationView {
-                List(app.recentlyPlayed) { tr in
-                    HStack(spacing: 12) {
-                        TrackArtworkView(urlString: tr.artworkUri, size: 42, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.album)")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr.title).foregroundColor(.white).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                            Text(tr.artist).foregroundColor(.gray).font(.system(size: 12)).lineLimit(1)
+                Group {
+                    if app.fullPlayHistory.isEmpty {
+                        List(app.recentlyPlayed) { tr in
+                            HStack(spacing: 12) {
+                                TrackArtworkView(urlString: tr.artworkUri, size: 42, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.album)")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tr.title).foregroundColor(.white).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                    Text(tr.artist).foregroundColor(.gray).font(.system(size: 12)).lineLimit(1)
+                                }
+                            }
+                            .listRowBackground(app.accentTheme.backgroundColor)
+                            .onTapGesture {
+                                if let idx = app.recentlyPlayed.firstIndex(where: { $0.id == tr.id }) {
+                                    app.playQueue(app.recentlyPlayed, startIndex: idx, source: "History")
+                                }
+                            }
                         }
-                    }
-                    .listRowBackground(app.accentTheme.backgroundColor)
-                    .onTapGesture {
-                        if let idx = app.recentlyPlayed.firstIndex(where: { $0.id == tr.id }) {
-                            app.playQueue(app.recentlyPlayed, startIndex: idx, source: "History")
+                    } else {
+                        List(app.fullPlayHistory) { entry in
+                            let local = app.tracks.first(where: { $0.id == entry.trackId })
+                            HStack(spacing: 12) {
+                                TrackArtworkView(urlString: local?.artworkUri ?? entry.artworkUri, size: 42, cornerRadius: 8, accent: accent, seed: "\(entry.artist):\(entry.title)")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.title).foregroundColor(.white).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                    Text(entry.artist).foregroundColor(.gray).font(.system(size: 12)).lineLimit(1)
+                                }
+                                Spacer()
+                                Text(Date(timeIntervalSince1970: Double(entry.playedAt) / 1000.0).formatted(date: .abbreviated, time: .shortened))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(.gray)
+                            }
+                            .listRowBackground(app.accentTheme.backgroundColor)
+                            .onTapGesture {
+                                if let local {
+                                    app.playQueue([local], startIndex: 0, source: "History")
+                                }
+                            }
                         }
                     }
                 }
                 .listStyle(.plain)
                 .background(app.accentTheme.backgroundColor)
-                .navigationTitle("Recently Played")
+                .navigationTitle("Full History (\(app.fullPlayHistory.count))")
                 .navigationBarTitleDisplayMode(.inline)
+                .onAppear { app.loadFullPlayHistory() }
             }
             .preferredColorScheme(.dark)
         }

@@ -962,6 +962,69 @@ pub fn fetch_online_album_page(
     Ok(page)
 }
 
+/// 1:1 Flutter `DiscoveryArtwork` artist portrait lookup (Deezer artist -> Deezer track artist -> Apple Music portrait).
+pub fn fetch_artist_portrait_network(artist: &str) -> Option<String> {
+    let primary = crate::music_video::split_artist_credits(artist)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| artist.trim().to_string());
+    let key = normalize_key(&primary);
+    if key.is_empty() {
+        return None;
+    }
+
+    let pick_deezer_pic = |obj: &Value| -> Option<String> {
+        for field in ["picture_xl", "picture_big", "picture_medium"] {
+            if let Some(u) = obj.get(field).and_then(|v| v.as_str()) {
+                if u.starts_with("https://") && !u.contains("/artist//") && !u.contains("e-cdns-images.dzcdn.net/images/artist//") {
+                    return Some(u.to_string());
+                }
+            }
+        }
+        None
+    };
+
+    // 1. Deezer artist search (exact normalized match)
+    let url1 = format!("https://api.deezer.com/search/artist?q={}&limit=10", percent_encode(&primary));
+    if let Ok(val) = itunes_get_json(&url1) {
+        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+            for item in arr {
+                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if normalize_key(name) == key {
+                    if let Some(pic) = pick_deezer_pic(item) {
+                        return Some(pic);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Deezer track search fallback
+    let url2 = format!("https://api.deezer.com/search?q=artist:\"{}\"&limit=10", percent_encode(&primary));
+    if let Ok(val) = itunes_get_json(&url2) {
+        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(aobj) = item.get("artist") {
+                    let name = aobj.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    if normalize_key(name) == key {
+                        if let Some(pic) = pick_deezer_pic(aobj) {
+                            return Some(pic);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Apple Music artist portrait fallback
+    if let Ok(page) = fetch_online_artist_page_network(&primary, None, None) {
+        if let Some(img) = page.hero_url {
+            return Some(img);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

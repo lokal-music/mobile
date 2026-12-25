@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 
-final class AudioEngine {
+final class AudioEngine: NSObject, AVPlayerItemMetadataOutputPushDelegate {
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -10,6 +10,7 @@ final class AudioEngine {
     private var statusObservation: NSKeyValueObservation?
     private var routeObserver: NSObjectProtocol?
     private var volumeObservation: NSKeyValueObservation?
+    private var metadataOutput: AVPlayerItemMetadataOutput?
     private var volumeView: MPVolumeView?
     private var currentPlaybackSpeed: Float = 1.0
 
@@ -18,12 +19,14 @@ final class AudioEngine {
     var onPlaybackError: ((String) -> Void)?
     var onRouteChanged: ((String, String) -> Void)?
     var onSystemVolumeChanged: ((Float) -> Void)?
+    var onTimedMetadataTitle: ((String) -> Void)?
     var onRemoteNext: (() -> Void)?
     var onRemotePrevious: (() -> Void)?
     var onRemoteToggle: (() -> Void)?
     var onRemoteSeek: ((Int64) -> Void)?
 
-    init() {
+    override init() {
+        super.init()
         configureAudioSession()
         configureRemoteCommands()
         attachObservers()
@@ -163,6 +166,10 @@ final class AudioEngine {
                 }
             }
         }
+        let metaOut = AVPlayerItemMetadataOutput(identifiers: nil)
+        metaOut.setDelegate(self, queue: .main)
+        item.add(metaOut)
+        self.metadataOutput = metaOut
         player.replaceCurrentItem(with: item)
         if startPositionMs > 0 {
             let cm = CMTime(seconds: Double(startPositionMs) / 1000.0, preferredTimescale: 600)
@@ -173,6 +180,21 @@ final class AudioEngine {
             player.playImmediately(atRate: currentPlaybackSpeed)
         } else {
             player.pause()
+        }
+    }
+
+    func metadataOutput(
+        _ output: AVPlayerItemMetadataOutput,
+        didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup],
+        from track: AVPlayerItemTrack?
+    ) {
+        for group in groups {
+            for item in group.items {
+                if let raw = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                    onTimedMetadataTitle?(raw)
+                    return
+                }
+            }
         }
     }
 
