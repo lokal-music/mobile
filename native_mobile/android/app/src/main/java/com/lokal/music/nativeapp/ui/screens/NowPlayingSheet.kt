@@ -195,8 +195,13 @@ fun NowPlayingFullSheet(
     var rightMode by remember { mutableStateOf(RightStageMode.LYRICS) }
     var mobileOverlayOpen by remember { mutableStateOf(false) }
     var videoStageOpen by remember { mutableStateOf(false) }
-    var videoFillMode by remember { mutableStateOf(true) }
+    var videoFillMode by remember { mutableStateOf(false) }
     var wasPlayingBeforeVideo by remember { mutableStateOf(false) }
+    var videoPosMs by remember(track?.id, videoStageOpen) { mutableLongStateOf(0L) }
+    var videoDurMs by remember(track?.id, videoStageOpen) { mutableLongStateOf(0L) }
+    var videoPlaying by remember(track?.id, videoStageOpen) { mutableStateOf(true) }
+    var videoSeekRequest by remember(track?.id, videoStageOpen) { mutableStateOf<Pair<Long, Int>?>(null) }
+    var videoPlayToggleNonce by remember(track?.id, videoStageOpen) { mutableIntStateOf(0) }
     var spaceModeOpen by remember { mutableStateOf(false) }
     var clearViewHidden by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
@@ -275,12 +280,28 @@ fun NowPlayingFullSheet(
         }
         Unit
     }
+    val canSwipeNext = state.queue.size > 1 && (state.currentIndex < state.queue.lastIndex || state.repeatMode == RepeatMode.ALL)
+    val canSwipePrev = state.queue.size > 1 && state.currentIndex > 0
     val swipeModifier = Modifier.swipeToSkip(
         state = skipState,
         onNext = { controller.nextTrack() },
         onPrevious = { controller.previousTrack() },
-        onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+        onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+        canNext = canSwipeNext,
+        canPrevious = canSwipePrev
     )
+
+    // Pre-warm adjacent cover bitmaps in Coil's memory cache so swiping never flashes a placeholder.
+    LaunchedEffect(track?.id, state.currentIndex, state.queue.size) {
+        skipState.onTrackChanged(track?.id)
+        val prev = state.queue.getOrNull(state.currentIndex - 1)?.artworkUri
+        val next = state.queue.getOrNull(state.currentIndex + 1)?.artworkUri
+            ?: if (state.repeatMode == RepeatMode.ALL) state.queue.firstOrNull()?.artworkUri else null
+        val loader = coil.Coil.imageLoader(context)
+        listOfNotNull(prev, next).forEach { art ->
+            loader.enqueue(coil.request.ImageRequest.Builder(context).data(art).build())
+        }
+    }
 
     // Full-bleed cover: no sliding screen, the artwork crossfades (Flutter behaviour).
     val inPlaceSwipeModifier = Modifier.swipeToSkipInPlace(
@@ -312,7 +333,7 @@ fun NowPlayingFullSheet(
     val canShowVideo = track != null && state.musicVideosEnabled && !state.matchedMusicVideoId.isNullOrBlank()
     val motionDisabledForTrack = track != null && (
         state.renderingBudget == RenderingBudget.ULTRA ||
-            track.id in state.perSongDisabledMotionIds
+            controller.isMotionDisabledFor(track)
         )
     val effectiveArtworkStyle = state.playerArtworkStyle
     val isFullscreenCover = state.fullscreenCoverMode && !videoStageOpen && !spaceModeOpen && track != null
@@ -399,12 +420,14 @@ fun NowPlayingFullSheet(
             animate = !reducedMotion
         )
 
-        // Fullscreen Cover Mode (Image 1 design): Uncropped square cover with feathered top/bottom edges
-        // + vertically mirrored heavily blurred reflection extending down behind all controls.
-        val showFullscreenPoster = isFullscreenCover && !mobileOverlayOpen && !spaceModeOpen && !videoStageOpen
+        // Fullscreen Cover Mode (1:1 Flutter FullBleedArtworkFrame + vertically mirrored reflection blur):
+        // Kept mounted while mobile submenus (EQ/Sleep/Queue/Lyrics) open so Canvas / Moving Cover
+        // ExoPlayer pauses cleanly instead of tearing down mid-transition (zero jank!).
+        val motionPlaybackActive = state.isPlaying && !mobileOverlayOpen && !moreMenuOpen && !appearanceSheetOpen
+        val showFullscreenPoster = isFullscreenCover && !spaceModeOpen && !videoStageOpen
         if (showFullscreenPoster && track != null) {
             val posterScale by animateFloatAsState(
-                targetValue = if (state.isPlaying && !motionDisabledForTrack) 1.03f else 1.0f,
+                targetValue = if (motionPlaybackActive && !motionDisabledForTrack) 1.03f else 1.0f,
                 animationSpec = tween(3200, easing = LokalSpringEasing),
                 label = "fullscreenPosterScale"
             )
@@ -413,15 +436,26 @@ fun NowPlayingFullSheet(
                 animationSpec = tween(420),
                 label = "fullscreenScrim"
             )
+            val submenuVeilAlpha by animateFloatAsState(
+                targetValue = if (mobileOverlayOpen) 0.72f else 0f,
+                animationSpec = tween(220),
+                label = "fullscreenSubmenuVeil"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(inPlaceSwipeModifier)
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { clearViewHidden = !clearViewHidden },
-                        onDoubleClick = { toggleFullscreenCover() }
+                    .then(if (!mobileOverlayOpen) inPlaceSwipeModifier else Modifier)
+                    .then(
+                        if (!mobileOverlayOpen) {
+                            Modifier.combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { clearViewHidden = !clearViewHidden },
+                                onDoubleClick = { toggleFullscreenCover() }
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
             ) {
                 Crossfade(
@@ -432,31 +466,88 @@ fun NowPlayingFullSheet(
                 ) { uri ->
                     if (!uri.isNullOrBlank()) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            // Same construction as Flutter's FullBleedArtworkFrame and BitChord's sleeve:
-                            // the cover runs edge to edge from the very top, one banner tall
-                            // (width + status bar + 56dp), and dissolves over its bottom 42% along a
-                            // smootherStep curve into an artwork-coloured blur behind it.
+                            // Cover runs edge-to-edge from top over one bannerHeight (width + status bar + 56dp),
+                            // dissolving over its bottom 42% (smootherStep) into a vertically mirrored reflection blur
+                            // anchored directly below the artwork so lower controls float over a luminous reflection.
                             val statusTop = with(androidx.compose.ui.platform.LocalDensity.current) {
                                 WindowInsets.statusBars.getTop(this).toDp()
                             }
                             val bannerHeight = minOf(maxHeight, maxWidth + statusTop + 56.dp)
+                            val reflectionTop = (bannerHeight - 96.dp).coerceAtLeast(0.dp)
+                            val reflectionHeight = (maxHeight - reflectionTop).coerceAtLeast(180.dp)
+
+                            // Base ambient color fill
                             AsyncImage(
                                 model = uri,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { scaleX = 1.6f; scaleY = 1.6f }
+                                    .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.65f }
                                     .let { m ->
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(90.dp)
-                                        else m.alpha(0.5f)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
+                                        else m.alpha(0.45f)
                                     }
                             )
+
+                            // Vertically mirrored reflection blur projecting down behind controls (1:1 Flutter reflection)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = reflectionTop)
+                                    .fillMaxWidth()
+                                    .height(reflectionHeight)
+                                    .clipToBounds()
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.16f to Color.Black,
+                                                0.82f to Color.Black.copy(alpha = 0.92f),
+                                                1.00f to Color.Black.copy(alpha = 0.72f)
+                                            ),
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleY = -1.16f
+                                            scaleX = 1.12f
+                                        }
+                                        .let { m ->
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
+                                            else m.alpha(0.55f)
+                                        }
+                                )
+                                // Subtle frosted mirror sheen over controls
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0.00f to Color.White.copy(alpha = 0.06f),
+                                                0.45f to Color.White.copy(alpha = 0.02f),
+                                                1.00f to Color.Transparent
+                                            )
+                                        )
+                                )
+                            }
+
+                            // Top full-bleed square/banner artwork (with moving cover pinned strictly in cover spot)
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
                                     .height(bannerHeight)
+                                    .clipToBounds()
                                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                                     .drawWithContent {
                                         drawContent()
@@ -483,7 +574,7 @@ fun NowPlayingFullSheet(
                                 if (motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
                                     MotionCoverVideo(
                                         url = motion.verticalUrl ?: motion.url,
-                                        playing = state.isPlaying,
+                                        playing = motionPlaybackActive,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -493,7 +584,7 @@ fun NowPlayingFullSheet(
                             if (canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
                                 MotionCoverVideo(
                                     url = canvasMotion.verticalUrl ?: canvasMotion.url,
-                                    playing = state.isPlaying,
+                                    playing = motionPlaybackActive,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -510,12 +601,19 @@ fun NowPlayingFullSheet(
                                 0.00f to Color(0xFF060609).copy(alpha = 0.28f),
                                 0.14f to Color.Transparent,
                                 0.48f to Color.Transparent,
-                                0.62f to Color(0xFF060609).copy(alpha = 0.36f),
-                                0.84f to Color(0xFF060609).copy(alpha = 0.58f),
+                                0.62f to Color(0xFF060609).copy(alpha = 0.34f),
+                                0.84f to Color(0xFF060609).copy(alpha = 0.56f),
                                 1.00f to Color(0xFF060609).copy(alpha = 0.72f)
                             )
                         )
                 )
+                if (submenuVeilAlpha > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF060609).copy(alpha = submenuVeilAlpha))
+                    )
+                }
             }
         }
 
@@ -599,11 +697,11 @@ fun NowPlayingFullSheet(
                     Text("No track playing", color = Color.White.copy(alpha = 0.65f))
                 }
             } else {
+                val stageHPad = if (isTablet) 32.dp else 20.dp
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = if (isTablet) 32.dp else 20.dp)
                         .alpha(chromeAlpha),
                     contentAlignment = if (isFullscreenCover) Alignment.BottomCenter else Alignment.Center
                 ) {
@@ -619,14 +717,22 @@ fun NowPlayingFullSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxWidth()
-                                            .padding(vertical = 8.dp),
+                                            .then(if (videoStageOpen && canShowVideo) Modifier else Modifier.padding(horizontal = stageHPad, vertical = 8.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (videoStageOpen && canShowVideo && state.matchedMusicVideoId != null) {
                                             VideoStageBox(
                                                 videoId = state.matchedMusicVideoId,
                                                 title = track.title,
+                                                fallbackArtUri = track.artworkUri,
                                                 fillMode = videoFillMode,
+                                                seekRequest = videoSeekRequest,
+                                                playToggleNonce = videoPlayToggleNonce,
+                                                onClockUpdate = { pos, dur, playing ->
+                                                    videoPosMs = pos
+                                                    videoDurMs = dur
+                                                    videoPlaying = playing
+                                                },
                                                 onToggleFill = { videoFillMode = !videoFillMode },
                                                 onClose = { closeVideoStage() }
                                             )
@@ -667,9 +773,16 @@ fun NowPlayingFullSheet(
                                                 label = "coverScale"
                                             )
                                             val swipeOffset = skipState.translationX
+                                            val swipeDir = when {
+                                                skipState.committedDir != 0f -> skipState.committedDir
+                                                swipeOffset < -2f -> -1f
+                                                swipeOffset > 2f -> 1f
+                                                else -> 0f
+                                            }
                                             val adjacentTrack = when {
-                                                swipeOffset < -6f -> state.queue.getOrNull(state.currentIndex + 1)
-                                                swipeOffset > 6f -> state.queue.getOrNull(state.currentIndex - 1)
+                                                swipeDir < 0f -> state.queue.getOrNull(state.currentIndex + 1)
+                                                    ?: if (state.repeatMode == RepeatMode.ALL) state.queue.firstOrNull() else null
+                                                swipeDir > 0f -> state.queue.getOrNull(state.currentIndex - 1)
                                                 else -> null
                                             }
                                             Box(
@@ -679,9 +792,10 @@ fun NowPlayingFullSheet(
                                                     .widthIn(max = 344.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                if (adjacentTrack != null) {
-                                                    val sideSign = if (swipeOffset < 0f) 1f else -1f
-                                                    val peekWidth = skipState.widthPx.coerceAtLeast(1f)
+                                                if (adjacentTrack != null && swipeDir != 0f) {
+                                                    val sideSign = if (swipeDir < 0f) 1f else -1f
+                                                    val stride = skipState.stridePx
+                                                    val p = skipState.progress
                                                     ResponsiveTrackArtwork(
                                                         artworkUri = adjacentTrack.artworkUri,
                                                         cornerRadius = LokalRadius.Lg,
@@ -690,11 +804,11 @@ fun NowPlayingFullSheet(
                                                         modifier = Modifier
                                                             .fillMaxSize()
                                                             .graphicsLayer {
-                                                                translationX = swipeOffset + sideSign * peekWidth * 0.92f
-                                                                val p = skipState.progress
-                                                                scaleX = 0.94f + 0.06f * p
-                                                                scaleY = 0.94f + 0.06f * p
-                                                                alpha = 0.65f + 0.35f * p
+                                                                translationX = swipeOffset + sideSign * stride
+                                                                val s = 0.92f + 0.08f * p
+                                                                scaleX = s
+                                                                scaleY = s
+                                                                alpha = 0.55f + 0.45f * p
                                                             }
                                                     )
                                                 }
@@ -744,7 +858,7 @@ fun NowPlayingFullSheet(
                                                     if (squareMotion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
                                                         MotionCoverVideo(
                                                             url = squareMotion.url,
-                                                            playing = state.isPlaying,
+                                                            playing = motionPlaybackActive,
                                                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(LokalRadius.Lg))
                                                         )
                                                     }
@@ -756,7 +870,7 @@ fun NowPlayingFullSheet(
 
                                 // Track Identity Row
                                 Column(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = stageHPad),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Row(
@@ -876,11 +990,32 @@ fun NowPlayingFullSheet(
                                         }
                                     }
 
-                                    // Clean Scrubber (Waveform OR Hairline driven strictly by Appearance setting — ZERO toggle here!)
-                                    PlayerTimeline(state = state, track = track, onSeek = { controller.seekTo(it) })
+                                    // Clean Scrubber (drives Music Video clock directly when Video stage is active, 1:1 Flutter!)
+                                    val videoClockActive = videoStageOpen && videoDurMs > 0L
+                                    PlayerTimeline(
+                                        state = state,
+                                        track = track,
+                                        overridePositionMs = if (videoClockActive) videoPosMs else null,
+                                        overrideDurationMs = if (videoClockActive) videoDurMs else null,
+                                        onSeek = { targetMs ->
+                                            if (videoClockActive) {
+                                                videoPosMs = targetMs
+                                                videoSeekRequest = targetMs to ((videoSeekRequest?.second ?: 0) + 1)
+                                            } else {
+                                                controller.seekTo(targetMs)
+                                            }
+                                        }
+                                    )
 
-                                    // Sculpted 3-Pad Morphing Transport + Shuffle / Repeat
-                                    SculptedTransportRow(state = state, controller = controller)
+                                    // Sculpted 3-Pad Morphing Transport + Shuffle / Repeat (drives Music Video play/pause in video mode!)
+                                    SculptedTransportRow(
+                                        state = state,
+                                        controller = controller,
+                                        overrideIsPlaying = if (videoStageOpen) videoPlaying else null,
+                                        onOverridePlayPause = if (videoStageOpen) {
+                                            { videoPlayToggleNonce += 1 }
+                                        } else null
+                                    )
 
                                     // Slimmer, manageable unboxed volume bar (1:1 Flutter _buildOptionsStrip cues)
                                     CompactVolumeBar(
@@ -907,7 +1042,7 @@ fun NowPlayingFullSheet(
 
                     val rightStageContent: @Composable (Modifier) -> Unit = { stageModifier ->
                             Column(
-                                modifier = stageModifier.padding(vertical = 8.dp)
+                                modifier = stageModifier.padding(horizontal = stageHPad, vertical = 8.dp)
                             ) {
                                 if (!isTablet) {
                                     Row(
@@ -1013,8 +1148,11 @@ fun NowPlayingFullSheet(
                                     rightStageContent(Modifier.fillMaxSize())
                                 } else {
                                     leftStageContent(
-                                        if (isFullscreenCover) Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 8.dp)
-                                        else Modifier.fillMaxSize().widthIn(max = 410.dp)
+                                        when {
+                                            isFullscreenCover -> Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 8.dp)
+                                            videoStageOpen -> Modifier.fillMaxSize()
+                                            else -> Modifier.fillMaxSize().widthIn(max = 450.dp)
+                                        }
                                     )
                                 }
                             }
@@ -1104,6 +1242,16 @@ fun NowPlayingFullSheet(
                                     videoStageOpen = true
                                 }
                             }
+                        )
+                    }
+                    if (track != null && state.motionCoversEnabled && (state.activeMotionCover != null || controller.isMotionDisabledFor(track))) {
+                        val disabledNow = controller.isMotionDisabledFor(track)
+                        FooterPillChip(
+                            icon = if (disabledNow) Icons.Default.MotionPhotosOff else Icons.Default.MotionPhotosOn,
+                            label = if (disabledNow) "Static" else "Cover",
+                            active = !disabledNow,
+                            modifier = Modifier.width(chipWidth),
+                            onClick = { controller.togglePerSongMotion(track.id) }
                         )
                     }
                     FooterPillChip(
@@ -1253,11 +1401,14 @@ private fun PlayerHeaderCircleButton(
 private fun PlayerTimeline(
     state: LokalUiState,
     track: Track,
+    overridePositionMs: Long? = null,
+    overrideDurationMs: Long? = null,
     onSeek: (Long) -> Unit
 ) {
-    val duration = state.durationMs.coerceAtLeast(1L)
+    val duration = (overrideDurationMs ?: state.durationMs).coerceAtLeast(1L)
+    val effectivePositionMs = overridePositionMs ?: state.positionMs
     var dragRatio by remember(track.id) { mutableStateOf<Float?>(null) }
-    val progressRatio = dragRatio ?: (state.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val progressRatio = dragRatio ?: (effectivePositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     val displayPosMs = (progressRatio * duration).toLong()
     val remainingMs = (duration - displayPosMs).coerceAtLeast(0L)
 
@@ -1387,17 +1538,20 @@ private fun PlayerTimeline(
 @Composable
 private fun SculptedTransportRow(
     state: LokalUiState,
-    controller: PlayerController
+    controller: PlayerController,
+    overrideIsPlaying: Boolean? = null,
+    onOverridePlayPause: (() -> Unit)? = null
 ) {
     val palette = LocalLokalPalette.current
     val haptic = LocalHapticFeedback.current
+    val effectiveIsPlaying = overrideIsPlaying ?: state.isPlaying
     val playWidth by animateDpAsState(
-        targetValue = if (state.isPlaying) 118.dp else 90.dp,
+        targetValue = if (effectiveIsPlaying) 118.dp else 90.dp,
         animationSpec = tween(300, easing = LokalSpringEasing),
         label = "playPadWidth"
     )
     val playRadius by animateDpAsState(
-        targetValue = if (state.isPlaying) 32.dp else 20.dp,
+        targetValue = if (effectiveIsPlaying) 32.dp else 20.dp,
         animationSpec = tween(300, easing = LokalSpringEasing),
         label = "playPadRadius"
     )
@@ -1457,7 +1611,7 @@ private fun SculptedTransportRow(
                     .height(58.dp)
                     .scale(playScale)
                     .shadow(
-                        elevation = if (state.isPlaying) 18.dp else 10.dp,
+                        elevation = if (effectiveIsPlaying) 18.dp else 10.dp,
                         shape = RoundedCornerShape(playRadius),
                         ambientColor = palette.accent,
                         spotColor = palette.accent
@@ -1469,13 +1623,13 @@ private fun SculptedTransportRow(
                         indication = null,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            controller.togglePlayPause()
+                            if (onOverridePlayPause != null) onOverridePlayPause() else controller.togglePlayPause()
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    imageVector = if (effectiveIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Play/Pause",
                     tint = palette.onAccent,
                     modifier = Modifier.size(28.dp)
@@ -1633,9 +1787,11 @@ internal fun MotionCoverVideo(
     var firstFrameRendered by remember(url) { mutableStateOf(false) }
     val videoAlpha by animateFloatAsState(
         targetValue = if (firstFrameRendered) 1f else 0f,
-        animationSpec = tween(260),
+        animationSpec = tween(220),
         label = "motionCoverFadeIn"
     )
+    var videoWidth by remember(url) { mutableStateOf(0) }
+    var videoHeight by remember(url) { mutableStateOf(0) }
     val exoPlayer = remember(url) {
         ExoPlayer.Builder(context)
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
@@ -1652,27 +1808,58 @@ internal fun MotionCoverVideo(
             override fun onRenderedFirstFrame() {
                 firstFrameRendered = true
             }
+
+            override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    videoWidth = size.width
+                    videoHeight = size.height
+                }
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+            exoPlayer.clearVideoSurface()
             exoPlayer.release()
         }
     }
     LaunchedEffect(exoPlayer, playing) {
         exoPlayer.playWhenReady = playing
     }
+    fun applyCenterCrop(tv: android.view.TextureView, vw: Int, vh: Int) {
+        val viewW = tv.width.toFloat()
+        val viewH = tv.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f || vw <= 0 || vh <= 0) return
+        val videoAspect = vw.toFloat() / vh.toFloat()
+        val viewAspect = viewW / viewH
+        val scaleX: Float
+        val scaleY: Float
+        if (videoAspect > viewAspect) {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        }
+        val m = android.graphics.Matrix()
+        m.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        tv.setTransform(m)
+    }
+    // TextureView (never SurfaceView!) so Compose BlendMode.DstIn smootherStep fades, rounded clips,
+    // top banner alignment in Fullscreen Cover mode, and rapid track switches all composite cleanly!
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                player = exoPlayer
+            android.view.TextureView(ctx).apply {
+                isOpaque = false
+                exoPlayer.setVideoTextureView(this)
+                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                    applyCenterCrop(v as android.view.TextureView, videoWidth, videoHeight)
+                }
             }
         },
-        update = { view ->
-            if (view.player !== exoPlayer) view.player = exoPlayer
+        update = { tv ->
+            exoPlayer.setVideoTextureView(tv)
+            applyCenterCrop(tv, videoWidth, videoHeight)
         },
         modifier = modifier.alpha(videoAlpha)
     )
@@ -1749,7 +1936,11 @@ private enum class VideoPlaybackMode {
 private fun VideoStageBox(
     videoId: String,
     title: String,
+    fallbackArtUri: String?,
     fillMode: Boolean,
+    seekRequest: Pair<Long, Int>?,
+    playToggleNonce: Int,
+    onClockUpdate: (posMs: Long, durMs: Long, playing: Boolean) -> Unit,
     onToggleFill: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1763,7 +1954,11 @@ private fun VideoStageBox(
     var nativeReady by remember(videoId) { mutableStateOf(false) }
     var nativePosMs by remember(videoId) { mutableLongStateOf(0L) }
     var nativeDurMs by remember(videoId) { mutableLongStateOf(0L) }
-    var controlsShown by remember(videoId) { mutableStateOf(true) }
+    var fullscreenControlsShown by remember(videoId) { mutableStateOf(true) }
+    var lastAppliedPlayNonce by remember(videoId) { mutableIntStateOf(playToggleNonce) }
+    val ambientThumbUrl = remember(videoId, fallbackArtUri) {
+        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+    }
 
     LaunchedEffect(videoId) {
         mode = VideoPlaybackMode.LOADING
@@ -1839,11 +2034,13 @@ private fun VideoStageBox(
                 if (playbackState == Player.STATE_READY) {
                     nativeReady = true
                     nativeDurMs = player.duration.coerceAtLeast(0L)
+                    onClockUpdate(player.currentPosition.coerceAtLeast(0L), nativeDurMs, player.isPlaying)
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 nativePlaying = isPlaying
+                onClockUpdate(player.currentPosition.coerceAtLeast(0L), nativeDurMs, isPlaying)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1857,6 +2054,21 @@ private fun VideoStageBox(
         }
     }
 
+    LaunchedEffect(seekRequest, nativePlayer) {
+        val req = seekRequest ?: return@LaunchedEffect
+        nativePlayer?.seekTo(req.first)
+        nativePosMs = req.first
+    }
+
+    LaunchedEffect(playToggleNonce, nativePlayer) {
+        if (playToggleNonce != lastAppliedPlayNonce) {
+            lastAppliedPlayNonce = playToggleNonce
+            nativePlayer?.let { p ->
+                if (p.isPlaying) p.pause() else p.play()
+            }
+        }
+    }
+
     LaunchedEffect(nativePlayer, mode) {
         val player = nativePlayer ?: return@LaunchedEffect
         if (mode != VideoPlaybackMode.NATIVE_MEDIA3) return@LaunchedEffect
@@ -1865,6 +2077,7 @@ private fun VideoStageBox(
             nativePosMs = player.currentPosition.coerceAtLeast(0L)
             val d = player.duration
             if (d > 0L) nativeDurMs = d
+            onClockUpdate(nativePosMs, nativeDurMs, player.isPlaying)
             if (!nativeReady && System.currentTimeMillis() - startMs > 20_000L) {
                 mode = VideoPlaybackMode.IFRAME_FALLBACK
                 break
@@ -1881,32 +2094,37 @@ private fun VideoStageBox(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
-                    if (mode == VideoPlaybackMode.NATIVE_MEDIA3) {
-                        controlsShown = !controlsShown
+                    if (fullscreen && mode == VideoPlaybackMode.NATIVE_MEDIA3) {
+                        fullscreenControlsShown = !fullscreenControlsShown
+                    } else if (!fullscreen && mode == VideoPlaybackMode.NATIVE_MEDIA3) {
+                        nativePlayer?.let { if (it.isPlaying) it.pause() else it.play() }
                     }
                 }
         ) {
             when (mode) {
                 VideoPlaybackMode.LOADING -> {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        CircularProgressIndicator(
-                            color = palette.accent,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(28.dp)
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        AsyncImage(
+                            model = ambientThumbUrl,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().alpha(0.35f)
                         )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Resolving native video stream...",
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = LokalType.Small
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = { mode = VideoPlaybackMode.IFRAME_FALLBACK }) {
-                            Text("Use embed", color = palette.accent, fontSize = LokalType.Small)
+                        Column(
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Loading music video…",
+                                color = Color.White.copy(alpha = 0.82f),
+                                fontSize = LokalType.Small
+                            )
                         }
                     }
                 }
@@ -1920,7 +2138,7 @@ private fun VideoStageBox(
                                     useController = false
                                     keepScreenOn = true
                                     setBackgroundColor(android.graphics.Color.BLACK)
-                                    resizeMode = if (fillMode) {
+                                    resizeMode = if (fullscreen && fillMode) {
                                         AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                     } else {
                                         AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -1930,7 +2148,7 @@ private fun VideoStageBox(
                             },
                             update = { view ->
                                 if (view.player !== player) view.player = player
-                                val desiredMode = if (fillMode) {
+                                val desiredMode = if (fullscreen && fillMode) {
                                     AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 } else {
                                     AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -1945,84 +2163,87 @@ private fun VideoStageBox(
                             CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
                         }
                     }
-                    AnimatedVisibility(
-                        visible = controlsShown,
-                        enter = fadeIn(tween(160)),
-                        exit = fadeOut(tween(200)),
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
-                                    )
-                                )
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                    // Fullscreen-only transport overlay; inline stage stays 100% uncluttered (1:1 Flutter!)
+                    if (fullscreen) {
+                        AnimatedVisibility(
+                            visible = fullscreenControlsShown,
+                            enter = fadeIn(tween(160)),
+                            exit = fadeOut(tween(200)),
+                            modifier = Modifier.align(Alignment.BottomCenter)
                         ) {
-                            val dur = nativeDurMs.coerceAtLeast(1L)
-                            Slider(
-                                value = (nativePosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                                onValueChange = { frac ->
-                                    val seekMs = (frac * dur).toLong()
-                                    nativePosMs = seekMs
-                                    player?.seekTo(seekMs)
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = palette.accent,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(20.dp)
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = {
-                                            player?.let {
-                                                if (it.isPlaying) it.pause() else it.play()
-                                            }
-                                        },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(
-                                            if (nativePlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (nativePlaying) "Pause video" else "Play video",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(20.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
                                         )
-                                    }
-                                    Text(
-                                        "${formatTimeMs(nativePosMs)} / ${formatTimeMs(nativeDurMs)}",
-                                        fontFamily = DMMonoFontFamily,
-                                        fontSize = LokalType.Micro,
-                                        color = Color.White.copy(alpha = 0.85f)
                                     )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    IconButton(onClick = onToggleFill, modifier = Modifier.size(30.dp)) {
-                                        Icon(
-                                            if (fillMode) Icons.Default.FitScreen else Icons.Default.AspectRatio,
-                                            contentDescription = if (fillMode) "Fit video" else "Fill video",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                val dur = nativeDurMs.coerceAtLeast(1L)
+                                Slider(
+                                    value = (nativePosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                    onValueChange = { frac ->
+                                        val seekMs = (frac * dur).toLong()
+                                        nativePosMs = seekMs
+                                        player?.seekTo(seekMs)
+                                    },
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = palette.accent,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().height(20.dp)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                player?.let {
+                                                    if (it.isPlaying) it.pause() else it.play()
+                                                }
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                if (nativePlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = if (nativePlaying) "Pause video" else "Play video",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        Text(
+                                            "${formatTimeMs(nativePosMs)} / ${formatTimeMs(nativeDurMs)}",
+                                            fontFamily = DMMonoFontFamily,
+                                            fontSize = LokalType.Micro,
+                                            color = Color.White.copy(alpha = 0.85f)
                                         )
                                     }
-                                    IconButton(onClick = { isFullscreen = !fullscreen }, modifier = Modifier.size(30.dp)) {
-                                        Icon(
-                                            if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                            contentDescription = if (fullscreen) "Exit fullscreen" else "Fullscreen",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(onClick = onToggleFill, modifier = Modifier.size(34.dp)) {
+                                            Icon(
+                                                if (fillMode) Icons.Default.FitScreen else Icons.Default.AspectRatio,
+                                                contentDescription = if (fillMode) "Fit video" else "Fill video",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { isFullscreen = false }, modifier = Modifier.size(34.dp)) {
+                                            Icon(
+                                                Icons.Default.FullscreenExit,
+                                                contentDescription = "Exit fullscreen",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2094,55 +2315,57 @@ private fun VideoStageBox(
                 }
             }
 
-            if (controlsShown || mode != VideoPlaybackMode.NATIVE_MEDIA3) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Inline mode: ONLY a discreet top-right fullscreen button (zero clunky controls over the video!).
+            // Fullscreen mode: show exit + YouTube link when controls are tapped.
+            if (!fullscreen && mode == VideoPlaybackMode.NATIVE_MEDIA3) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .clickable { isFullscreen = true },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
+                    Icon(
+                        Icons.Default.Fullscreen,
+                        contentDescription = "Fullscreen video",
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            } else if (fullscreen && fullscreenControlsShown) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .size(34.dp)
+                            .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.62f))
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .clickable {
+                                try {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
+                                    context.startActivity(intent)
+                                } catch (_: Throwable) {}
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Videocam, null, tint = palette.accent, modifier = Modifier.size(12.dp))
-                        val badgeLabel = when (mode) {
-                            VideoPlaybackMode.NATIVE_MEDIA3 -> resolvedVideo?.height?.let { "Official Video · ${it}p" } ?: "Official Video · Native"
-                            else -> "Official Video"
-                        }
-                        Text(badgeLabel, fontSize = LokalType.Caption, color = Color.White, maxLines = 1)
+                        Icon(Icons.Default.OpenInNew, "Open on YouTube", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.62f))
-                                .clickable {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
-                                        context.startActivity(intent)
-                                    } catch (_: Throwable) {}
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.OpenInNew, "Open on YouTube", tint = Color.White, modifier = Modifier.size(14.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.62f))
-                                .clickable {
-                                    if (fullscreen) isFullscreen = false else onClose()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Close, "Return to audio", tint = Color.White, modifier = Modifier.size(15.dp))
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .clickable { isFullscreen = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, "Exit fullscreen", tint = Color.White, modifier = Modifier.size(17.dp))
                     }
                 }
             }
@@ -2157,14 +2380,57 @@ private fun VideoStageBox(
             stageContent(Modifier.fillMaxSize(), true)
         }
     } else {
-        stageContent(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(LokalRadius.Lg))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(LokalRadius.Lg)),
-            false
-        )
+        // 1:1 Flutter Music Video inline stage: edge-to-edge 16:9 frame + ambient edge-blur projection
+        // spilling softly above and below the widescreen edges!
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            // Ambient Edge Blur Projection (Feathered top & bottom glow extending past 16:9 edges)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 14.5f)
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                0.24f to Color.Black.copy(alpha = 0.78f),
+                                0.50f to Color.Black,
+                                0.76f to Color.Black.copy(alpha = 0.78f),
+                                1.00f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            ) {
+                AsyncImage(
+                    model = ambientThumbUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.18f
+                            scaleY = 1.32f
+                            alpha = 0.78f
+                        }
+                        .let { m ->
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
+                            else m.alpha(0.45f)
+                        }
+                )
+            }
+            // True edge-to-edge 16:9 video (zero horizontal padding, zero rounded frame, zero overlaid transport)
+            stageContent(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f),
+                false
+            )
+        }
     }
 }
 

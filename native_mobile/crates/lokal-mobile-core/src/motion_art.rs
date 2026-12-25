@@ -1,7 +1,9 @@
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -65,6 +67,167 @@ fn clean_title(s: &str) -> String {
     out
 }
 
+fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn motion_track_key(artist: &str, title: &str) -> String {
+    let primary_artist = split_artist_credits(artist)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| artist.trim().to_string());
+    format!("{}|{}", norm(&primary_artist), norm(&clean_title(title)))
+}
+
+fn find_flutter_local_clip(offline_dir: &Path, source_url: &str) -> Option<String> {
+    if !source_url.starts_with("https://") {
+        return None;
+    }
+    let clip_dir = offline_dir.join(format!("clip-{}", sha256_hex(source_url)));
+    let marker = clip_dir.join("complete.json");
+    let raw = std::fs::read_to_string(&marker).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let entry = val.get("entry").and_then(|v| v.as_str())?;
+    if entry != "clip.mp4" && entry != "clip.webm" && entry != "clip.mov" {
+        return None;
+    }
+    let clip_file = clip_dir.join(entry);
+    if clip_file.is_file() && std::fs::metadata(&clip_file).map(|m| m.len() > 1024).unwrap_or(false) {
+        return Some(format!("file://{}", clip_file.to_string_lossy()));
+    }
+    None
+}
+
+fn cache_direct_mp4_to_disk(offline_dir: &Path, source_url: &str) -> Option<String> {
+    if !source_url.starts_with("https://") || source_url.contains(".m3u8") {
+        return None;
+    }
+    if let Some(existing) = find_flutter_local_clip(offline_dir, source_url) {
+        return Some(existing);
+    }
+    let clip_dir = offline_dir.join(format!("clip-{}", sha256_hex(source_url)));
+    let _ = std::fs::create_dir_all(&clip_dir);
+    let tmp = clip_dir.join("clip.part");
+    let dest = clip_dir.join("clip.mp4");
+    let resp = fast_agent().get(source_url).call().ok()?;
+    let mut reader = resp.into_reader();
+    let mut buf = Vec::new();
+    let max_bytes = 25 * 1024 * 1024usize;
+    let mut chunk = [0u8; 32768];
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() + n > max_bytes {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    if buf.len() < 4096 {
+        return None;
+    }
+    std::fs::write(&tmp, &buf).ok()?;
+    std::fs::rename(&tmp, &dest).ok()?;
+    let marker = json!({ "url": source_url, "entry": "clip.mp4" }).to_string();
+    let _ = std::fs::write(clip_dir.join("complete.json"), marker);
+    Some(format!("file://{}", dest.to_string_lossy()))
+}
+
+/// Imports Flutter's saved `motion_art_offline` lookups and completed clips into SQLite `motion_art_cache`.
+pub fn import_flutter_motion_cache(db: &LibraryDb, offline_dir_str: &str) -> usize {
+    let dir = Path::new(offline_dir_str);
+    if !dir.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut imported = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !fname.starts_with("lookup-") || !fname.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(art) = val.get("artwork") else {
+            continue;
+        };
+        let key_raw = val.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let artist_raw = art.get("artist").or_else(|| val.get("artist")).and_then(|v| v.as_str()).unwrap_or("");
+        let title_raw = art.get("title").or_else(|| val.get("title")).and_then(|v| v.as_str()).unwrap_or("");
+        let cache_key = if !artist_raw.is_empty() && !title_raw.is_empty() {
+            motion_track_key(artist_raw, title_raw)
+        } else if !key_raw.is_empty() {
+            key_raw.to_ascii_lowercase()
+        } else {
+            continue;
+        };
+        let url = art
+            .get("playbackUrl")
+            .or_else(|| art.get("videoUrl"))
+            .or_else(|| art.get("url"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let vertical = art
+            .get("verticalPlaybackUrl")
+            .or_else(|| art.get("videoUrlVertical"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let primary_url = if !url.is_empty() {
+            url
+        } else if let Some(v) = vertical {
+            v
+        } else {
+            continue;
+        };
+        let source = art
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("spotify")
+            .to_ascii_lowercase();
+        let is_canvas = source.contains("spotify")
+            || primary_url.contains("canvaz.scdn.co")
+            || art.get("isSpotifyCanvas").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_hls = primary_url.contains(".m3u8");
+        let local_path = vertical
+            .and_then(|v| find_flutter_local_clip(dir, v))
+            .or_else(|| find_flutter_local_clip(dir, primary_url));
+        if db
+            .put_motion_art(
+                &cache_key,
+                primary_url,
+                vertical,
+                if is_canvas { "spotify" } else { &source },
+                is_canvas,
+                is_hls,
+                local_path.as_deref(),
+            )
+            .is_ok()
+        {
+            imported += 1;
+        }
+    }
+    imported
+}
+
 pub fn resolve_motion_cover(
     db: &LibraryDb,
     title: &str,
@@ -74,6 +237,7 @@ pub fn resolve_motion_cover(
     spotify_client_token: Option<&str>,
     spotify_canvas_hash: Option<&str>,
     spotify_search_hash: Option<&str>,
+    offline_dir: Option<&str>,
 ) -> Option<MotionCoverResult> {
     if db.get_setting("motion_covers_enabled").ok().flatten().as_deref() == Some("false") {
         return None;
@@ -109,10 +273,10 @@ pub fn resolve_motion_cover(
         return None;
     }
 
+    let db_track_key = format!("{}|{}", norm(&primary_artist), norm(&clean_t));
     let cache_key = format!(
-        "{}|{}|{}|{}",
-        norm(&primary_artist),
-        norm(&clean_t),
+        "{}|{}|{}",
+        db_track_key,
         norm(album),
         order.join(",")
     );
@@ -120,6 +284,48 @@ pub fn resolve_motion_cover(
         let ttl = if cached.is_some() { Duration::from_secs(86400) } else { Duration::from_secs(1800) };
         if ts.elapsed() < ttl {
             return cached.clone();
+        }
+    }
+
+    // 1. Check persistent SQLite `motion_art_cache` (instant offline/restart persistence + migrated Flutter canvases!)
+    if let Ok(Some((url, vurl, src, is_canvas, is_hls, local_path, updated_at))) = db.get_motion_art(&db_track_key) {
+        let src_enabled = enabled_sources.iter().any(|s| s == &src);
+        let age_ms = chrono::Utc::now().timestamp_millis() - updated_at;
+        let offline_path = offline_dir.filter(|s| !s.is_empty()).map(Path::new);
+        let local_valid = local_path
+            .as_deref()
+            .and_then(|lp| {
+                let p = lp.strip_prefix("file://").unwrap_or(lp);
+                if Path::new(p).is_file() { Some(lp.to_string()) } else { None }
+            })
+            .or_else(|| {
+                let d = offline_path?;
+                vurl.as_deref()
+                    .and_then(|v| find_flutter_local_clip(d, v))
+                    .or_else(|| find_flutter_local_clip(d, &url))
+            });
+        let fresh_enough = local_valid.is_some() || age_ms < 30 * 24 * 3600 * 1000i64;
+        if src_enabled && fresh_enough {
+            // If not yet downloaded to disk and it's a direct MP4, trigger background download for offline reuse.
+            if local_valid.is_none() && !is_hls {
+                if let Some(dir_str) = offline_dir.filter(|s| !s.is_empty()) {
+                    let dl_dir = PathBuf::from(dir_str);
+                    let dl_url = vurl.clone().unwrap_or_else(|| url.clone());
+                    std::thread::spawn(move || {
+                        let _ = cache_direct_mp4_to_disk(&dl_dir, &dl_url);
+                    });
+                }
+            }
+            let has_local = local_valid.is_some();
+            let resolved = MotionCoverResult {
+                url: local_valid.clone().unwrap_or(url),
+                vertical_url: local_valid.or(vurl),
+                source: src,
+                is_spotify_canvas: is_canvas,
+                is_hls: is_hls && !has_local,
+            };
+            motion_cache().lock().insert(cache_key, (Instant::now(), Some(resolved.clone())));
+            return Some(resolved);
         }
     }
 
@@ -194,6 +400,48 @@ pub fn resolve_motion_cover(
         if attempt.is_some() {
             found = attempt;
             break;
+        }
+    }
+
+    // Persist hit to SQLite immediately + download direct MP4 clip in background (never blocks first frame!)
+    if let Some(ref hit) = found {
+        let existing_local = offline_dir
+            .filter(|s| !s.is_empty())
+            .and_then(|dir_str| {
+                let d = Path::new(dir_str);
+                hit.vertical_url
+                    .as_deref()
+                    .and_then(|v| find_flutter_local_clip(d, v))
+                    .or_else(|| find_flutter_local_clip(d, &hit.url))
+            });
+        let _ = db.put_motion_art(
+            &db_track_key,
+            &hit.url,
+            hit.vertical_url.as_deref(),
+            &hit.source,
+            hit.is_spotify_canvas,
+            hit.is_hls,
+            existing_local.as_deref(),
+        );
+        if existing_local.is_none() && !hit.is_hls {
+            if let Some(dir_str) = offline_dir.filter(|s| !s.is_empty()) {
+                let dl_dir = PathBuf::from(dir_str);
+                let dl_url = hit.vertical_url.clone().unwrap_or_else(|| hit.url.clone());
+                if dl_url.starts_with("https://") {
+                    std::thread::spawn(move || {
+                        let _ = cache_direct_mp4_to_disk(&dl_dir, &dl_url);
+                    });
+                }
+            }
+        }
+        if let Some(lp) = existing_local {
+            found = Some(MotionCoverResult {
+                url: lp.clone(),
+                vertical_url: Some(lp),
+                source: hit.source.clone(),
+                is_spotify_canvas: hit.is_spotify_canvas,
+                is_hls: false,
+            });
         }
     }
 

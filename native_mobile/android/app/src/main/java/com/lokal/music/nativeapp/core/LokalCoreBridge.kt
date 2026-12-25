@@ -1161,7 +1161,8 @@ class LokalCoreClient {
         spotifyAccessToken: String? = null,
         spotifyClientToken: String? = null,
         spotifyCanvasHash: String? = null,
-        spotifySearchHash: String? = null
+        spotifySearchHash: String? = null,
+        offlineDir: String? = null
     ): MotionCoverResult? {
         val p = JSONObject()
             .put("title", title)
@@ -1171,6 +1172,7 @@ class LokalCoreClient {
         if (!spotifyClientToken.isNullOrBlank()) p.put("spotify_client_token", spotifyClientToken)
         if (!spotifyCanvasHash.isNullOrBlank()) p.put("spotify_canvas_hash", spotifyCanvasHash)
         if (!spotifySearchHash.isNullOrBlank()) p.put("spotify_search_hash", spotifySearchHash)
+        if (!offlineDir.isNullOrBlank()) p.put("offline_dir", offlineDir)
         val o = dispatchRaw("motion_cover_resolve", p).getOrNull() as? JSONObject ?: return null
         val url = o.optString("url")
         if (url.isBlank()) return null
@@ -1223,6 +1225,12 @@ class LokalCoreClient {
         val o = dispatchRaw("import_flutter_isar", JSONObject().put("path", path)).getOrNull() as? JSONObject
             ?: return 0
         return o.optInt("history_imported", 0)
+    }
+
+    fun importFlutterMotionCache(offlineDir: String): Int {
+        val o = dispatchRaw("import_flutter_motion_cache", JSONObject().put("offline_dir", offlineDir)).getOrNull() as? JSONObject
+            ?: return 0
+        return o.optInt("imported", 0)
     }
 
     fun radioFavoritesList(): List<RadioStation> {

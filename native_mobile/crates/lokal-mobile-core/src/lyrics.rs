@@ -499,9 +499,128 @@ fn sanitize_lyrics_input(raw: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// Parses Lokal Desktop / Mobile `LOKAL_LYRICS` v1 private JSON format:
+/// `{"lokal":1,"sync":"line"|"syllable"|"word"|"none","lines":[{"t":10.218,"e":14.316,"x":"...","w":[["word",start,end,spaced]],"b":"...","bw":[...],"a":"v1"|"bg"}]}`
+pub fn parse_lokal_private_json(raw: &str, provider: &str) -> Option<LyricsDocument> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') || !trimmed.contains("\"lokal\"") {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if val.get("lokal").and_then(|v| v.as_i64()) != Some(1) {
+        return None;
+    }
+    let arr = val.get("lines")?.as_array()?;
+    let to_ms = |v: Option<&serde_json::Value>| -> Option<i64> {
+        let s = v?.as_f64()?;
+        if !s.is_finite() || s < 0.0 {
+            return None;
+        }
+        Some((s * 1000.0).round() as i64)
+    };
+    let parse_units = |entries: Option<&serde_json::Value>| -> Vec<LyricsWord> {
+        let Some(list) = entries.and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for u in list {
+            let Some(tuple) = u.as_array() else { continue };
+            if tuple.len() < 3 { continue; }
+            let Some(txt) = tuple[0].as_str() else { continue };
+            let (Some(st), Some(en)) = (to_ms(Some(&tuple[1])), to_ms(Some(&tuple[2]))) else { continue };
+            if en < st { continue; }
+            let spaced = tuple.get(3).and_then(|v| v.as_i64()) == Some(1);
+            out.push(LyricsWord {
+                start_ms: st,
+                end_ms: Some(en),
+                text: if spaced { format!("{txt} ") } else { txt.to_string() },
+            });
+        }
+        out
+    };
+
+    let mut lines = Vec::new();
+    let mut has_word_sync = false;
+    for entry in arr {
+        let Some(start_ms) = to_ms(entry.get("t")) else { continue };
+        let Some(text_raw) = entry.get("x").and_then(|v| v.as_str()) else { continue };
+        let text = text_raw.trim().to_string();
+        if text.is_empty() { continue; }
+        let end_ms = to_ms(entry.get("e"));
+        let words = parse_units(entry.get("w"));
+        let bg_words = parse_units(entry.get("bw"));
+        if !words.is_empty() || !bg_words.is_empty() {
+            has_word_sync = true;
+        }
+        let bg_text = entry
+            .get("b")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let is_backing = entry
+            .get("a")
+            .and_then(|v| v.as_str())
+            .map(|a| a.eq_ignore_ascii_case("bg") || a.eq_ignore_ascii_case("x-bg"))
+            .unwrap_or(false);
+        lines.push(LyricsLine {
+            start_ms,
+            end_ms,
+            text,
+            words,
+            is_backing,
+            is_gap: false,
+            end_stated: end_ms.is_some(),
+            background_text: bg_text,
+            background_words: bg_words,
+        });
+    }
+    if lines.is_empty() {
+        return None;
+    }
+
+    lines.sort_by_key(|l| l.start_ms);
+    attach_backing_and_split_adlibs(&mut lines);
+    for i in 0..lines.len() {
+        if lines[i].end_ms.is_none() {
+            if let Some(ns) = lines.get(i + 1).map(|l| l.start_ms) {
+                lines[i].end_ms = Some(ns);
+            }
+        }
+    }
+    let mut no_explicit = Vec::new();
+    let lines = with_instrumental_gaps(lines, &mut no_explicit);
+    let plain_text = lines
+        .iter()
+        .filter(|l| !l.is_gap && !l.text.is_empty())
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let sync_kind = val.get("sync").and_then(|v| v.as_str()).unwrap_or("line");
+    let synced = sync_kind != "none" && !lines.is_empty();
+    let format = if has_word_sync {
+        "lokal_syllable"
+    } else if synced {
+        "lokal_line"
+    } else {
+        "plain"
+    };
+    Some(LyricsDocument {
+        provider: provider.to_string(),
+        format: format.to_string(),
+        synced,
+        word_synced: has_word_sync,
+        lines,
+        plain_text,
+    })
+}
+
 pub fn parse_auto(raw: &str, provider: &str) -> LyricsDocument {
     let cleaned = sanitize_lyrics_input(raw);
     let trimmed = cleaned.as_str();
+    if let Some(doc) = parse_lokal_private_json(trimmed, provider) {
+        return doc;
+    }
     if trimmed.contains("<tt") || (trimmed.contains("<p ") && trimmed.contains("</p>")) {
         parse_ttml(trimmed, provider)
     } else {
@@ -1704,6 +1823,20 @@ mod tests {
         assert_eq!(doc.lines[0].text, "Main");
         assert_eq!(doc.lines[0].background_text.as_deref(), Some("echo"));
         assert_eq!(doc.lines[0].background_words.len(), 1);
+    }
+
+    #[test]
+    fn parse_auto_handles_lokal_private_json_v1_embedded_lyrics() {
+        let raw = r#"{"lokal":1,"sync":"line","source":"binilyrics","language":"en","duet":false,"lines":[{"t":10.218,"x":"You keep on takin' from me, but where's my 10%?","e":14.316,"s":1,"a":"v1"},{"t":14.676,"x":"You keep on takin' from me, I wonder where you went?","e":18.784,"s":1,"a":"v1"}]}"#;
+        let doc = parse_auto(raw, "local:embedded");
+        assert!(doc.synced);
+        assert_eq!(doc.provider, "local:embedded");
+        let vocal: Vec<_> = doc.lines.iter().filter(|l| !l.is_gap).collect();
+        assert_eq!(vocal.len(), 2);
+        assert_eq!(vocal[0].start_ms, 10218);
+        assert_eq!(vocal[0].end_ms, Some(14316));
+        assert_eq!(vocal[0].text, "You keep on takin' from me, but where's my 10%?");
+        assert!(doc.lines[0].is_gap, "10.2s intro should generate 3-dots instrumental break");
     }
 
     #[test]

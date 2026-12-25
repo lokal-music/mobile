@@ -223,6 +223,10 @@ class PlayerController(
     private var radioSearchSeq: Int = 0
     private var radioNowPlayingJob: Job? = null
     private var motionCoverJob: Job? = null
+    private val motionCoverMemoryCache = java.util.concurrent.ConcurrentHashMap<String, MotionCoverResult>()
+    private var prefetchJob: Job? = null
+    private val pendingDiscoveryMeta = java.util.concurrent.ConcurrentHashMap<String, DiscoveryTrack>()
+    private val resolvedPendingCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Track>>()
     private var lastIcyRaw: String? = null
     private var hostActivityRef: WeakReference<Activity>? = null
     private val spotifyMintMutex = Mutex()
@@ -397,8 +401,10 @@ class PlayerController(
             val savedBudget = RenderingBudget.fromId(core.getSetting("rendering_budget"))
             val savedVideos = core.getSetting("music_videos_enabled") != "false"
             val savedMotionProvider = core.getSetting("moving_cover_provider") ?: "Apple Music"
-            val savedPerSongDisabledMotion = core.getSetting("per_song_disabled_motion").orEmpty()
-                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val savedPerSongDisabledMotion = (
+                core.getSetting("per_song_disabled_motion").orEmpty().split(",") +
+                    core.getSetting("motion_disabled_songs").orEmpty().split("\n")
+                ).map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val savedAtmosMode = AtmosSpatialMode.OFF
             val savedPreferAtmos = core.getSetting("prefer_dolby_atmos") != "false"
             val atmosCaps = LokalAtmos.capabilities()
@@ -662,8 +668,10 @@ class PlayerController(
             _state.update { it.copy(activeMotionCover = null) }
             startRadioNowPlayingPoller(track)
         } else {
-            _state.update { it.copy(activeRadioStationName = null, activeRadioStationIcon = null, activeMotionCover = null) }
+            val cachedMotion = if (isMotionDisabledFor(track)) null else motionCoverMemoryCache[motionSongKey(track)]
+            _state.update { it.copy(activeRadioStationName = null, activeRadioStationIcon = null, activeMotionCover = cachedMotion) }
             resolveMotionCoverForTrack(track)
+            scheduleUpcomingPrefetch()
         }
         // Always notify Rust Smart Shuffle visit immediately (even for quick <3s skips).
         scope.launch(Dispatchers.IO) {
@@ -1062,9 +1070,13 @@ class PlayerController(
     fun jumpToQueueIndex(index: Int) {
         val q = _state.value.queue
         if (index !in q.indices) return
+        val track = q[index]
+        if (track.uri.startsWith("lokal-pending://")) {
+            resolveAndPlayPendingAt(index)
+            return
+        }
         mediaController?.seekTo(index, 0L)
         mediaController?.play()
-        val track = q[index]
         _state.update { it.copy(currentIndex = index, currentTrack = track, positionMs = 0L) }
         onActiveTrackChanged(track)
     }
@@ -1258,11 +1270,20 @@ class PlayerController(
             reshuffleCycleFromStart()
             return
         }
+        val nextIdx = if (st.queue.isNotEmpty()) {
+            val cand = st.currentIndex + 1
+            if (cand < st.queue.size) cand else if (st.repeatMode == RepeatMode.ALL) 0 else -1
+        } else -1
+        val nextTr = st.queue.getOrNull(nextIdx)
+        if (nextTr != null && nextTr.uri.startsWith("lokal-pending://")) {
+            resolveAndPlayPendingAt(nextIdx)
+            return
+        }
         val cast = _state.value.activeCastDevice
         if (cast != null && st.queue.isNotEmpty()) {
-            val nextIdx = (st.currentIndex + 1).let { if (it < st.queue.size) it else if (st.repeatMode == RepeatMode.ALL) 0 else st.queue.lastIndex }
-            val nextTrack = st.queue.getOrNull(nextIdx) ?: return
-            _state.update { it.copy(currentIndex = nextIdx, currentTrack = nextTrack, positionMs = 0L, durationMs = nextTrack.durationMs) }
+            val idx = if (nextIdx >= 0) nextIdx else st.queue.lastIndex
+            val nextTrack = st.queue.getOrNull(idx) ?: return
+            _state.update { it.copy(currentIndex = idx, currentTrack = nextTrack, positionMs = 0L, durationMs = nextTrack.durationMs) }
             loadTrackOnActiveCast(cast, nextTrack, 0L, true)
             onActiveTrackChanged(nextTrack)
             return
@@ -1330,6 +1351,12 @@ class PlayerController(
             _state.update { it.copy(currentIndex = prevIdx, currentTrack = prevTrack, positionMs = 0L, durationMs = prevTrack.durationMs) }
             loadTrackOnActiveCast(cast, prevTrack, 0L, true)
             onActiveTrackChanged(prevTrack)
+            return
+        }
+        val prevIdx = (st.currentIndex - 1).coerceAtLeast(0)
+        val prevTr = st.queue.getOrNull(prevIdx)
+        if (prevTr != null && prevTr.uri.startsWith("lokal-pending://")) {
+            resolveAndPlayPendingAt(prevIdx)
             return
         }
         mediaController?.seekToPreviousMediaItem()
@@ -2085,12 +2112,41 @@ class PlayerController(
         scope.launch(Dispatchers.IO) { core.setSetting("moving_cover_provider", provider) }
     }
 
+    fun motionSongKey(track: Track): String {
+        val norm = { s: String -> s.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim() }
+        val primary = splitArtistCredits(track.artist).firstOrNull() ?: track.artist
+        return "${norm(primary)}|${norm(track.title)}"
+    }
+
+    fun isMotionDisabledFor(track: Track): Boolean {
+        val disabled = _state.value.perSongDisabledMotionIds
+        return track.id in disabled || motionSongKey(track) in disabled
+    }
+
     fun togglePerSongMotion(trackId: String) {
-        val next = _state.value.perSongDisabledMotionIds.let {
-            if (trackId in it) it - trackId else it + trackId
+        val current = _state.value.currentTrack?.takeIf { it.id == trackId }
+            ?: _state.value.queue.firstOrNull { it.id == trackId }
+        val key = current?.let { motionSongKey(it) }
+        val cur = _state.value.perSongDisabledMotionIds
+        val wasDisabled = trackId in cur || (key != null && key in cur)
+        val next = if (wasDisabled) {
+            cur - trackId - listOfNotNull(key).toSet()
+        } else {
+            cur + trackId + listOfNotNull(key).toSet()
         }
-        _state.update { it.copy(perSongDisabledMotionIds = next) }
-        scope.launch(Dispatchers.IO) { core.setSetting("per_song_disabled_motion", next.joinToString(",")) }
+        _state.update { st ->
+            st.copy(
+                perSongDisabledMotionIds = next,
+                activeMotionCover = if (!wasDisabled && st.currentTrack?.id == trackId) null else st.activeMotionCover
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("per_song_disabled_motion", next.joinToString(","))
+            core.setSetting("motion_disabled_songs", next.joinToString("\n"))
+        }
+        if (wasDisabled && current != null && _state.value.currentTrack?.id == trackId) {
+            resolveMotionCoverForTrack(current)
+        }
     }
 
     fun setPreferDolbyAtmos(prefer: Boolean) {
@@ -2912,48 +2968,296 @@ class PlayerController(
     }
 
     fun playDiscoveryTrack(track: DiscoveryTrack, sourceLabel: String = "Discovery") {
-        // 1. Check local library match first for instant lossless playback
-        val localMatch = _state.value.tracks.firstOrNull {
-            it.title.equals(track.title, ignoreCase = true) &&
-                (it.artist.equals(track.artist, ignoreCase = true) ||
-                    it.artist.contains(track.artist, ignoreCase = true) ||
-                    track.artist.contains(it.artist, ignoreCase = true))
-        }
-        if (localMatch != null) {
-            playQueue(listOf(localMatch), 0, source = sourceLabel, keepShuffleOrder = true)
-            return
-        }
-        // 2. If YouTube Music videoId is already known, play directly via YTM resolver
-        if (!track.videoId.isNullOrBlank()) {
-            playOnlineTrack(
-                OnlineTrack(
-                    id = track.videoId,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    durationMs = track.durationMs,
-                    artworkUrl = track.artworkUrl,
-                    streamUrl = "https://music.youtube.com/watch?v=${track.videoId}",
-                    headers = emptyMap(),
-                    sourceId = "ytm",
-                    sourceName = "YouTube Music",
-                    codec = "aac",
-                    quality = "HIGH",
-                    needsStreamResolve = true
-                )
-            )
-            return
-        }
-        // 3. Otherwise resolve best enabled online source (Kouzu / Monochrome / SoundCloud / YTM)
-        scope.launch(Dispatchers.IO) {
-            val query = "${track.artist} ${track.title}".trim()
-            val search = core.onlineSearchAll(query, limit = 6)
-            val best = search.tracks.firstOrNull()
-            if (best != null) {
-                playOnlineTrack(best.copy(artworkUrl = best.artworkUrl ?: track.artworkUrl))
+        playDiscoveryQueue(listOf(track), 0, sourceLabel)
+    }
+
+    /**
+     * Full Discovery queue playback with 1:1 Flutter 4-song predictive lookahead pre-resolution:
+     * - Enqueues the ENTIRE shelf/list (local matches resolved immediately; remote tracks enter as
+     *   placeholders `lokal-pending://...` so Next/Previous & Queue sheet work seamlessly).
+     * - Resolves `startIndex` immediately and starts playback.
+     * - Prefetches the next 4 upcoming pending tracks in play order in the background (staggered
+     *   after track +1 which starts immediately) and hot-swaps their MediaItems in place!
+     */
+    fun playDiscoveryQueue(tracks: List<DiscoveryTrack>, startIndex: Int, sourceLabel: String = "Discovery") {
+        if (tracks.isEmpty()) return
+        val safeStart = startIndex.coerceIn(0, tracks.lastIndex)
+        val localLibrary = _state.value.tracks
+        val builtQueue = tracks.mapIndexed { idx, dt ->
+            val localMatch = localLibrary.firstOrNull {
+                it.title.equals(dt.title, ignoreCase = true) &&
+                    (it.artist.equals(dt.artist, ignoreCase = true) ||
+                        it.artist.contains(dt.artist, ignoreCase = true) ||
+                        dt.artist.contains(it.artist, ignoreCase = true))
+            }
+            if (localMatch != null) {
+                localMatch
             } else {
+                val pendingId = "disc:${dt.id.ifBlank { "$idx:${dt.artist}:${dt.title}" }}"
+                val cached = resolvedPendingCache[pendingId]?.takeIf {
+                    SystemClock.uptimeMillis() - it.first < 20 * 60 * 1000L
+                }?.second
+                if (cached != null) {
+                    cached
+                } else {
+                    pendingDiscoveryMeta[pendingId] = dt
+                    Track(
+                        id = pendingId,
+                        title = dt.title,
+                        artist = dt.artist,
+                        album = dt.album.ifBlank { sourceLabel },
+                        genre = "",
+                        durationMs = dt.durationMs,
+                        uri = "lokal-pending://$pendingId",
+                        artworkUri = dt.artworkUrl,
+                        codec = "stream",
+                        sampleRateHz = null,
+                        bitDepth = null,
+                        bitrateKbps = null,
+                        qualityTier = "Online",
+                        liked = false,
+                        playCount = 0,
+                        lastPlayedAt = null,
+                        addedAt = System.currentTimeMillis(),
+                        isRemoteStream = true
+                    )
+                }
+            }
+        }
+        unshuffledQueue = builtQueue
+        _state.update {
+            it.copy(
+                queue = builtQueue,
+                currentIndex = safeStart,
+                currentTrack = builtQueue[safeStart],
+                playingFrom = sourceLabel,
+                shuffleEnabled = false
+            )
+        }
+        val first = builtQueue[safeStart]
+        if (!first.uri.startsWith("lokal-pending://")) {
+            playQueue(builtQueue, safeStart, source = sourceLabel, keepShuffleOrder = true)
+            scheduleUpcomingPrefetch()
+        } else {
+            resolveAndPlayPendingAt(safeStart)
+        }
+    }
+
+    private suspend fun resolveDiscoveryToTrack(pendingId: String, dt: DiscoveryTrack): Track? {
+        resolvedPendingCache[pendingId]?.takeIf {
+            SystemClock.uptimeMillis() - it.first < 20 * 60 * 1000L
+        }?.let { return it.second }
+
+        val candidate: OnlineTrack = if (!dt.videoId.isNullOrBlank()) {
+            OnlineTrack(
+                id = dt.videoId,
+                title = dt.title,
+                artist = dt.artist,
+                album = dt.album,
+                durationMs = dt.durationMs,
+                artworkUrl = dt.artworkUrl,
+                streamUrl = "https://music.youtube.com/watch?v=${dt.videoId}",
+                headers = emptyMap(),
+                sourceId = "ytm",
+                sourceName = "YouTube Music",
+                codec = "aac",
+                quality = "HIGH",
+                needsStreamResolve = true
+            )
+        } else {
+            val query = "${dt.artist} ${dt.title}".trim()
+            val best = runCatching { core.onlineSearchAll(query, limit = 6).tracks.firstOrNull() }.getOrNull()
+                ?: return null
+            best.copy(artworkUrl = best.artworkUrl ?: dt.artworkUrl)
+        }
+
+        val resolved = resolveOnlineStreamSync(candidate, pendingId) ?: return null
+        resolvedPendingCache[pendingId] = SystemClock.uptimeMillis() to resolved
+        if (resolvedPendingCache.size > 120) {
+            resolvedPendingCache.keys.firstOrNull()?.let { resolvedPendingCache.remove(it) }
+        }
+        return resolved
+    }
+
+    private suspend fun resolveOnlineStreamSync(track: OnlineTrack, fixedId: String): Track? {
+        var finalUrl = track.streamUrl
+        var finalHeaders = track.headers
+        var finalCodec = track.codec.ifBlank { "audio" }
+        var finalQuality = track.quality.ifBlank { "Stream" }
+        var finalBitrate: Int? = null
+        var finalSampleRate: Int? = null
+        var finalBitDepth: Int? = null
+
+        fun parseHdrs(obj: JSONObject?): Map<String, String> {
+            if (obj == null) return emptyMap()
+            val out = HashMap<String, String>()
+            obj.keys().forEach { k -> obj.optString(k).takeIf { it.isNotBlank() }?.let { out[k] = it } }
+            return out
+        }
+
+        when {
+            track.sourceId == "ytm" -> {
+                val sess = core.ytmGetSession()
+                val cookieHdr = sess.optString("cookie_header").takeIf { it.isNotBlank() }
+                val vd = sess.optString("visitor_data").takeIf { it.isNotBlank() }
+                val nativeAudio = NativeMusicVideoResolver.resolvePlayableAudio(context, track.id, cookieHdr, vd)
+                if (nativeAudio != null) {
+                    finalUrl = nativeAudio.audioUrl
+                    finalHeaders = nativeAudio.headers
+                    finalCodec = nativeAudio.codec
+                    finalBitrate = nativeAudio.bitrateKbps
+                    finalQuality = "HIGH"
+                } else {
+                    val obj = core.ytmResolveStream(track.id, preferMp4Only = false).getOrNull() ?: return null
+                    val u = obj.optString("stream_url")
+                    if (u.isBlank()) return null
+                    finalUrl = u
+                    finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                    finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                    finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                }
+            }
+            track.sourceId == "soundcloud" -> {
+                val obj = core.soundcloudResolveTrack(track.id, track.streamUrl, allowOggHls = true).getOrNull() ?: return null
+                val u = obj.optString("stream_url")
+                if (u.isBlank()) return null
+                finalUrl = u
+                finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+            }
+            track.sourceId == "kouzu" -> {
+                val obj = core.kouzuResolveStream(track.id, preferSaver = _state.value.ecoDataMode).getOrNull() ?: return null
+                val u = obj.optString("stream_url")
+                if (u.isBlank()) return null
+                finalUrl = u
+                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
+                finalBitDepth = obj.optInt("bit_depth", 0).takeIf { it > 0 }
+            }
+            track.sourceId == "monochrome" -> {
+                val obj = core.monochromeResolveStream(track.id).getOrNull() ?: return null
+                val u = obj.optString("stream_url")
+                if (u.isBlank()) return null
+                finalUrl = u
+                finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
+                finalBitDepth = obj.optInt("bit_depth", 0).takeIf { it > 0 }
+            }
+            track.sourceId.startsWith("http:") -> {
+                val cacheDir = File(context.cacheDir, "addon_streams").apply { mkdirs() }.absolutePath
+                val obj = core.httpAddonResolveStream(track.sourceId, track.id, cacheDir).getOrNull() ?: return null
+                val u = obj.optString("stream_url")
+                if (u.isBlank()) return null
+                finalUrl = u
+                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                finalQuality = obj.optString("quality").ifBlank { finalQuality }
+            }
+            else -> {
+                if (finalUrl.isBlank()) return null
+            }
+        }
+        return Track(
+            id = fixedId,
+            title = track.title,
+            artist = track.artist,
+            album = track.album.ifBlank { track.sourceName },
+            genre = "",
+            durationMs = track.durationMs,
+            uri = finalUrl,
+            artworkUri = track.artworkUrl,
+            codec = finalCodec,
+            sampleRateHz = finalSampleRate,
+            bitDepth = finalBitDepth,
+            bitrateKbps = finalBitrate,
+            qualityTier = finalQuality,
+            liked = false,
+            playCount = 0,
+            lastPlayedAt = null,
+            addedAt = System.currentTimeMillis(),
+            isRemoteStream = true,
+            httpHeaders = finalHeaders
+        )
+    }
+
+    private fun resolveAndPlayPendingAt(index: Int) {
+        val q = _state.value.queue
+        val pending = q.getOrNull(index) ?: return
+        val dt = pendingDiscoveryMeta[pending.id] ?: DiscoveryTrack(
+            id = pending.id,
+            title = pending.title,
+            artist = pending.artist,
+            album = pending.album,
+            durationMs = pending.durationMs,
+            artworkUrl = pending.artworkUri,
+            videoId = null,
+            sourceProvider = "discovery"
+        )
+        _state.update { it.copy(currentIndex = index, currentTrack = pending, positionMs = 0L) }
+        scope.launch(Dispatchers.IO) {
+            val resolved = resolveDiscoveryToTrack(pending.id, dt)
+            withContext(Dispatchers.Main) {
+                if (resolved == null) {
+                    _state.update { it.copy(playbackError = "No playable source found for ${pending.title}") }
+                    return@withContext
+                }
+                val latestQ = _state.value.queue.toMutableList()
+                val curIdx = latestQ.indexOfFirst { it.id == pending.id }
+                if (curIdx < 0) return@withContext
+                latestQ[curIdx] = resolved
+                unshuffledQueue = unshuffledQueue.map { if (it.id == pending.id) resolved else it }
+                playQueue(latestQ, curIdx, source = _state.value.playingFrom, keepShuffleOrder = true)
+                scheduleUpcomingPrefetch()
+            }
+        }
+    }
+
+    /** 1:1 Flutter `QueuePreResolver`: pre-resolves the next 4 upcoming pending online tracks in play order. */
+    private fun scheduleUpcomingPrefetch() {
+        prefetchJob?.cancel()
+        val st = _state.value
+        val q = st.queue
+        val curIdx = st.currentIndex
+        if (q.size <= 1 || curIdx !in q.indices) return
+        val repeatAll = st.repeatMode == RepeatMode.ALL
+        val upcoming = mutableListOf<Pair<Int, Track>>()
+        var step = 1
+        while (upcoming.size < 4 && step < q.size) {
+            val idx = curIdx + step
+            if (idx >= q.size && !repeatAll) break
+            val wrapped = idx % q.size
+            val candidate = q[wrapped]
+            if (candidate.uri.startsWith("lokal-pending://")) {
+                upcoming.add(wrapped to candidate)
+            }
+            step++
+        }
+        if (upcoming.isEmpty()) return
+
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            for ((posInWindow, pair) in upcoming.withIndex()) {
+                if (!isActive) break
+                if (posInWindow > 0) delay(1800L) // Immediate for +1, staggered 1.8s for +2..+4 (matching Flutter!)
+                val (_, pending) = pair
+                val dt = pendingDiscoveryMeta[pending.id] ?: continue
+                val resolved = resolveDiscoveryToTrack(pending.id, dt) ?: continue
                 withContext(Dispatchers.Main) {
-                    _state.update { it.copy(playbackError = "No playable source found for ${track.title}") }
+                    val liveQ = _state.value.queue.toMutableList()
+                    val idxNow = liveQ.indexOfFirst { it.id == pending.id }
+                    if (idxNow >= 0 && liveQ[idxNow].uri.startsWith("lokal-pending://")) {
+                        liveQ[idxNow] = resolved
+                        unshuffledQueue = unshuffledQueue.map { if (it.id == pending.id) resolved else it }
+                        _state.update { it.copy(queue = liveQ) }
+                        val mc = mediaController
+                        if (mc != null && idxNow < mc.mediaItemCount && idxNow != mc.currentMediaItemIndex) {
+                            runCatching { mc.replaceMediaItem(idxNow, trackToMediaItem(resolved)) }
+                        }
+                    }
                 }
             }
         }
@@ -2990,20 +3294,38 @@ class PlayerController(
     fun resolveMotionCoverForTrack(track: Track) {
         motionCoverJob?.cancel()
         val st = _state.value
-        if (!st.motionCoversEnabled || st.ecoDataMode || st.renderingBudget != RenderingBudget.FULL || track.id in st.perSongDisabledMotionIds) {
+        if (!st.motionCoversEnabled || st.ecoDataMode || st.renderingBudget != RenderingBudget.FULL || isMotionDisabledFor(track)) {
             _state.update { it.copy(activeMotionCover = null) }
             return
         }
+        val songKey = motionSongKey(track)
+        // Instant memory hit: switching tracks back and forth NEVER refetches!
+        motionCoverMemoryCache[songKey]?.let { hit ->
+            val srcEnabled = hit.source.lowercase() in st.motionCoverSources
+            if (srcEnabled) {
+                _state.update { it.copy(activeMotionCover = hit) }
+                return
+            }
+        }
+        val offlineDir = File(context.filesDir, "motion_art_offline").apply { mkdirs() }.absolutePath
         motionCoverJob = scope.launch(Dispatchers.IO) {
             val wantsSpotify = st.spotifyConnected && "spotify" in st.motionCoverSources
             if (wantsSpotify && !hasFreshSpotifyWebTokens()) {
                 ensureSpotifyWebTokens(forceRefresh = false)
             }
             val res = runCatching {
-                core.motionCoverResolve(title = track.title, artist = track.artist, album = track.album)
+                core.motionCoverResolve(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    offlineDir = offlineDir
+                )
             }.getOrNull()
+            if (res != null) {
+                motionCoverMemoryCache[songKey] = res
+            }
             withContext(Dispatchers.Main) {
-                if (_state.value.currentTrack?.id == track.id) {
+                if (_state.value.currentTrack?.id == track.id && !isMotionDisabledFor(track)) {
                     _state.update { it.copy(activeMotionCover = res) }
                 }
             }

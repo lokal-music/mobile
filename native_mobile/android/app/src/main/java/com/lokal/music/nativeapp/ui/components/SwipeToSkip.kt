@@ -1,6 +1,7 @@
 package com.lokal.music.nativeapp.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -11,10 +12,10 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -23,55 +24,91 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
 
 /**
- * Cover that follows the finger horizontally; releasing past 22% of its width (or a fast
- * flick) skips to the next / previous track, otherwise it springs back. The incoming cover
- * slides in from the opposite side.
+ * Seamless 1:1 adjacent-card deck swipe for non-fullscreen cover art:
+ * - Current cover follows finger smoothly (subtle 5% scale, zero jarring tilt).
+ * - Incoming adjacent cover slides cleanly into center alongside the outgoing cover.
+ * - On commit, the incoming cover lands dead-center at full scale/alpha and holds until
+ *   the player emits the new track ID, snapping offset to 0 in the exact same frame so
+ *   there is NEVER an old-cover snap-back or flash!
  */
 class SwipeToSkipState internal constructor(private val scope: CoroutineScope) {
     internal val offsetX = Animatable(0f)
     internal var widthPx = 0f
+    internal var gapPx = 28f
+
+    var committedDir by mutableStateOf(0f)
+        private set
+    private var settleJob: Job? = null
+    private var lastTrackId: String? = null
 
     val translationX: Float get() = offsetX.value
-    val progress: Float get() = if (widthPx <= 0f) 0f else (abs(offsetX.value) / widthPx).coerceIn(0f, 1f)
+    val stridePx: Float get() = (widthPx + gapPx).coerceAtLeast(1f)
+    val progress: Float get() = (abs(offsetX.value) / stridePx).coerceIn(0f, 1f)
+
+    fun onTrackChanged(trackId: String?) {
+        if (trackId != null && trackId != lastTrackId) {
+            lastTrackId = trackId
+            if (committedDir != 0f) {
+                settleJob?.cancel()
+                committedDir = 0f
+                scope.launch { offsetX.snapTo(0f) }
+            }
+        }
+    }
 
     internal fun dragTo(x: Float) {
         scope.launch { offsetX.snapTo(x) }
     }
 
     internal fun interrupt() {
+        settleJob?.cancel()
+        committedDir = 0f
         scope.launch { offsetX.stop() }
     }
 
     internal fun release(
         velocityPxPerSec: Float,
         flingThresholdPx: Float,
+        canNext: Boolean,
+        canPrevious: Boolean,
         onNext: () -> Unit,
         onPrevious: () -> Unit,
         onCommitted: () -> Unit
     ) {
         val x = offsetX.value
-        val commit = widthPx > 0f && (abs(x) > widthPx * 0.22f || abs(velocityPxPerSec) > flingThresholdPx)
         val dir = if (abs(velocityPxPerSec) > flingThresholdPx) sign(velocityPxPerSec) else sign(x)
-        scope.launch {
+        val allowed = (dir < 0f && canNext) || (dir > 0f && canPrevious)
+        val commit = allowed && widthPx > 0f && (abs(x) > widthPx * 0.22f || abs(velocityPxPerSec) > flingThresholdPx)
+        settleJob?.cancel()
+        settleJob = scope.launch {
             if (commit && dir != 0f) {
-                offsetX.animateTo(dir * widthPx, tween(durationMillis = 140))
-                onCommitted()
-                // Finger moved right (dir > 0) = go back; left = forward.
-                if (dir < 0f) onNext() else onPrevious()
-                offsetX.snapTo(-dir * widthPx * 0.35f)
+                committedDir = dir
+                val target = dir * stridePx
                 offsetX.animateTo(
-                    0f,
-                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                    target,
+                    tween(durationMillis = 190, easing = FastOutSlowInEasing)
                 )
+                onCommitted()
+                if (dir < 0f) onNext() else onPrevious()
+                // Hold the visually landed incoming cover until onTrackChanged() swaps the center slot;
+                // safety timeout resets cleanly if the track didn't change (e.g. >10s restart or repeat-one).
+                delay(240L)
+                if (committedDir != 0f) {
+                    committedDir = 0f
+                    offsetX.snapTo(0f)
+                }
             } else {
+                committedDir = 0f
                 offsetX.animateTo(
                     0f,
-                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
                 )
             }
         }
@@ -89,17 +126,23 @@ fun Modifier.swipeToSkip(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onCommitted: () -> Unit = {},
-    flingThresholdDpPerSec: Float = 550f
+    canNext: Boolean = true,
+    canPrevious: Boolean = true,
+    flingThresholdDpPerSec: Float = 520f
 ): Modifier = composed {
     val latestNext by rememberUpdatedState(onNext)
     val latestPrev by rememberUpdatedState(onPrevious)
     val latestCommitted by rememberUpdatedState(onCommitted)
+    val latestCanNext by rememberUpdatedState(canNext)
+    val latestCanPrev by rememberUpdatedState(canPrevious)
     this
-        .onSizeChanged { state.widthPx = it.width.toFloat() }
+        .onSizeChanged {
+            state.widthPx = it.width.toFloat()
+            state.gapPx = (it.width * 0.08f).coerceIn(18f, 36f)
+        }
         .pointerInput(state) {
             val flingThresholdPx = flingThresholdDpPerSec * density
             awaitEachGesture {
-                // requireUnconsumed = false so double-tap / clickable overlays never block cover swipes.
                 val down = awaitFirstDown(requireUnconsumed = false)
                 var raw = 0f
                 val slopped = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
@@ -110,27 +153,42 @@ fun Modifier.swipeToSkip(
                     state.interrupt()
                     val tracker = VelocityTracker()
                     tracker.addPosition(slopped.uptimeMillis, slopped.position)
-                    state.dragTo(raw)
+                    val damped0 = applyEdgeResistance(raw, latestCanNext, latestCanPrev)
+                    state.dragTo(damped0)
                     val completed = horizontalDrag(slopped.id) { change ->
                         raw += change.positionChange().x
                         tracker.addPosition(change.uptimeMillis, change.position)
                         change.consume()
-                        state.dragTo(raw)
+                        state.dragTo(applyEdgeResistance(raw, latestCanNext, latestCanPrev))
                     }
                     val vx = if (completed) tracker.calculateVelocity().x else 0f
-                    state.release(vx, flingThresholdPx, latestNext, latestPrev, latestCommitted)
+                    state.release(
+                        vx,
+                        flingThresholdPx,
+                        latestCanNext,
+                        latestCanPrev,
+                        latestNext,
+                        latestPrev,
+                        latestCommitted
+                    )
                 }
             }
         }
-        // Applied after pointerInput on purpose: the touch area stays put while the cover moves.
         .graphicsLayer {
             translationX = state.translationX
             val p = state.progress
-            rotationZ = (state.translationX / (state.widthPx.coerceAtLeast(1f))) * 6f
-            alpha = 1f - 0.55f * p
+            val s = 1f - 0.05f * p
+            scaleX = s
+            scaleY = s
+            alpha = 1f - 0.18f * p
         }
 }
 
+private fun applyEdgeResistance(raw: Float, canNext: Boolean, canPrevious: Boolean): Float {
+    if (raw < 0f && !canNext) return raw * 0.25f
+    if (raw > 0f && !canPrevious) return raw * 0.25f
+    return raw
+}
 
 /**
  * Swipe to skip WITHOUT moving anything: for the full-bleed cover, where sliding the whole screen looks wrong.
@@ -166,11 +224,10 @@ fun Modifier.swipeToSkipInPlace(
                         change.consume()
                     }
                     val vx = if (completed) tracker.calculateVelocity().x else 0f
-                    val fast = abs(vx) > flingThresholdPx
-                    if (abs(raw) > widthPx * 0.22f || fast) {
-                        val dir = if (fast) sign(vx) else sign(raw)
+                    val commit = abs(raw) > widthPx * 0.18f || abs(vx) > flingThresholdPx
+                    val dir = if (abs(vx) > flingThresholdPx) sign(vx) else sign(raw)
+                    if (commit && dir != 0f) {
                         latestCommitted()
-                        // Finger moving right = back; left = forward.
                         if (dir < 0f) latestNext() else latestPrev()
                     }
                 }

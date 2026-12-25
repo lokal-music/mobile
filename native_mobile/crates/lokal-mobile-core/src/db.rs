@@ -228,6 +228,17 @@ impl LibraryDb {
                 video_id TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS motion_art_cache (
+                cache_key TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                vertical_url TEXT,
+                source TEXT NOT NULL,
+                is_spotify_canvas INTEGER NOT NULL DEFAULT 0,
+                is_hls INTEGER NOT NULL DEFAULT 0,
+                local_path TEXT,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("failed to initialize schema: {e}"))?;
@@ -260,6 +271,69 @@ impl LibraryDb {
                 [],
             )
             .map_err(|e| format!("failed to clean ghost tracks: {e}"))
+    }
+
+    pub fn get_motion_art(
+        &self,
+        cache_key: &str,
+    ) -> Result<Option<(String, Option<String>, String, bool, bool, Option<String>, i64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT url, vertical_url, source, is_spotify_canvas, is_hls, local_path, updated_at
+                 FROM motion_art_cache WHERE cache_key = ?1",
+                params![cache_key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)? != 0,
+                        row.get::<_, i64>(4)? != 0,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, i64>(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("get_motion_art error: {e}"))
+    }
+
+    pub fn put_motion_art(
+        &self,
+        cache_key: &str,
+        url: &str,
+        vertical_url: Option<&str>,
+        source: &str,
+        is_spotify_canvas: bool,
+        is_hls: bool,
+        local_path: Option<&str>,
+    ) -> Result<(), String> {
+        let now = Utc::now().timestamp_millis();
+        self.conn
+            .execute(
+                "INSERT INTO motion_art_cache (cache_key, url, vertical_url, source, is_spotify_canvas, is_hls, local_path, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(cache_key) DO UPDATE SET
+                   url = excluded.url,
+                   vertical_url = COALESCE(excluded.vertical_url, motion_art_cache.vertical_url),
+                   source = excluded.source,
+                   is_spotify_canvas = excluded.is_spotify_canvas,
+                   is_hls = excluded.is_hls,
+                   local_path = COALESCE(excluded.local_path, motion_art_cache.local_path),
+                   updated_at = excluded.updated_at",
+                params![
+                    cache_key,
+                    url,
+                    vertical_url,
+                    source,
+                    if is_spotify_canvas { 1 } else { 0 },
+                    if is_hls { 1 } else { 0 },
+                    local_path,
+                    now
+                ],
+            )
+            .map_err(|e| format!("put_motion_art error: {e}"))?;
+        Ok(())
     }
 
     pub fn connection(&self) -> &Connection {

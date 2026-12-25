@@ -116,6 +116,7 @@ final class AppState: ObservableObject {
     @Published var motionCoversEnabled: Bool = true
     @Published var motionCoverSources: Set<String> = ["apple", "tidal", "community", "m8tec", "spotify"]
     @Published var motionSpotifyFirst: Bool = false
+    @Published var motionDisabledSongs: Set<String> = []
     @Published var activeMotionCover: MotionCoverResult? = nil
     @Published var librarySortOrder: LibrarySortOrder = .mostRecent
     @Published var discoveryFeeds: [String: DiscoveryFeed] = [:]
@@ -238,6 +239,12 @@ final class AppState: ObservableObject {
                 return parsed.isEmpty ? ["apple", "tidal", "community", "m8tec", "spotify"] : parsed
             }()
             let motionSpFirst = Self.getSettingSync("motion_spotify_first") == "true"
+            let savedDisabledMotion = Set(
+                (Self.getSettingSync("motion_disabled_songs") ?? "")
+                    .components(separatedBy: "||")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { !$0.isEmpty }
+            )
             let sortOrd = LibrarySortOrder(rawValue: Self.getSettingSync("library_sort_order") ?? "") ?? .mostRecent
             let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") != "false"
             let invertSwipe = Self.getSettingSync("swipe_queue_directions_reversed") == "true"
@@ -293,6 +300,7 @@ final class AppState: ObservableObject {
                 self.motionCoversEnabled = motionOn
                 self.motionCoverSources = motionSrcs
                 self.motionSpotifyFirst = motionSpFirst
+                self.motionDisabledSongs = savedDisabledMotion
                 self.librarySortOrder = sortOrd
                 self.fullPlayHistory = historyFull
                 if let raw = artStyleRaw, let style = PlayerArtworkStyle(rawValue: raw) {
@@ -534,13 +542,24 @@ final class AppState: ObservableObject {
 
         if let cast = activeCastDevice {
             engine.pause()
-            loadTrackOnActiveCast(cast, track: track, startPositionMs: startPositionMs, autoPlay: autoPlay)
-            onActiveTrackChanged(track)
+            if track.uri.hasPrefix("lokal-pending://") {
+                resolveAndLoadQueueItem(at: idx, autoPlay: autoPlay)
+            } else {
+                loadTrackOnActiveCast(cast, track: track, startPositionMs: startPositionMs, autoPlay: autoPlay)
+                onActiveTrackChanged(track)
+                scheduleUpcomingPrefetch(from: idx)
+            }
+            return
+        }
+
+        if track.uri.hasPrefix("lokal-pending://") {
+            resolveAndLoadQueueItem(at: idx, autoPlay: autoPlay)
             return
         }
 
         engine.loadAndPlay(track: track, startPositionMs: startPositionMs, autoPlay: autoPlay)
         onActiveTrackChanged(track)
+        scheduleUpcomingPrefetch(from: idx)
     }
 
     func playNext(_ track: Track) {
@@ -657,6 +676,50 @@ final class AppState: ObservableObject {
     private var lastSpotifyMintFail: Date? = nil
     private var pendingRadioRows: Set<String> = []
     private let radioRowQueue = DispatchQueue(label: "app.lokal.radioRowMeta", qos: .utility)
+    private var motionCoverMemoryCache: [String: MotionCoverResult] = [:]
+    private var pendingDiscoveryTracks: [String: DiscoveryTrack] = [:]
+    private var prefetchGeneration: Int = 0
+    private var resolvingQueueIds: Set<String> = []
+
+    nonisolated private static func motionOfflineDirPath() -> String {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("motion_art_offline", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.path
+    }
+
+    func motionSongKey(for track: Track) -> String {
+        let a = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let t = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(a)::\(t)"
+    }
+
+    func isMotionDisabled(for track: Track) -> Bool {
+        motionDisabledSongs.contains(motionSongKey(for: track)) || motionDisabledSongs.contains(track.id)
+    }
+
+    func togglePerSongMotion(track: Track) {
+        let key = motionSongKey(for: track)
+        if motionDisabledSongs.contains(key) || motionDisabledSongs.contains(track.id) {
+            motionDisabledSongs.remove(key)
+            motionDisabledSongs.remove(track.id)
+        } else {
+            motionDisabledSongs.insert(key)
+        }
+        let encoded = motionDisabledSongs.sorted().joined(separator: "||")
+        bgQueue.async { [weak self] in
+            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_disabled_songs", "value": encoded])
+        }
+        if currentTrack?.id == track.id {
+            if isMotionDisabled(for: track) {
+                activeMotionCover = nil
+            } else {
+                resolveMotionCover(for: track)
+            }
+        }
+    }
 
     private func hasFreshSpotifyWebTokens() -> Bool {
         guard let raw = Self.getSettingSync("spotify_web_tokens_v1"),
@@ -725,22 +788,36 @@ final class AppState: ObservableObject {
     }
 
     func resolveMotionCover(for track: Track) {
-        guard motionCoversEnabled, !track.id.hasPrefix("radio:") else {
+        guard motionCoversEnabled, !track.id.hasPrefix("radio:"), !isMotionDisabled(for: track) else {
             activeMotionCover = nil
             return
         }
         let expectedId = track.id
+        let cacheKey = "\(motionSongKey(for: track))::\(track.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        if let cached = motionCoverMemoryCache[cacheKey] {
+            activeMotionCover = cached
+            return
+        }
+        let offlineDir = Self.motionOfflineDirPath()
         let wantsSpotify = accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
         let runResolve = { [weak self] in
             guard let self else { return }
             self.bgQueue.async {
                 let res = self.core.dispatchDecode(
                     op: "motion_cover_resolve",
-                    payload: ["title": track.title, "artist": track.artist, "album": track.album],
+                    payload: [
+                        "title": track.title,
+                        "artist": track.artist,
+                        "album": track.album,
+                        "offline_dir": offlineDir
+                    ],
                     as: MotionCoverResult.self
                 )
                 DispatchQueue.main.async {
-                    if self.currentTrack?.id == expectedId {
+                    if let res {
+                        self.motionCoverMemoryCache[cacheKey] = res
+                    }
+                    if self.currentTrack?.id == expectedId && !self.isMotionDisabled(for: track) {
                         self.activeMotionCover = res
                     }
                 }
@@ -886,34 +963,260 @@ final class AppState: ObservableObject {
     }
 
     func playDiscoveryTrack(_ track: DiscoveryTrack, sourceLabel: String = "Discovery") {
-        if let local = tracks.first(where: {
-            $0.title.caseInsensitiveCompare(track.title) == .orderedSame &&
-            ($0.artist.localizedCaseInsensitiveContains(track.artist) || track.artist.localizedCaseInsensitiveContains($0.artist))
-        }) {
-            playQueue([local], startIndex: 0, source: sourceLabel)
+        playDiscoveryQueue([track], startIndex: 0, sourceLabel: sourceLabel)
+    }
+
+    func playDiscoveryQueue(_ discoveryTracks: [DiscoveryTrack], startIndex: Int, sourceLabel: String = "Discovery") {
+        guard !discoveryTracks.isEmpty else { return }
+        let safeStart = max(0, min(startIndex, discoveryTracks.count - 1))
+        let localSnapshot = tracks
+        let batchTag = UUID().uuidString.prefix(8)
+        var builtQueue: [Track] = []
+        builtQueue.reserveCapacity(discoveryTracks.count)
+
+        for (idx, dt) in discoveryTracks.enumerated() {
+            if let local = localSnapshot.first(where: {
+                $0.title.caseInsensitiveCompare(dt.title) == .orderedSame &&
+                ($0.artist.localizedCaseInsensitiveContains(dt.artist) || dt.artist.localizedCaseInsensitiveContains($0.artist))
+            }) {
+                builtQueue.append(local)
+            } else {
+                let placeholderId = "disc:\(batchTag):\(idx)"
+                pendingDiscoveryTracks[placeholderId] = dt
+                builtQueue.append(Track(
+                    id: placeholderId,
+                    title: dt.title,
+                    artist: dt.artist,
+                    album: dt.album,
+                    genre: "",
+                    durationMs: dt.durationMs,
+                    uri: "lokal-pending://discovery/\(placeholderId)",
+                    artworkUri: dt.artworkUrl,
+                    codec: "stream",
+                    sampleRateHz: nil,
+                    bitDepth: nil,
+                    bitrateKbps: nil,
+                    qualityTier: "Stream",
+                    liked: false,
+                    playCount: 0,
+                    lastPlayedAt: nil,
+                    addedAt: 0,
+                    isRemoteStream: true,
+                    httpHeaders: [:]
+                ))
+            }
+        }
+
+        unshuffledQueue = builtQueue
+        shuffleEnabled = false
+        applyQueue(builtQueue, startIndex: safeStart, startPositionMs: 0, autoPlay: true, source: sourceLabel)
+    }
+
+    private nonisolated func resolveDiscoveryTrackSync(_ dt: DiscoveryTrack, placeholderId: String) -> Track? {
+        if let vid = dt.videoId, !vid.isEmpty {
+            let res = core.dispatchRaw(op: "ytm_resolve_stream", payload: ["video_id": vid, "prefer_mp4_only": true])
+            if res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty {
+                let headers = (dict["headers"] as? [String: String]) ?? [:]
+                let codec = (dict["codec"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "aac"
+                let br = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+                return Track(
+                    id: placeholderId,
+                    title: dt.title,
+                    artist: dt.artist,
+                    album: dt.album,
+                    genre: "",
+                    durationMs: dt.durationMs,
+                    uri: u,
+                    artworkUri: dt.artworkUrl,
+                    codec: codec,
+                    sampleRateHz: nil,
+                    bitDepth: nil,
+                    bitrateKbps: br,
+                    qualityTier: "HIGH",
+                    liked: false,
+                    playCount: 0,
+                    lastPlayedAt: nil,
+                    addedAt: 0,
+                    isRemoteStream: true,
+                    httpHeaders: headers
+                )
+            }
+        }
+
+        let q = "\(dt.artist) \(dt.title)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty,
+              let res = core.dispatchDecode(op: "online_search_all", payload: ["query": q, "limit": 6], as: OnlineSearchResult.self) else {
+            return nil
+        }
+        for cand in res.tracks {
+            if let resolved = resolveOnlineTrackSync(cand, overrideId: placeholderId, fallbackTitle: dt.title, fallbackArtist: dt.artist, fallbackAlbum: dt.album, fallbackArt: dt.artworkUrl) {
+                return resolved
+            }
+        }
+        return nil
+    }
+
+    private nonisolated func resolveOnlineTrackSync(
+        _ online: OnlineTrack,
+        overrideId: String? = nil,
+        fallbackTitle: String? = nil,
+        fallbackArtist: String? = nil,
+        fallbackAlbum: String? = nil,
+        fallbackArt: String? = nil
+    ) -> Track? {
+        var finalUrl = online.streamUrl
+        var finalHeaders = online.headers
+        var finalCodec = online.codec.isEmpty ? "audio" : online.codec
+        var finalQuality = online.quality.isEmpty ? "Stream" : online.quality
+        var finalSr: Int? = nil
+        var finalBd: Int? = nil
+        var finalBr: Int? = nil
+
+        if online.sourceId == "ytm" {
+            let res = core.dispatchRaw(op: "ytm_resolve_stream", payload: ["video_id": online.id, "prefer_mp4_only": true])
+            guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else { return nil }
+            finalUrl = u
+            if let h = dict["headers"] as? [String: String] { finalHeaders = h }
+            if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+            finalBr = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+            finalQuality = "HIGH"
+        } else if online.sourceId == "soundcloud" {
+            let res = core.dispatchRaw(op: "soundcloud_resolve_track", payload: ["track_id": online.id, "transcoding_url": online.streamUrl, "allow_ogg_hls": false])
+            guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else { return nil }
+            finalUrl = u
+            if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+            if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+            finalBr = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+        } else if online.sourceId == "kouzu" {
+            let res = core.dispatchRaw(op: "kouzu_resolve_stream", payload: ["video_id": online.id, "prefer_saver": false])
+            guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else { return nil }
+            finalUrl = u
+            if let h = dict["headers"] as? [String: String] { finalHeaders = h }
+            if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+            if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+            finalBr = (dict["bitrate_kbps"] as? NSNumber)?.intValue
+            finalSr = (dict["sample_rate_hz"] as? NSNumber)?.intValue
+            finalBd = (dict["bit_depth"] as? NSNumber)?.intValue
+        } else if online.sourceId == "monochrome" {
+            let res = core.dispatchRaw(op: "monochrome_resolve_stream", payload: ["track_id": online.id])
+            guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else { return nil }
+            finalUrl = u
+            if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+            if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+            finalSr = (dict["sample_rate_hz"] as? NSNumber)?.intValue
+            finalBd = (dict["bit_depth"] as? NSNumber)?.intValue
+        } else if online.sourceId.hasPrefix("http:") {
+            let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("addon_streams").path
+            let res = core.dispatchRaw(op: "http_addon_resolve_stream", payload: ["addon_id": online.sourceId, "track_id": online.id, "cache_dir": cacheDir])
+            guard res.ok, let dict = res.data as? [String: Any], let u = dict["stream_url"] as? String, !u.isEmpty else { return nil }
+            finalUrl = u
+            if let h = dict["headers"] as? [String: String] { finalHeaders = h }
+            if let c = dict["codec"] as? String, !c.isEmpty { finalCodec = c }
+            if let q = dict["quality"] as? String, !q.isEmpty { finalQuality = q }
+        } else if online.needsStreamResolve {
+            let res = core.dispatchRaw(op: "soundcloud_resolve_stream", payload: ["transcoding_url": online.streamUrl])
+            guard res.ok, let u = (res.data as? [String: Any])?["stream_url"] as? String, !u.isEmpty else { return nil }
+            finalUrl = u
+        }
+
+        guard !finalUrl.isEmpty else { return nil }
+        return Track(
+            id: overrideId ?? "online:\(online.sourceId):\(online.id)",
+            title: (fallbackTitle?.isEmpty == false) ? fallbackTitle! : online.title,
+            artist: (fallbackArtist?.isEmpty == false) ? fallbackArtist! : online.artist,
+            album: (fallbackAlbum?.isEmpty == false) ? fallbackAlbum! : online.album,
+            genre: "",
+            durationMs: online.durationMs,
+            uri: finalUrl,
+            artworkUri: fallbackArt ?? online.artworkUrl,
+            codec: finalCodec,
+            sampleRateHz: finalSr,
+            bitDepth: finalBd,
+            bitrateKbps: finalBr,
+            qualityTier: finalQuality,
+            liked: false,
+            playCount: 0,
+            lastPlayedAt: nil,
+            addedAt: 0,
+            isRemoteStream: !finalUrl.hasPrefix("file://"),
+            httpHeaders: finalHeaders
+        )
+    }
+
+    private func resolveAndLoadQueueItem(at index: Int, autoPlay: Bool) {
+        guard queue.indices.contains(index) else { return }
+        let placeholder = queue[index]
+        guard let dt = pendingDiscoveryTracks[placeholder.id] else {
+            playbackError = "Stream unavailable for \(placeholder.title)"
             return
         }
-        if let vid = track.videoId, !vid.isEmpty {
-            playOnlineTrack(OnlineTrack(
-                id: vid, title: track.title, artist: track.artist, album: track.album,
-                durationMs: track.durationMs, artworkUrl: track.artworkUrl,
-                streamUrl: "https://music.youtube.com/watch?v=\(vid)",
-                headers: [:], sourceId: "ytm", sourceName: "YouTube Music",
-                codec: "aac", quality: "HIGH", needsStreamResolve: true
-            ))
-            return
-        }
+        let targetId = placeholder.id
+        resolvingQueueIds.insert(targetId)
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let q = "\(track.artist) \(track.title)".trimmingCharacters(in: .whitespacesAndNewlines)
-            if let res = self.core.dispatchDecode(op: "online_search_all", payload: ["query": q, "limit": 6], as: OnlineSearchResult.self),
-               let first = res.tracks.first {
-                DispatchQueue.main.async {
-                    self.playOnlineTrack(first)
+            let resolved = self.resolveDiscoveryTrackSync(dt, placeholderId: targetId)
+            DispatchQueue.main.async {
+                self.resolvingQueueIds.remove(targetId)
+                guard let resolved else {
+                    self.playbackError = "No playable stream found for \(dt.title)"
+                    if self.currentTrack?.id == targetId && self.currentIndex + 1 < self.queue.count {
+                        self.nextTrack()
+                    }
+                    return
                 }
-            } else {
-                DispatchQueue.main.async {
-                    self.playbackError = "No playable stream found for \(track.title)"
+                self.pendingDiscoveryTracks.removeValue(forKey: targetId)
+                if let qIdx = self.queue.firstIndex(where: { $0.id == targetId }) {
+                    self.queue[qIdx] = resolved
+                }
+                if let uIdx = self.unshuffledQueue.firstIndex(where: { $0.id == targetId }) {
+                    self.unshuffledQueue[uIdx] = resolved
+                }
+                if self.currentTrack?.id == targetId {
+                    self.currentTrack = resolved
+                    self.durationMs = resolved.durationMs
+                    if let cast = self.activeCastDevice {
+                        self.loadTrackOnActiveCast(cast, track: resolved, startPositionMs: 0, autoPlay: autoPlay)
+                    } else {
+                        self.engine.loadAndPlay(track: resolved, startPositionMs: 0, autoPlay: autoPlay)
+                    }
+                    self.onActiveTrackChanged(resolved)
+                    self.scheduleUpcomingPrefetch(from: self.currentIndex)
+                }
+            }
+        }
+    }
+
+    /// 1:1 Flutter QueuePreResolver 4-song lookahead: pre-resolves +1 immediately and +2..+4 staggered by 1.8s
+    /// so Next / auto-advance in Discovery queues plays seamlessly with zero wait.
+    private func scheduleUpcomingPrefetch(from activeIndex: Int) {
+        prefetchGeneration += 1
+        let gen = prefetchGeneration
+        let upcomingIndices = (1...4).map { activeIndex + $0 }.filter { queue.indices.contains($0) }
+        for (offset, qIdx) in upcomingIndices.enumerated() {
+            let item = queue[qIdx]
+            guard item.uri.hasPrefix("lokal-pending://"),
+                  let dt = pendingDiscoveryTracks[item.id],
+                  !resolvingQueueIds.contains(item.id) else { continue }
+            let targetId = item.id
+            let delaySec: Double = offset == 0 ? 0.15 : Double(offset) * 1.8
+            DispatchQueue.main.asyncAfter(deadline: .now() + delaySec) { [weak self] in
+                guard let self, self.prefetchGeneration == gen,
+                      !self.resolvingQueueIds.contains(targetId),
+                      self.queue.contains(where: { $0.id == targetId && $0.uri.hasPrefix("lokal-pending://") }) else { return }
+                self.resolvingQueueIds.insert(targetId)
+                self.bgQueue.async {
+                    let resolved = self.resolveDiscoveryTrackSync(dt, placeholderId: targetId)
+                    DispatchQueue.main.async {
+                        self.resolvingQueueIds.remove(targetId)
+                        guard let resolved else { return }
+                        self.pendingDiscoveryTracks.removeValue(forKey: targetId)
+                        if let idx = self.queue.firstIndex(where: { $0.id == targetId }) {
+                            self.queue[idx] = resolved
+                        }
+                        if let uIdx = self.unshuffledQueue.firstIndex(where: { $0.id == targetId }) {
+                            self.unshuffledQueue[uIdx] = resolved
+                        }
+                    }
                 }
             }
         }

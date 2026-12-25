@@ -907,6 +907,7 @@ impl LokalCore {
                 let sp_client = payload.get("spotify_client_token").and_then(|v| v.as_str());
                 let sp_canvas_h = payload.get("spotify_canvas_hash").and_then(|v| v.as_str());
                 let sp_search_h = payload.get("spotify_search_hash").and_then(|v| v.as_str());
+                let offline_dir = payload.get("offline_dir").and_then(|v| v.as_str());
                 let res = motion_art::resolve_motion_cover(
                     &self.db.lock(),
                     title,
@@ -916,8 +917,14 @@ impl LokalCore {
                     sp_client,
                     sp_canvas_h,
                     sp_search_h,
+                    offline_dir,
                 );
                 serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            "import_flutter_motion_cache" => {
+                let offline_dir = require_str(payload, "offline_dir")?;
+                let count = motion_art::import_flutter_motion_cache(&self.db.lock(), offline_dir);
+                Ok(json!({ "imported": count }))
             }
             "artist_portrait_resolve" => {
                 let artist = require_str(payload, "artist")?;

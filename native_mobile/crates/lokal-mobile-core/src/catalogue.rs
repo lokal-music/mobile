@@ -741,6 +741,90 @@ fn pick_best_album_id(
         .max_by_key(|(_, score)| *score)
 }
 
+fn score_song_for_single_album(
+    item: &Value,
+    title_key: &str,
+    clean_title_key: &str,
+    credit_keys: &[String],
+) -> i32 {
+    let raw_track = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_col = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+    let tk = normalize_key(raw_track);
+    let tk_clean = normalize_album_title(raw_track);
+    let ak = normalize_key(raw_artist);
+    if tk.is_empty() {
+        return -1000;
+    }
+
+    // Match title either verbatim or stripped of "(feat. ...)" / "- Single"
+    let base_track = raw_track
+        .split(" (feat.")
+        .next()
+        .or_else(|| raw_track.split(" (ft.").next())
+        .unwrap_or(raw_track);
+    let base_key = normalize_key(base_track);
+
+    let title_score = if tk == title_key || base_key == title_key {
+        110
+    } else if !clean_title_key.is_empty() && (tk_clean == clean_title_key || base_key == clean_title_key) {
+        100
+    } else if tk.starts_with(title_key) && tk.len() <= title_key.len() + 28 {
+        75
+    } else {
+        return -1000;
+    };
+
+    let artist_score = if credit_keys.is_empty() {
+        30
+    } else if let Some(primary) = credit_keys.first() && (ak == *primary || ak.contains(primary.as_str()) || primary.contains(&ak)) {
+        // Bonus if secondary guest artists (e.g. "Kali Uchis") appear in trackName or artistName!
+        let track_and_artist = format!("{tk} {ak}");
+        let guest_bonus: i32 = credit_keys
+            .iter()
+            .skip(1)
+            .filter(|ck| !ck.is_empty() && track_and_artist.contains(ck.as_str()))
+            .count() as i32
+            * 25;
+        70 + guest_bonus
+    } else if credit_keys.iter().any(|ck| !ck.is_empty() && (ak == *ck || ak.contains(ck.as_str()))) {
+        50
+    } else {
+        return -1000;
+    };
+
+    // Penalize instrumental/remix/karaoke editions when caller didn't ask for them
+    let col_and_track_lower = format!("{} {}", raw_col, raw_track).to_ascii_lowercase();
+    let mut edition_penalty = 0;
+    for noise in ["instrumental", "karaoke", "sped up", "slowed", "acapella", "a cappella"] {
+        if col_and_track_lower.contains(noise) && !title_key.contains(noise) {
+            edition_penalty -= 45;
+        }
+    }
+
+    title_score + artist_score + edition_penalty
+}
+
+fn pick_best_song_collection_id(
+    results: &[Value],
+    title_key: &str,
+    clean_title_key: &str,
+    credit_keys: &[String],
+) -> Option<(String, i32)> {
+    results
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("collectionId")?.as_i64()?.to_string();
+            let score = score_song_for_single_album(item, title_key, clean_title_key, credit_keys);
+            if score >= 120 {
+                Some((id, score))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(_, score)| *score)
+}
+
 /// Lock-free online album page fetch (caller handles DB cache read/write).
 pub fn fetch_online_album_page_network(
     title: &str,
@@ -806,6 +890,41 @@ pub fn fetch_online_album_page_network(
             }
         }
         resolved_col_id = best_match.map(|(cid, _)| cid);
+
+        // Fallback when iTunes album text search misses (e.g. short/punctuated titles like "10%"
+        // or standalone singles folded into a parent album like KAYTRANADA's "10%" -> "BUBBA"):
+        // look up the primary artist's full discography + songs directly by artistId!
+        if resolved_col_id.is_none() {
+            if let Some(primary) = credits.first() {
+                if let Ok(Some((aid, _, _))) = resolve_itunes_artist(primary) {
+                    let (artist_albums, artist_songs) = std::thread::scope(|s| {
+                        let ha = s.spawn(|| lookup_artist_items(&aid, "album", 200));
+                        let hs = s.spawn(|| lookup_artist_items(&aid, "song", 200));
+                        (ha.join().unwrap_or_default(), hs.join().unwrap_or_default())
+                    });
+                    if let Some((cid, _)) = pick_best_album_id(&artist_albums, &title_key, &clean_title_key, &artist_key, &credit_keys) {
+                        resolved_col_id = Some(cid);
+                    } else if let Some((cid, _)) = pick_best_song_collection_id(&artist_songs, &title_key, &clean_title_key, &credit_keys) {
+                        resolved_col_id = Some(cid);
+                    }
+                }
+            }
+        }
+
+        // Final fallback: direct song search for single-tagged tracks
+        if resolved_col_id.is_none() {
+            let q = credits
+                .first()
+                .map(|p| format!("{p} {title}"))
+                .unwrap_or_else(|| title.to_string());
+            let song_url = format!("{ITUNES_BASE}/search?term={}&entity=song&limit=15", percent_encode(&q));
+            if let Ok(data) = itunes_get_json(&song_url) {
+                if let Some(arr) = data.get("results").and_then(|v| v.as_array()) {
+                    resolved_col_id = pick_best_song_collection_id(arr, &title_key, &clean_title_key, &credit_keys)
+                        .map(|(cid, _)| cid);
+                }
+            }
+        }
     }
 
     let Some(col_id) = resolved_col_id else {
@@ -1116,5 +1235,26 @@ mod tests {
             vis.motion_url.as_deref(),
             Some("https://mvod.itunes.apple.com/motion.m3u8")
         );
+    }
+
+    #[test]
+    fn single_to_parent_album_scoring_resolves_kaytranada_10_percent_over_instrumental() {
+        let songs = vec![
+            serde_json::json!({
+                "collectionId": 1529341435i64,
+                "collectionName": "BUBBA (Instrumental Version)",
+                "artistName": "KAYTRANADA",
+                "trackName": "10% (Instrumental)"
+            }),
+            serde_json::json!({
+                "collectionId": 1490035834i64,
+                "collectionName": "BUBBA",
+                "artistName": "KAYTRANADA",
+                "trackName": "10% (feat. Kali Uchis)"
+            }),
+        ];
+        let credits = vec!["kaytranada".to_string(), "kali uchis".to_string()];
+        let picked = pick_best_song_collection_id(&songs, "10", "10", &credits);
+        assert_eq!(picked.map(|(id, _)| id).as_deref(), Some("1490035834"));
     }
 }

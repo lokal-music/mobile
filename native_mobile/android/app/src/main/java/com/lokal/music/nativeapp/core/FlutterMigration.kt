@@ -36,6 +36,7 @@ import javax.crypto.spec.SecretKeySpec
 object FlutterMigration {
     private const val DONE_KEY = "flutter_migration_v1_done"
     private const val HISTORY_V2_KEY = "flutter_history_migration_v2_done"
+    private const val MOTION_CACHE_V3_KEY = "flutter_motion_cache_v3_done"
     private const val FLUTTER_DOUBLE_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBEb3VibGUu"
     private const val FLUTTER_LIST_JSON_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!"
     private const val FLUTTER_LIST_LEGACY_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu"
@@ -84,6 +85,44 @@ object FlutterMigration {
                 runCatching { core.setSetting(HISTORY_V2_KEY, "true") }
             }
         }
+
+        // Incremental v3 pass: import saved Flutter Canvas / Moving Cover offline cache & per-song disabled list.
+        if (core.getSetting(MOTION_CACHE_V3_KEY) != "true") {
+            try {
+                migrateV3MotionCache(context, core, prefs)
+                core.setSetting(MOTION_CACHE_V3_KEY, "true")
+            } catch (t: Throwable) {
+                LokalDiagnostics.error("Migration", "Flutter motion cache v3 migration error", t)
+                runCatching { core.setSetting(MOTION_CACHE_V3_KEY, "true") }
+            }
+        }
+    }
+
+    private fun migrateV3MotionCache(context: Context, core: LokalCoreClient, prefs: SharedPreferences) {
+        val disabled = prefStringList(prefs, "lokal.motion.disabled_songs")
+        if (disabled.isNotEmpty()) {
+            val existing = core.getSetting("motion_disabled_songs")
+                ?.split("\n")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+                .toMutableSet()
+            existing.addAll(disabled.map { it.trim() }.filter { it.isNotEmpty() })
+            core.setSetting("motion_disabled_songs", existing.joinToString("\n"))
+        }
+
+        val appFlutter = context.getDir("flutter", Context.MODE_PRIVATE)
+        val candidates = listOf(
+            File(context.filesDir, "motion_art_offline"),
+            File(appFlutter, "motion_art_offline")
+        )
+        var total = 0
+        for (dir in candidates) {
+            if (dir.isDirectory) {
+                total += runCatching { core.importFlutterMotionCache(dir.absolutePath) }.getOrDefault(0)
+            }
+        }
+        LokalDiagnostics.info("Migration", "Imported $total saved Flutter Canvas/motion cover entries into persistent cache")
     }
 
     private fun migrateV2PrefsAndHistory(context: Context, core: LokalCoreClient, prefs: SharedPreferences) {

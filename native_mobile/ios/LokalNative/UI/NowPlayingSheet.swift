@@ -243,6 +243,7 @@ struct MotionCoverAVPlayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerHostView {
         let view = PlayerHostView()
         view.backgroundColor = .clear
+        view.clipsToBounds = true
         view.playerLayer.videoGravity = .resizeAspectFill
         return view
     }
@@ -253,7 +254,18 @@ struct MotionCoverAVPlayerView: UIViewRepresentable {
             uiView.looper = nil
             uiView.queuePlayer?.pause()
             uiView.loadedUrl = urlString
-            if let url = URL(string: urlString) {
+            let resolvedUrl: URL? = {
+                if urlString.hasPrefix("file://") {
+                    let rawPath = String(urlString.dropFirst("file://".count))
+                    let decoded = rawPath.removingPercentEncoding ?? rawPath
+                    return URL(fileURLWithPath: decoded)
+                }
+                if urlString.hasPrefix("/") {
+                    return URL(fileURLWithPath: urlString)
+                }
+                return URL(string: urlString)
+            }()
+            if let url = resolvedUrl {
                 let item = AVPlayerItem(url: url)
                 let qp = AVQueuePlayer(playerItem: item)
                 qp.isMuted = true
@@ -297,7 +309,10 @@ struct NowPlayingSheet: View {
     @State private var spaceModeOpen = false
     @State private var spaceControlsVisible = true
     @State private var videoStageOpen = false
+    @State private var videoFullscreenPresented = false
     @State private var wasPlayingBeforeVideo = false
+    @State private var committedSwipeDir: CGFloat = 0
+    @State private var awaitingTrackId: String? = nil
     @State private var showLyricsSourceSheet = false
     @State private var showLyricsSearchSheet = false
     @State private var manualLinkExpanded = false
@@ -375,7 +390,9 @@ struct NowPlayingSheet: View {
         let accent = app.accentTheme.primaryColor
         let track = app.currentTrack
         let ambient = ambientColorForSeed(track.map { "\($0.artist):\($0.album)" }, fallback: accent)
-        let isFullscreenCover = app.artworkStyle == .fullscreenCover && overlayPanel == .none
+        let isFullscreenCover = app.artworkStyle == .fullscreenCover && !videoStageOpen && !spaceModeOpen
+        let motionPlaybackActive = app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
+        let motionAllowedForTrack = track.map { !app.isMotionDisabled(for: $0) } ?? false
 
         ZStack(alignment: .top) {
             // Edge-to-edge continuous blurred artwork backdrop
@@ -386,43 +403,80 @@ struct NowPlayingSheet: View {
                 isPlaying: app.isPlaying && !reduceMotion
             )
 
-            // Fullscreen Cover Mode (Image 1 design): Uncropped square cover with feathered top/bottom edges
-            // + vertically mirrored heavily blurred reflection extending down behind all controls.
+            // Fullscreen Cover Mode (1:1 Flutter FullBleedArtworkFrame + vertically mirrored reflection blur):
+            // Kept mounted while submenus (Queue/Lyrics/EQ/Sleep) open so AVPlayer pauses cleanly instead of
+            // tearing down mid-animation (zero jank!).
             if isFullscreenCover, let track = track {
                 GeometryReader { geo in
-                    // Same construction as Flutter's FullBleedArtworkFrame and BitChord's sleeve:
-                    // the cover runs edge to edge from the very top, one banner tall
-                    // (width + status bar + 56), and dissolves over its bottom 42% along a
-                    // smootherStep curve into an artwork-coloured blur behind it.
                     let topInset = max(geo.safeAreaInsets.top, 44)
                     let bannerH = min(geo.size.height, geo.size.width + topInset + 56)
+                    let reflectionTop = max(0, bannerH - 92)
+                    let reflectionH = max(180, geo.size.height - reflectionTop)
                     let fadeStops = Self.coverFadeStops()
                     ZStack(alignment: .top) {
                         if let urlStr = track.artworkUri {
+                            // Ambient base glow
                             fullCoverImage(urlString: urlStr, width: geo.size.width, height: geo.size.height)
-                                .scaleEffect(1.6)
-                                .blur(radius: 90)
-                                .saturation(1.15)
+                                .scaleEffect(1.42)
+                                .blur(radius: 84)
+                                .saturation(1.12)
+                                .opacity(0.65)
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .clipped()
                                 .id("fc-blur-" + urlStr)
                                 .transition(.opacity)
 
+                            // Vertically mirrored reflection blur projecting down behind lower controls (1:1 Flutter)
+                            ZStack {
+                                fullCoverImage(urlString: urlStr, width: geo.size.width, height: reflectionH)
+                                    .scaleEffect(x: 1.12, y: -1.16)
+                                    .blur(radius: 44)
+                                    .saturation(1.18)
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: Color.white.opacity(0.06), location: 0.0),
+                                        .init(color: Color.white.opacity(0.02), location: 0.45),
+                                        .init(color: .clear, location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            }
+                            .frame(width: geo.size.width, height: reflectionH)
+                            .clipped()
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.00),
+                                        .init(color: .black, location: 0.16),
+                                        .init(color: .black.opacity(0.92), location: 0.82),
+                                        .init(color: .black.opacity(0.72), location: 1.00)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .offset(y: reflectionTop)
+                            .id("fc-reflect-" + urlStr)
+                            .transition(.opacity)
+
+                            // Top full-bleed cover banner with smootherStep dissolve into mirrored reflection
                             fullCoverImage(urlString: urlStr, width: geo.size.width, height: bannerH)
                                 .frame(width: geo.size.width, height: bannerH)
+                                .clipped()
                                 .mask(
                                     LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom)
                                 )
                                 .id("fc-art-" + urlStr)
                                 .transition(.opacity)
                         }
-                        if let motion = app.activeMotionCover, app.motionCoversEnabled, !reduceMotion {
+                        if let motion = app.activeMotionCover, app.motionCoversEnabled, motionAllowedForTrack, !reduceMotion {
                             if motion.isSpotifyCanvas {
-                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: app.isPlaying)
+                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: motionPlaybackActive)
                                     .frame(width: geo.size.width, height: geo.size.height)
                                     .clipped()
                             } else {
-                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: app.isPlaying)
+                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: motionPlaybackActive)
                                     .frame(width: geo.size.width, height: bannerH)
                                     .clipped()
                                     .mask(LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom))
@@ -433,17 +487,23 @@ struct NowPlayingSheet: View {
                                 .init(color: Color.black.opacity(0.28), location: 0.00),
                                 .init(color: .clear, location: 0.14),
                                 .init(color: .clear, location: 0.48),
-                                .init(color: Color.black.opacity(0.36), location: 0.62),
-                                .init(color: Color.black.opacity(0.58), location: 0.84),
+                                .init(color: Color.black.opacity(0.34), location: 0.62),
+                                .init(color: Color.black.opacity(0.56), location: 0.84),
                                 .init(color: Color.black.opacity(0.72), location: 1.00)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                         .opacity(clearViewHidden ? 0.14 : 1.0)
+
+                        // Smooth dark veil when overlay panel (Queue/Lyrics/Share) opens over Canvas
+                        Color.black
+                            .opacity(overlayPanel != .none ? 0.72 : 0.0)
+                            .animation(.easeInOut(duration: 0.22), value: overlayPanel)
                     }
                     .animation(.easeInOut(duration: 0.8), value: track.artworkUri)
                     .ignoresSafeArea()
+                    .allowsHitTesting(overlayPanel == .none)
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.25)) { clearViewHidden.toggle() }
                     }
@@ -695,11 +755,43 @@ struct NowPlayingSheet: View {
                 onConsumeInitialPanel()
             }
         }
+        .onChange(of: app.currentTrack?.id) { newId in
+            if awaitingTrackId != nil && newId != awaitingTrackId {
+                var txn = Transaction()
+                txn.disablesAnimations = true
+                withTransaction(txn) {
+                    artworkDragX = 0
+                    committedSwipeDir = 0
+                    awaitingTrackId = nil
+                }
+            }
+        }
         .onChange(of: app.currentIndex) { _ in
             prefetchAdjacentCovers()
             if videoStageOpen {
                 videoStageOpen = false
                 wasPlayingBeforeVideo = false
+            }
+        }
+        .fullScreenCover(isPresented: $videoFullscreenPresented) {
+            if let vid = app.matchedMusicVideoId {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    MusicVideoWebView(videoId: vid)
+                        .ignoresSafeArea()
+                    Button {
+                        videoFullscreenPresented = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.62))
+                            .clipShape(Circle())
+                    }
+                    .padding(.top, 52)
+                    .padding(.trailing, 18)
+                }
             }
         }
         .onChange(of: initialPanel) { panel in
@@ -788,47 +880,80 @@ struct NowPlayingSheet: View {
     private func coverStage(track: Track, accent: Color, ambient: Color) -> some View {
         GeometryReader { geo in
             let side = min(geo.size.width - 44, geo.size.height - 16, 350)
+            let stride = side + 26
+            let activeDir: CGFloat = {
+                if committedSwipeDir != 0 { return committedSwipeDir }
+                if artworkDragX < -2 { return -1 }
+                if artworkDragX > 2 { return 1 }
+                return 0
+            }()
+            let canNext = app.queue.count > 1 && (app.currentIndex + 1 < app.queue.count || app.repeatMode == .all)
+            let canPrev = app.queue.count > 1 && app.currentIndex > 0
             let adjacentTrack: Track? = {
-                if artworkDragX < -10 && app.currentIndex + 1 < app.queue.count {
-                    return app.queue[app.currentIndex + 1]
-                } else if artworkDragX > 10 && app.currentIndex - 1 >= 0 {
+                if activeDir < 0 {
+                    if app.currentIndex + 1 < app.queue.count { return app.queue[app.currentIndex + 1] }
+                    if app.repeatMode == .all { return app.queue.first }
+                } else if activeDir > 0 && app.currentIndex - 1 >= 0 {
                     return app.queue[app.currentIndex - 1]
                 }
                 return nil
             }()
+            let progress = min(1.0, abs(artworkDragX) / max(1, stride))
+            let motionPlaybackActive = app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
+            let motionAllowed = !app.isMotionDisabled(for: track)
 
             ZStack {
                 if videoStageOpen, let vid = app.matchedMusicVideoId {
-                    ZStack(alignment: .topTrailing) {
-                        MusicVideoWebView(videoId: vid)
-                            .frame(width: geo.size.width - 16, height: (geo.size.width - 16) * 9 / 16)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        HStack(spacing: 8) {
-                            if let url = URL(string: "https://www.youtube.com/watch?v=\(vid)") {
-                                Link(destination: url) {
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .frame(width: 28, height: 28)
-                                        .background(Color.black.opacity(0.65))
-                                        .clipShape(Circle())
-                                }
+                    // 1:1 Flutter Music Video inline stage: true edge-to-edge 16:9 + ambient edge-blur projection
+                    // spilling above & below the widescreen bars, with ONLY a discreet top-right fullscreen button.
+                    let videoW = geo.size.width
+                    let videoH = videoW * 9 / 16
+                    ZStack {
+                        AsyncImage(url: URL(string: "https://i.ytimg.com/vi/\(vid)/hqdefault.jpg")) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            } else {
+                                Color.clear
                             }
-                            Button { closeVideoStage() } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(width: 28, height: 28)
-                                    .background(Color.black.opacity(0.65))
+                        }
+                        .frame(width: videoW * 1.16, height: videoH * 1.65)
+                        .blur(radius: 44)
+                        .opacity(0.76)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.00),
+                                    .init(color: .black.opacity(0.80), location: 0.24),
+                                    .init(color: .black, location: 0.50),
+                                    .init(color: .black.opacity(0.80), location: 0.76),
+                                    .init(color: .clear, location: 1.00)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+
+                        ZStack(alignment: .topTrailing) {
+                            MusicVideoWebView(videoId: vid)
+                                .frame(width: videoW, height: videoH)
+                            Button {
+                                videoFullscreenPresented = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.92))
+                                    .frame(width: 30, height: 30)
+                                    .background(Color.black.opacity(0.45))
                                     .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .padding(10)
                         }
-                        .padding(10)
                     }
                 } else {
-                    if let adj = adjacentTrack {
-                        let sideSign: CGFloat = artworkDragX < 0 ? 1 : -1
+                    // Incoming adjacent cover glides dead-center seamlessly on swipe handover (ZERO double-offset!)
+                    if let adj = adjacentTrack, activeDir != 0 {
+                        let sideSign: CGFloat = activeDir < 0 ? 1 : -1
                         ResponsiveTrackArtworkView(
                             urlString: adj.artworkUri,
                             cornerRadius: 18,
@@ -837,54 +962,58 @@ struct NowPlayingSheet: View {
                             showBorder: true
                         )
                         .frame(width: side, height: side)
-                        .offset(x: artworkDragX * 0.45 + sideSign * side * 0.96)
-                        .opacity(0.85)
+                        .scaleEffect(0.92 + 0.08 * progress)
+                        .opacity(Double(0.55 + 0.45 * progress))
+                        .offset(x: artworkDragX + sideSign * stride)
                     }
 
                     if app.artworkStyle == .rotatingCD {
-                    ZStack {
-                        ResponsiveTrackArtworkView(
-                            urlString: track.artworkUri,
-                            cornerRadius: side / 2,
-                            accent: accent,
-                            seed: "\(track.artist):\(track.album)",
-                            showBorder: false
-                        )
-                        .frame(width: side, height: side)
-                        .clipShape(Circle())
-                        .overlay(
+                        ZStack {
+                            ResponsiveTrackArtworkView(
+                                urlString: track.artworkUri,
+                                cornerRadius: side / 2,
+                                accent: accent,
+                                seed: "\(track.artist):\(track.album)",
+                                showBorder: false
+                            )
+                            .frame(width: side, height: side)
+                            .clipShape(Circle())
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.white.opacity(0.24), lineWidth: 2)
+                            )
                             Circle()
-                                .stroke(Color.white.opacity(0.24), lineWidth: 2)
-                        )
-                        Circle()
-                            .fill(Color.white.opacity(0.18))
-                            .frame(width: side * 0.31, height: side * 0.31)
-                            .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1.5))
-                        Circle()
-                            .fill(app.accentTheme.backgroundColor)
-                            .frame(width: side * 0.11, height: side * 0.11)
-                    }
-                    .rotationEffect(.degrees(cdAngle))
-                    .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
-                } else {
-                    ZStack {
-                        ResponsiveTrackArtworkView(
-                            urlString: track.artworkUri,
-                            cornerRadius: 18,
-                            accent: accent,
-                            seed: "\(track.artist):\(track.album)",
-                            showBorder: true
-                        )
-                        if let motion = app.activeMotionCover, app.motionCoversEnabled, !reduceMotion {
-                            MotionCoverAVPlayerView(urlString: motion.url, isPlaying: app.isPlaying)
-                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .fill(Color.white.opacity(0.18))
+                                .frame(width: side * 0.31, height: side * 0.31)
+                                .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1.5))
+                            Circle()
+                                .fill(app.accentTheme.backgroundColor)
+                                .frame(width: side * 0.11, height: side * 0.11)
                         }
+                        .rotationEffect(.degrees(cdAngle))
+                        .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
+                        .offset(x: artworkDragX)
+                    } else {
+                        ZStack {
+                            ResponsiveTrackArtworkView(
+                                urlString: track.artworkUri,
+                                cornerRadius: 18,
+                                accent: accent,
+                                seed: "\(track.artist):\(track.album)",
+                                showBorder: true
+                            )
+                            if let motion = app.activeMotionCover, app.motionCoversEnabled, motionAllowed, !reduceMotion {
+                                MotionCoverAVPlayerView(urlString: motion.url, isPlaying: motionPlaybackActive)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            }
+                        }
+                        .frame(width: side, height: side)
+                        .scaleEffect((app.isPlaying || reduceMotion ? 1.0 : 0.93) * (1.0 - 0.05 * progress))
+                        .opacity(Double(1.0 - 0.18 * progress))
+                        .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
+                        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78), value: app.isPlaying)
+                        .offset(x: artworkDragX)
                     }
-                    .frame(width: side, height: side)
-                    .scaleEffect(app.isPlaying || reduceMotion ? 1.0 : 0.93)
-                    .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
-                    .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78), value: app.isPlaying)
-                }
                 }
 
                 if showLikeBurst {
@@ -895,10 +1024,11 @@ struct NowPlayingSheet: View {
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-            .offset(x: artworkDragX * 0.45)
             .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
             .contentShape(Rectangle())
             .onTapGesture(count: 2) {
+                guard !videoStageOpen else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 if !track.liked {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) {
@@ -911,20 +1041,51 @@ struct NowPlayingSheet: View {
                 app.toggleLike(track.id)
             }
             .gesture(
-                DragGesture(minimumDistance: 14)
+                DragGesture(minimumDistance: 12)
                     .onChanged { value in
+                        guard !videoStageOpen else { return }
                         if abs(value.translation.width) > abs(value.translation.height) {
                             isPullingDown = false
-                            artworkDragX = value.translation.width
+                            let raw = value.translation.width
+                            let allowed = (raw < 0 && canNext) || (raw > 0 && canPrev)
+                            artworkDragX = allowed ? raw : raw * 0.25
                         }
                     }
                     .onEnded { value in
-                        if abs(artworkDragX) > 64 {
+                        guard !videoStageOpen else { return }
+                        let predicted = value.predictedEndTranslation.width
+                        let threshold = side * 0.26
+                        let commitNext = (artworkDragX < -threshold || predicted < -side * 0.65) && canNext
+                        let commitPrev = (artworkDragX > threshold || predicted > side * 0.65) && canPrev
+                        if commitNext || commitPrev {
+                            let dir: CGFloat = commitNext ? -1 : 1
                             UISelectionFeedbackGenerator().selectionChanged()
-                            if artworkDragX < 0 { app.nextTrack() } else { app.previousTrack() }
-                        }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                            artworkDragX = 0
+                            committedSwipeDir = dir
+                            let prevId = track.id
+                            awaitingTrackId = prevId
+                            withAnimation(.easeOut(duration: 0.20)) {
+                                artworkDragX = dir * stride
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                if commitNext { app.nextTrack() } else { app.previousTrack() }
+                            }
+                            // Safety fallback if track ID did not change (e.g. single-track repeat)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                                if awaitingTrackId == prevId {
+                                    var txn = Transaction()
+                                    txn.disablesAnimations = true
+                                    withTransaction(txn) {
+                                        artworkDragX = 0
+                                        committedSwipeDir = 0
+                                        awaitingTrackId = nil
+                                    }
+                                }
+                            }
+                        } else {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                                artworkDragX = 0
+                                committedSwipeDir = 0
+                            }
                         }
                     }
             )
@@ -1021,6 +1182,19 @@ struct NowPlayingSheet: View {
                                 wasPlayingBeforeVideo = app.pauseForVideo()
                                 videoStageOpen = true
                             }
+                        }
+                    }
+                    if let cur = app.currentTrack, app.motionCoversEnabled, (app.activeMotionCover != nil || app.isMotionDisabled(for: cur)) {
+                        let disabled = app.isMotionDisabled(for: cur)
+                        footerPill(
+                            icon: disabled ? "photo" : "sparkles",
+                            label: disabled ? "Static" : "Cover",
+                            active: !disabled,
+                            accent: accent,
+                            width: chipWidth
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            app.togglePerSongMotion(track: cur)
                         }
                     }
                     footerPill(icon: "moon.zzz.fill", label: sleepLabel, active: app.sleepTimerRemainingSec != nil, accent: accent, width: chipWidth) {

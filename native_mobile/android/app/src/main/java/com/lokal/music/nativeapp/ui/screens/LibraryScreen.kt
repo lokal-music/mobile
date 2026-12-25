@@ -583,18 +583,6 @@ fun LibraryScreen(
                                                 seed = album.key,
                                                 modifier = Modifier.fillMaxSize()
                                             )
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(8.dp)
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(palette.accent)
-                                                    .clickable { controller.playQueue(album.tracks, 0, source = album.album) },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Default.PlayArrow, "Play Album", tint = palette.onAccent, modifier = Modifier.size(18.dp))
-                                            }
                                         }
                                         Text(album.album, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
@@ -763,39 +751,111 @@ fun LibraryScreen(
                 }
 
                 LibrarySectionTab.ARTISTS -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 175.dp)
-                    ) {
-                        items(artists, key = { it.key }) { (artistName, artistTracks) ->
-                            val albumCount = remember(artistTracks) { artistTracks.map { it.album }.distinct().size }
-                            val artUri = artistTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
-                            val isFollowed = state.followedArtists.any { it.equals(artistName, ignoreCase = true) }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onOpenDetail(DetailDestination.Artist(name = artistName, initialOnline = true))
+                    var artistSearch by remember { mutableStateOf("") }
+                    var artistSort by remember { mutableStateOf(0) } // 0=A-Z, 1=Z-A, 2=Most songs, 3=Most played
+                    val filteredArtists = remember(artists, artistSearch, artistSort) {
+                        val q = artistSearch.trim().lowercase()
+                        val base = if (q.isEmpty()) artists else artists.filter { it.key.lowercase().contains(q) }
+                        when (artistSort) {
+                            1 -> base.sortedByDescending { it.key.lowercase() }
+                            2 -> base.sortedByDescending { it.value.size }
+                            3 -> base.sortedByDescending { e -> e.value.sumOf { it.playCount } }
+                            else -> base.sortedBy { it.key.lowercase() }
+                        }
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        OutlinedTextField(
+                            value = artistSearch,
+                            onValueChange = { artistSearch = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 6.dp),
+                            placeholder = { Text("Search artists…", fontSize = LokalType.Body, color = palette.textMuted) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (artistSearch.isNotEmpty()) {
+                                    IconButton(onClick = { artistSearch = "" }) {
+                                        Icon(Icons.Default.Close, "Clear", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                                     }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                TrackArtwork(artworkUri = artUri, size = 46.dp, cornerRadius = 50.dp, seed = artistName)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(artistName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(50),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.accent,
+                                unfocusedBorderColor = palette.border,
+                                focusedContainerColor = palette.surfaceCard,
+                                unfocusedContainerColor = palette.surfaceCard
+                            )
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 18.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("A–Z", "Z–A", "Most songs", "Most played").forEachIndexed { idx, label ->
+                                val active = artistSort == idx
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (active) palette.accent else palette.surfaceCard)
+                                        .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(50))
+                                        .clickable { artistSort = idx }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                                ) {
                                     Text(
-                                        if (artistTracks.isEmpty()) "Followed artist"
-                                        else "$albumCount album${if (albumCount == 1) "" else "s"} · ${artistTracks.size} tracks",
-                                        fontSize = LokalType.Small,
-                                        color = palette.textSecondary
+                                        label,
+                                        fontSize = LokalType.Caption,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) palette.onAccent else palette.textSecondary
                                     )
                                 }
-                                if (isFollowed) {
-                                    Icon(Icons.Default.Star, null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                }
-                                Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
                             }
-                            HorizontalDivider(color = palette.border)
+                            Text(
+                                "${filteredArtists.size} artists",
+                                fontFamily = DMMonoFontFamily,
+                                fontSize = LokalType.Micro,
+                                color = palette.textMuted,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 175.dp)
+                        ) {
+                            items(filteredArtists, key = { it.key }) { (artistName, artistTracks) ->
+                                val albumCount = remember(artistTracks) { artistTracks.map { it.album }.distinct().size }
+                                val artUri = artistTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                                val isFollowed = state.followedArtists.any { it.equals(artistName, ignoreCase = true) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onOpenDetail(DetailDestination.Artist(name = artistName, initialOnline = true))
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    TrackArtwork(artworkUri = artUri, size = 46.dp, cornerRadius = 50.dp, seed = artistName)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(artistName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (artistTracks.isEmpty()) "Followed artist"
+                                            else "$albumCount album${if (albumCount == 1) "" else "s"} · ${artistTracks.size} tracks",
+                                            fontSize = LokalType.Small,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                    if (isFollowed) {
+                                        Icon(Icons.Default.Star, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                    Icon(Icons.Default.ChevronRight, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                                }
+                                HorizontalDivider(color = palette.border)
+                            }
                         }
                     }
                 }

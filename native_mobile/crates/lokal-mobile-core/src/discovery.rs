@@ -1143,6 +1143,187 @@ fn spotify_pathfinder(
         .map_err(|e| format!("Invalid Spotify Pathfinder JSON: {e}"))
 }
 
+/// Fetches ALL tracks from a Spotify playlist via Pathfinder pagination (NO 100 or 1000 cap).
+pub fn spotify_fetch_playlist_tracks_all(
+    uri: &str,
+    pl_hash: &str,
+    access_token: &str,
+    client_token: &str,
+    max_tracks: Option<usize>,
+) -> Vec<DiscoveryTrack> {
+    let mut tracks = Vec::new();
+    let mut offset = 0usize;
+    let hard_pages = 10_000usize;
+    for _page in 0..hard_pages {
+        if let Some(cap) = max_tracks {
+            if offset >= cap {
+                break;
+            }
+        }
+        let page_size = match max_tracks {
+            Some(cap) => (cap - offset).clamp(1, 100),
+            None => 100,
+        };
+        let Ok(pval) = spotify_pathfinder(
+            "fetchPlaylist",
+            pl_hash,
+            json!({
+                "uri": uri,
+                "offset": offset,
+                "limit": page_size,
+                "enableWatchFeedEntrypoint": false,
+                "includeEpisodeContentRatingsV2": false
+            }),
+            access_token,
+            client_token,
+        ) else {
+            break;
+        };
+        let Some(content) = pval.pointer("/data/playlistV2/content") else {
+            break;
+        };
+        let total = content.get("totalCount").and_then(|v| v.as_u64()).map(|n| n as usize);
+        let Some(items) = content.get("items").and_then(|v| v.as_array()) else {
+            break;
+        };
+        if items.is_empty() {
+            break;
+        }
+        for (i, it) in items.iter().enumerate() {
+            let Some(td) = it.pointer("/itemV2/data") else { continue };
+            let title = td.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let artist = td
+                .pointer("/artists/items")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.pointer("/profile/name").and_then(|n| n.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            if title.is_empty() || artist.is_empty() {
+                continue;
+            }
+            let album = td.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let art = td
+                .pointer("/albumOfTrack/coverArt/sources")
+                .and_then(|v| v.as_array())
+                .and_then(|srcs| srcs.iter().max_by_key(|s| s.get("width").and_then(|w| w.as_i64()).unwrap_or(0)))
+                .and_then(|s| s.get("url").and_then(|u| u.as_str()))
+                .map(|s| s.to_string());
+            let dur = td
+                .pointer("/trackDuration/totalMilliseconds")
+                .or_else(|| td.pointer("/duration/totalMilliseconds"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            tracks.push(DiscoveryTrack {
+                id: format!("sp:{uri}:{}", offset + i),
+                title: title.to_string(),
+                artist,
+                album,
+                duration_ms: dur,
+                artwork_url: art,
+                video_id: None,
+                source_provider: "spotify".to_string(),
+            });
+        }
+        offset += items.len();
+        if let Some(tot) = total {
+            if offset >= tot {
+                break;
+            }
+        } else if items.len() < page_size {
+            break;
+        }
+    }
+    tracks
+}
+
+/// Fetches ALL liked songs from Spotify library via Pathfinder pagination (NO 100 or 1000 cap).
+pub fn spotify_fetch_liked_tracks_all(
+    lib_hash: &str,
+    access_token: &str,
+    client_token: &str,
+    max_tracks: Option<usize>,
+) -> Vec<DiscoveryTrack> {
+    let mut liked = Vec::new();
+    let mut offset = 0usize;
+    let cap = max_tracks.unwrap_or(50_000);
+    while offset < cap {
+        let page_size = (cap - offset).clamp(1, 100);
+        let Ok(lib_val) = spotify_pathfinder(
+            "fetchLibraryTracks",
+            lib_hash,
+            json!({ "offset": offset, "limit": page_size }),
+            access_token,
+            client_token,
+        ) else {
+            break;
+        };
+        let Some(lib) = lib_val.pointer("/data/me/library/tracks") else {
+            break;
+        };
+        let total = lib.get("totalCount").and_then(|v| v.as_u64()).map(|n| n as usize);
+        let Some(items) = lib.get("items").and_then(|v| v.as_array()) else {
+            break;
+        };
+        if items.is_empty() {
+            break;
+        }
+        for (i, it) in items.iter().enumerate() {
+            let Some(td) = it.pointer("/track/data") else { continue };
+            let title = td.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let artist = td
+                .pointer("/artists/items")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.pointer("/profile/name").and_then(|n| n.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            if title.is_empty() || artist.is_empty() {
+                continue;
+            }
+            let album = td.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let art = td
+                .pointer("/albumOfTrack/coverArt/sources")
+                .and_then(|v| v.as_array())
+                .and_then(|srcs| srcs.iter().max_by_key(|s| s.get("width").and_then(|w| w.as_i64()).unwrap_or(0)))
+                .and_then(|s| s.get("url").and_then(|u| u.as_str()))
+                .map(|s| s.to_string());
+            let dur = td
+                .pointer("/duration/totalMilliseconds")
+                .or_else(|| td.pointer("/trackDuration/totalMilliseconds"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            liked.push(DiscoveryTrack {
+                id: format!("sp:liked:{}", offset + i),
+                title: title.to_string(),
+                artist,
+                album,
+                duration_ms: dur,
+                artwork_url: art,
+                video_id: None,
+                source_provider: "spotify".to_string(),
+            });
+        }
+        offset += items.len();
+        if let Some(tot) = total {
+            if offset >= tot {
+                break;
+            }
+        } else if items.len() < page_size {
+            break;
+        }
+    }
+    liked
+}
+
 fn fetch_spotify(
     db: &LibraryDb,
     access_token_arg: Option<&str>,
@@ -1232,7 +1413,8 @@ fn fetch_spotify(
         &access_token,
         &client_token,
     ) {
-        let mut playlists: Vec<(u8, String, String, String, Option<String>)> = Vec::new();
+        let mut personal_playlists: Vec<(String, String, String, Option<String>)> = Vec::new();
+        let mut editorial_playlists: Vec<(String, String, String, Option<String>)> = Vec::new();
         let mut seen_uri = HashSet::new();
         if let Some(sections) = home_val.pointer("/data/home/sectionContainer/sections/items").and_then(|v| v.as_array()) {
             for sec in sections {
@@ -1242,7 +1424,11 @@ fn fetch_spotify(
                         if data.get("__typename").and_then(|v| v.as_str()) != Some("Playlist") {
                             continue;
                         }
-                        let uri = data.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                        let uri = data
+                            .get("uri")
+                            .or_else(|| item.get("uri"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
                         if uri.is_empty() || name.is_empty() || !seen_uri.insert(uri.to_string()) {
                             continue;
@@ -1253,124 +1439,87 @@ fn fetch_spotify(
                             continue;
                         }
                         let art = data
-                            .pointer("/images/items/0/sources/0/url")
-                            .and_then(|v| v.as_str())
+                            .pointer("/images/items/0/sources")
+                            .and_then(|v| v.as_array())
+                            .and_then(|srcs| srcs.iter().max_by_key(|s| s.get("width").and_then(|w| w.as_i64()).unwrap_or(0)))
+                            .and_then(|s| s.get("url").and_then(|u| u.as_str()))
                             .map(|s| s.to_string());
-                        let desc = data.get("description").and_then(|v| v.as_str()).unwrap_or("Spotify Mix").to_string();
-                        playlists.push((if is_personal { 0 } else { 1 }, uri.to_string(), name.to_string(), desc, art));
+                        let desc = data.get("description").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).unwrap_or(if is_personal { "Spotify personal mix" } else { "Spotify" }).to_string();
+                        if is_personal {
+                            personal_playlists.push((uri.to_string(), name.to_string(), desc, art));
+                        } else {
+                            editorial_playlists.push((uri.to_string(), name.to_string(), desc, art));
+                        }
                     }
                 }
             }
         }
-        playlists.sort_by_key(|p| p.0);
-        playlists.truncate(5);
+        // Preserve ALL Spotify Home mixes (personal mixes first, then Spotify mixes — matching Flutter's SpotifyWebApi.getPlaylists()!)
+        let all_playlists: Vec<_> = personal_playlists.into_iter().chain(editorial_playlists).collect();
 
-        for (_, uri, name, desc, cover) in playlists {
-            if let Ok(pval) = spotify_pathfinder(
-                "fetchPlaylist",
-                &pl_hash,
-                json!({
-                    "uri": uri,
-                    "offset": 0,
-                    "limit": 25,
-                    "enableWatchFeedEntrypoint": false,
-                    "includeEpisodeContentRatingsV2": false
-                }),
-                &access_token,
-                &client_token,
-            ) {
-                let mut tracks = Vec::new();
-                if let Some(items) = pval.pointer("/data/playlistV2/content/items").and_then(|v| v.as_array()) {
-                    for (idx, it) in items.iter().take(25).enumerate() {
-                        let Some(td) = it.pointer("/itemV2/data") else { continue };
-                        let title = td.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        let artist = td
-                            .pointer("/artists/items/0/profile/name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        if title.is_empty() || artist.is_empty() { continue; }
-                        let album = td.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                        let art = td
-                            .pointer("/albumOfTrack/coverArt/sources/0/url")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        let dur = td.pointer("/trackDuration/totalMilliseconds").and_then(|v| v.as_i64()).unwrap_or(0);
-                        tracks.push(DiscoveryTrack {
-                            id: format!("sp:{uri}:{idx}"),
-                            title: title.to_string(),
-                            artist: artist.to_string(),
-                            album,
-                            duration_ms: dur,
-                            artwork_url: art,
-                            video_id: None,
-                            source_provider: "spotify".to_string(),
-                        });
+        // Fetch full tracks in parallel batches (4 threads at a time) with NO 25-track or 100-track truncation
+        let fetched_shelves: Vec<Option<DiscoveryShelf>> = std::thread::scope(|s| {
+            let mut results: Vec<Option<DiscoveryShelf>> = vec![None; all_playlists.len()];
+            for chunk_start in (0..all_playlists.len()).step_by(6) {
+                let chunk_end = (chunk_start + 6).min(all_playlists.len());
+                let handles: Vec<_> = (chunk_start..chunk_end)
+                    .map(|idx| {
+                        let (uri, name, desc, cover) = &all_playlists[idx];
+                        let pl_h = &pl_hash;
+                        let acc = &access_token;
+                        let cli = &client_token;
+                        s.spawn(move || {
+                            let tracks = spotify_fetch_playlist_tracks_all(uri, pl_h, acc, cli, None);
+                            if tracks.is_empty() {
+                                None
+                            } else {
+                                Some(DiscoveryShelf {
+                                    id: uri.clone(),
+                                    title: name.clone(),
+                                    subtitle: desc.clone(),
+                                    artwork_url: cover.clone().or_else(|| tracks.iter().find_map(|t| t.artwork_url.clone())),
+                                    tracks,
+                                })
+                            }
+                        })
+                    })
+                    .collect();
+                for (offset_i, h) in handles.into_iter().enumerate() {
+                    if let Ok(shelf) = h.join() {
+                        results[chunk_start + offset_i] = shelf;
                     }
-                }
-                if !tracks.is_empty() {
-                    if quick_picks.is_empty() {
-                        quick_picks.extend(tracks.iter().take(10).cloned());
-                    }
-                    mixes.push(DiscoveryShelf {
-                        id: uri,
-                        title: name,
-                        subtitle: desc,
-                        artwork_url: cover.or_else(|| tracks.iter().find_map(|t| t.artwork_url.clone())),
-                        tracks,
-                    });
                 }
             }
+            results
+        });
+
+        for shelf in fetched_shelves.into_iter().flatten() {
+            if quick_picks.is_empty() {
+                quick_picks.extend(shelf.tracks.iter().take(12).cloned());
+            }
+            mixes.push(shelf);
         }
     }
 
-    if let Ok(lib_val) = spotify_pathfinder(
-        "fetchLibraryTracks",
-        &lib_hash,
-        json!({ "offset": 0, "limit": 30 }),
-        &access_token,
-        &client_token,
-    ) {
-        let mut liked = Vec::new();
-        if let Some(items) = lib_val.pointer("/data/me/library/tracks/items").and_then(|v| v.as_array()) {
-            for (idx, it) in items.iter().enumerate() {
-                let Some(td) = it.pointer("/track/data") else { continue };
-                let title = td.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let artist = td.pointer("/artists/items/0/profile/name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                if title.is_empty() || artist.is_empty() { continue; }
-                let album = td.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                let art = td.pointer("/albumOfTrack/coverArt/sources/0/url").and_then(|v| v.as_str()).map(|s| s.to_string());
-                let dur = td.pointer("/duration/totalMilliseconds").and_then(|v| v.as_i64()).unwrap_or(0);
-                liked.push(DiscoveryTrack {
-                    id: format!("sp:liked:{idx}"),
-                    title: title.to_string(),
-                    artist: artist.to_string(),
-                    album,
-                    duration_ms: dur,
-                    artwork_url: art,
-                    video_id: None,
-                    source_provider: "spotify".to_string(),
-                });
-            }
+    // Paginate Liked Songs cleanly (no 30/100/1000 cap)
+    let liked = spotify_fetch_liked_tracks_all(&lib_hash, &access_token, &client_token, Some(500));
+    if !liked.is_empty() {
+        if quick_picks.is_empty() {
+            quick_picks.extend(liked.iter().take(12).cloned());
         }
-        if !liked.is_empty() {
-            if quick_picks.is_empty() {
-                quick_picks.extend(liked.iter().take(10).cloned());
-            }
-            mixes.push(DiscoveryShelf {
-                id: "spotify_liked".to_string(),
-                title: "Spotify Liked Songs".to_string(),
-                subtitle: "Synced from your Spotify library".to_string(),
-                artwork_url: liked.iter().find_map(|t| t.artwork_url.clone()),
-                tracks: liked,
-            });
-        }
+        mixes.push(DiscoveryShelf {
+            id: "spotify_liked".to_string(),
+            title: "Spotify Liked Songs".to_string(),
+            subtitle: format!("{} tracks synced from your Spotify library", liked.len()),
+            artwork_url: liked.iter().find_map(|t| t.artwork_url.clone()),
+            tracks: liked,
+        });
     }
 
     let fresh_finds: Vec<DiscoveryTrack> = mixes
         .iter()
         .flat_map(|m| m.tracks.iter().take(5).cloned())
-        .take(20)
+        .take(30)
         .collect();
     let err = if mixes.is_empty() && quick_picks.is_empty() {
         Some("Spotify Web Player returned no shelves — refresh your sp_dc session cookie in Accounts.".to_string())

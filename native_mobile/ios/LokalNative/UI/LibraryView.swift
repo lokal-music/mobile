@@ -23,6 +23,15 @@ private struct LibraryArtistItem: Identifiable {
     let albumCount: Int
     let artworkUrl: String?
     let isFollowed: Bool
+    let totalPlays: Int64
+}
+
+private enum ArtistSortOption: String, CaseIterable, Identifiable {
+    case az = "A–Z"
+    case za = "Z–A"
+    case mostSongs = "Most songs"
+    case mostPlayed = "Most played"
+    var id: String { rawValue }
 }
 
 struct LibraryView: View {
@@ -42,6 +51,8 @@ struct LibraryView: View {
     @State private var activePlaylistId: String? = nil
     @State private var activePlaylistTracks: [Track] = []
     @State private var albumSearchQuery = ""
+    @State private var artistSearchQuery = ""
+    @State private var artistSort: ArtistSortOption = .az
     @State private var openGenre: GenreGroup? = nil
     @State private var showRenameAlert = false
     @State private var renameText = ""
@@ -146,7 +157,8 @@ struct LibraryView: View {
                 trackCount: tracks.count,
                 albumCount: albums,
                 artworkUrl: art,
-                isFollowed: app.followedArtists.contains(key)
+                isFollowed: app.followedArtists.contains(key),
+                totalPlays: tracks.reduce(0) { $0 + $1.playCount }
             )
         }
         let q = norm(app.searchQuery)
@@ -162,11 +174,29 @@ struct LibraryView: View {
                     trackCount: 0,
                     albumCount: 0,
                     artworkUrl: nil,
-                    isFollowed: true
+                    isFollowed: true,
+                    totalPlays: 0
                 )
             }
         }
-        return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let aq = norm(artistSearchQuery)
+        let filtered = aq.isEmpty ? Array(map.values) : map.values.filter { norm($0.name).contains(aq) }
+        switch artistSort {
+        case .az:
+            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .za:
+            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
+        case .mostSongs:
+            return filtered.sorted {
+                if $0.trackCount != $1.trackCount { return $0.trackCount > $1.trackCount }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        case .mostPlayed:
+            return filtered.sorted {
+                if $0.totalPlays != $1.totalPlays { return $0.totalPlays > $1.totalPlays }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        }
     }
 
     private var likedTracks: [Track] {
@@ -695,11 +725,57 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func artistsTab(accent: Color, cardFill: Color) -> some View {
-        if mergedArtists.isEmpty {
-            emptyState(icon: "person.2", title: "No artists yet", subtitle: "Local artists and followed artists appear here.")
-        } else {
-            LazyVStack(spacing: 10) {
-                ForEach(mergedArtists) { artist in
+        let artists = mergedArtists
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                TextField("Search artists…", text: $artistSearchQuery)
+                    .foregroundColor(.white)
+                    .font(.system(size: 14))
+                    .autocorrectionDisabled()
+                if !artistSearchQuery.isEmpty {
+                    Button { artistSearchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(.gray)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.08))
+            .clipShape(Capsule())
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ArtistSortOption.allCases) { opt in
+                        let selected = artistSort == opt
+                        Button {
+                            artistSort = opt
+                        } label: {
+                            Text(opt.rawValue)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(selected ? .black : .white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(selected ? accent : Color.white.opacity(0.08))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if artists.isEmpty {
+                emptyState(
+                    icon: "person.2",
+                    title: artistSearchQuery.isEmpty ? "No artists yet" : "No matching artists",
+                    subtitle: artistSearchQuery.isEmpty ? "Local artists and followed artists appear here." : "Try another artist name."
+                )
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(artists) { artist in
                     let tint = ambientColorForSeed(artist.name, fallback: accent)
                     HStack(spacing: 12) {
                         ZStack {
@@ -746,9 +822,10 @@ struct LibraryView: View {
                         ))
                     }
                 }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 165)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 165)
         }
     }
 

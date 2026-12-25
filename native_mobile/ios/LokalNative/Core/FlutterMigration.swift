@@ -10,6 +10,7 @@ import zlib
 enum FlutterMigration {
     private static let doneKey = "flutter_migration_v1_done"
     private static let historyV2Key = "flutter_history_migration_v2_done"
+    private static let motionCacheV3Key = "flutter_motion_cache_migration_v3_done"
     private static let secureService = "flutter_secure_storage_service"
 
     /// Ensures `lokal_native.db` lives in `Library/Application Support/` (never exposed in iOS Files app).
@@ -65,6 +66,45 @@ enum FlutterMigration {
         if getSetting(core, historyV2Key) != "true" {
             migrateV2PrefsAndHistory(core: core, defaults: defaults, oldRoot: oldContainerRoot, newRoot: currentHome)
             setSetting(core, historyV2Key, "true")
+        }
+
+        if getSetting(core, motionCacheV3Key) != "true" {
+            migrateV3MotionCache(core: core, defaults: defaults)
+            setSetting(core, motionCacheV3Key, "true")
+        }
+    }
+
+    private static func migrateV3MotionCache(core: LokalCoreBridge, defaults: UserDefaults) {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let cacheCandidates = [
+            appSupport?.appendingPathComponent("motion_art_offline"),
+            docs?.appendingPathComponent("motion_art_offline")
+        ].compactMap { $0 }
+        for dir in cacheCandidates where fm.fileExists(atPath: dir.path) {
+            _ = core.dispatchRaw(op: "import_flutter_motion_cache", payload: ["offline_dir": dir.path])
+        }
+
+        // Import Flutter per-song disabled motion covers (lokal.motion.disabled_songs)
+        var disabled = Set(
+            (getSetting(core, "motion_disabled_songs") ?? "")
+                .components(separatedBy: "||")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        if let arr = defaults.stringArray(forKey: "flutter.lokal.motion.disabled_songs") {
+            for item in arr where !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                disabled.insert(item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            }
+        } else if let raw = defaults.string(forKey: "flutter.lokal.motion.disabled_songs"),
+                  let parsed = parseJsonArray(raw) as? [String] {
+            for item in parsed where !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                disabled.insert(item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            }
+        }
+        if !disabled.isEmpty {
+            setSetting(core, "motion_disabled_songs", disabled.sorted().joined(separator: "||"))
         }
     }
 

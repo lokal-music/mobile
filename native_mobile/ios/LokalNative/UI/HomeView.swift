@@ -16,6 +16,7 @@ struct HomeView: View {
     @State private var lbTokenDraft = ""
     @State private var radioMode: Int = 0 // 0=Explore, 1=Favorites, 2=Lossless
     @State private var radioQuery: String = ""
+    @State private var openedDiscoveryMix: DiscoveryShelf? = nil
     private let discoverySources = ["ListenBrainz", "YouTube", "Spotify", "Last.fm", "Radio"]
     private let radioCountries: [(String, String)] = [
         ("", "Worldwide"), ("FR", "France"), ("US", "USA"), ("GB", "UK"),
@@ -520,8 +521,10 @@ struct HomeView: View {
                         HStack(spacing: 12) {
                             ForEach(feed.mixes) { shelf in
                                 Button {
-                                    if let first = shelf.tracks.first {
-                                        app.playDiscoveryTrack(first, sourceLabel: title)
+                                    if shelf.tracks.count > 1 {
+                                        openedDiscoveryMix = shelf
+                                    } else if !shelf.tracks.isEmpty {
+                                        app.playDiscoveryQueue(shelf.tracks, startIndex: 0, sourceLabel: shelf.title)
                                     }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 6) {
@@ -549,9 +552,9 @@ struct HomeView: View {
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundColor(.gray)
                     VStack(spacing: 8) {
-                        ForEach(Array(feed.quickPicks.prefix(8))) { tr in
+                        ForEach(Array(feed.quickPicks.prefix(12).enumerated()), id: \.element.id) { idx, tr in
                             Button {
-                                app.playDiscoveryTrack(tr, sourceLabel: title)
+                                app.playDiscoveryQueue(feed.quickPicks, startIndex: idx, sourceLabel: "\(title) · Quick Picks")
                             } label: {
                                 HStack(spacing: 12) {
                                     TrackArtworkView(urlString: tr.artworkUrl, size: 42, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.title)")
@@ -574,9 +577,9 @@ struct HomeView: View {
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundColor(.gray)
                     VStack(spacing: 8) {
-                        ForEach(Array(feed.freshFinds.prefix(8))) { tr in
+                        ForEach(Array(feed.freshFinds.prefix(12).enumerated()), id: \.element.id) { idx, tr in
                             Button {
-                                app.playDiscoveryTrack(tr, sourceLabel: title)
+                                app.playDiscoveryQueue(feed.freshFinds, startIndex: idx, sourceLabel: "\(title) · Fresh Finds")
                             } label: {
                                 HStack(spacing: 12) {
                                     TrackArtworkView(urlString: tr.artworkUrl, size: 40, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.title)")
@@ -615,6 +618,91 @@ struct HomeView: View {
         }
         .onAppear {
             app.loadDiscoveryFeed(provider: providerKey, forceRefresh: false)
+        }
+        .sheet(item: $openedDiscoveryMix) { shelf in
+            NavigationStack {
+                ZStack {
+                    Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea()
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 14) {
+                                TrackArtworkView(urlString: shelf.artworkUrl, size: 84, cornerRadius: 14, accent: accent, seed: shelf.title)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(shelf.title)
+                                        .font(.system(size: 20, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(2)
+                                    Text("\(shelf.tracks.count) tracks")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.gray)
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            app.playDiscoveryQueue(shelf.tracks, startIndex: 0, sourceLabel: shelf.title)
+                                            openedDiscoveryMix = nil
+                                        } label: {
+                                            Label("Play", systemImage: "play.fill")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundColor(.black)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 7)
+                                                .background(accent)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        Button {
+                                            app.playDiscoveryQueue(shelf.tracks.shuffled(), startIndex: 0, sourceLabel: shelf.title)
+                                            openedDiscoveryMix = nil
+                                        } label: {
+                                            Label("Shuffle", systemImage: "shuffle")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 7)
+                                                .background(Color.white.opacity(0.12))
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.top, 4)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+
+                            LazyVStack(spacing: 6) {
+                                ForEach(Array(shelf.tracks.enumerated()), id: \.offset) { idx, tr in
+                                    Button {
+                                        app.playDiscoveryQueue(shelf.tracks, startIndex: idx, sourceLabel: shelf.title)
+                                        openedDiscoveryMix = nil
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            TrackArtworkView(urlString: tr.artworkUrl ?? shelf.artworkUrl, size: 42, cornerRadius: 8, accent: accent, seed: "\(tr.artist):\(tr.title)")
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(tr.title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                                                Text(tr.artist).font(.system(size: 12)).foregroundColor(.gray).lineLimit(1)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "play.fill").font(.system(size: 12)).foregroundColor(accent)
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .obsidianCard(cornerRadius: 12, fill: cardFill)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                        .padding(.vertical, 16)
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { openedDiscoveryMix = nil }
+                            .foregroundColor(accent)
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
         }
     }
 

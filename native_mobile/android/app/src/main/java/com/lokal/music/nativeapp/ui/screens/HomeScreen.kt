@@ -581,7 +581,7 @@ fun HomeScreen(
                                 loading = state.discoveryLoadingProvider == DiscoveryProviderId.LISTENBRAINZ.id,
                                 onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.LISTENBRAINZ.id, forceRefresh = true) },
                                 onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "ListenBrainz") },
+                                onPlayQueue = { list, idx, src -> controller?.playDiscoveryQueue(list, idx, src) },
                                 onOpenArtist = { name -> onOpenAlbum(name) },
                                 onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
@@ -609,7 +609,7 @@ fun HomeScreen(
                                 loading = state.discoveryLoadingProvider == DiscoveryProviderId.YOUTUBE_MUSIC.id,
                                 onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.YOUTUBE_MUSIC.id, forceRefresh = true) },
                                 onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "YouTube Music") },
+                                onPlayQueue = { list, idx, src -> controller?.playDiscoveryQueue(list, idx, src) },
                                 onOpenArtist = { name -> onOpenAlbum(name) },
                                 onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
@@ -637,7 +637,7 @@ fun HomeScreen(
                                 loading = state.discoveryLoadingProvider == DiscoveryProviderId.SPOTIFY.id,
                                 onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.SPOTIFY.id, forceRefresh = true) },
                                 onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "Spotify") },
+                                onPlayQueue = { list, idx, src -> controller?.playDiscoveryQueue(list, idx, src) },
                                 onOpenArtist = { name -> onOpenAlbum(name) },
                                 onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
@@ -668,7 +668,7 @@ fun HomeScreen(
                                 loading = state.discoveryLoadingProvider == DiscoveryProviderId.LASTFM.id,
                                 onRefresh = { controller?.loadDiscoveryFeed(DiscoveryProviderId.LASTFM.id, forceRefresh = true) },
                                 onManage = { onOpenSettings(SettingsCategory.ACCOUNTS) },
-                                onPlayTrack = { tr -> controller?.playDiscoveryTrack(tr, "Last.fm") },
+                                onPlayQueue = { list, idx, src -> controller?.playDiscoveryQueue(list, idx, src) },
                                 onOpenArtist = { name -> onOpenAlbum(name) },
                                 onOpenAlbum = { al -> onOpenAlbum(al.title) }
                             )
@@ -1614,6 +1614,7 @@ private fun CheckCircleBadge(checked: Boolean) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RealDiscoveryFeedSection(
     providerTitle: String,
@@ -1622,11 +1623,12 @@ private fun RealDiscoveryFeedSection(
     loading: Boolean,
     onRefresh: () -> Unit,
     onManage: () -> Unit,
-    onPlayTrack: (DiscoveryTrack) -> Unit,
+    onPlayQueue: (List<DiscoveryTrack>, Int, String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenAlbum: (DiscoveryAlbum) -> Unit
 ) {
     val palette = LocalLokalPalette.current
+    var expandedShelf by remember { mutableStateOf<DiscoveryShelf?>(null) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -1701,7 +1703,7 @@ private fun RealDiscoveryFeedSection(
                             modifier = Modifier
                                 .width(154.dp)
                                 .lokalSurface(cornerRadius = LokalRadius.Lg)
-                                .clickable { shelf.tracks.firstOrNull()?.let(onPlayTrack) }
+                                .clickable { expandedShelf = shelf }
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -1739,13 +1741,13 @@ private fun RealDiscoveryFeedSection(
                     color = palette.textSecondary,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
-                feed.quickPicks.take(8).forEach { tr ->
+                feed.quickPicks.take(12).forEachIndexed { idx, tr ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(LokalRadius.Md))
                             .background(palette.surfaceCard.copy(alpha = 0.65f))
-                            .clickable { onPlayTrack(tr) }
+                            .clickable { onPlayQueue(feed.quickPicks, idx, "$providerTitle · Quick Picks") }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1775,13 +1777,13 @@ private fun RealDiscoveryFeedSection(
                     color = palette.textSecondary,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
-                feed.freshFinds.take(10).forEach { tr ->
+                feed.freshFinds.take(16).forEachIndexed { idx, tr ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(LokalRadius.Md))
                             .background(palette.surfaceCard.copy(alpha = 0.55f))
-                            .clickable { onPlayTrack(tr) }
+                            .clickable { onPlayQueue(feed.freshFinds, idx, "$providerTitle · Fresh Finds") }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1801,6 +1803,81 @@ private fun RealDiscoveryFeedSection(
                             )
                         }
                         Icon(Icons.Default.PlayArrow, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        // Full Mix / Playlist Tracklist Sheet (browse & play ALL tracks with full queue + 4-song prefetch!)
+        expandedShelf?.let { shelf ->
+            ModalBottomSheet(
+                onDismissRequest = { expandedShelf = null },
+                containerColor = palette.surfaceCard,
+                dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.24f)) }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TrackArtwork(artworkUri = shelf.artworkUrl, size = 56.dp, cornerRadius = 10.dp, seed = shelf.title)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(shelf.title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${shelf.tracks.size} tracks · ${shelf.subtitle}", fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = {
+                                if (shelf.tracks.isNotEmpty()) {
+                                    onPlayQueue(shelf.tracks, 0, shelf.title)
+                                    expandedShelf = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Play", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(shelf.tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, tr ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(LokalRadius.Md))
+                                    .background(palette.surfaceElevated.copy(alpha = 0.55f))
+                                    .clickable {
+                                        onPlayQueue(shelf.tracks, idx, shelf.title)
+                                        expandedShelf = null
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    "${idx + 1}",
+                                    fontFamily = DMMonoFontFamily,
+                                    fontSize = LokalType.Caption,
+                                    color = palette.textMuted,
+                                    modifier = Modifier.width(24.dp)
+                                )
+                                TrackArtwork(artworkUri = tr.artworkUrl, size = 38.dp, cornerRadius = 6.dp, seed = "${tr.artist}:${tr.title}")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(tr.title, fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(tr.artist, fontSize = LokalType.Caption, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
                 }
             }
