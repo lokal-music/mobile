@@ -128,6 +128,7 @@ import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
 import com.lokal.music.nativeapp.ui.components.rememberVsyncPositionMs
 import com.lokal.music.nativeapp.ui.components.sheetPullDown
 import com.lokal.music.nativeapp.ui.components.swipeToSkip
+import com.lokal.music.nativeapp.ui.components.swipeToSkipInPlace
 import com.lokal.music.nativeapp.ui.components.ResponsiveTrackArtwork
 import com.lokal.music.nativeapp.ui.components.RotatingCd
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
@@ -279,6 +280,13 @@ fun NowPlayingFullSheet(
         onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
     )
 
+    // Full-bleed cover: no sliding screen, the artwork crossfades (Flutter behaviour).
+    val inPlaceSwipeModifier = Modifier.swipeToSkipInPlace(
+        onNext = { controller.nextTrack() },
+        onPrevious = { controller.previousTrack() },
+        onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    )
+
     val lyricsPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -405,7 +413,7 @@ fun NowPlayingFullSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(swipeModifier)
+                    .then(inPlaceSwipeModifier)
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -415,87 +423,59 @@ fun NowPlayingFullSheet(
             ) {
                 Crossfade(
                     targetState = track.artworkUri,
-                    animationSpec = tween(durationMillis = 520),
+                    animationSpec = tween(durationMillis = 800),
                     label = "fullscreenPosterCrossfade",
                     modifier = Modifier.fillMaxSize()
                 ) { uri ->
                     if (!uri.isNullOrBlank()) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val coverSize = maxWidth
-                            val topOffset = 58.dp
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                // Subtle blurred mirrored top strip under status bar & header pill
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(topOffset)
-                                        .clipToBounds()
-                                ) {
-                                    AsyncImage(
-                                        model = uri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .graphicsLayer { scaleY = -1f }
-                                            .let { m ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(40.dp)
-                                                else m.alpha(0.55f)
-                                            }
-                                    )
-                                }
-                                // Full-width uncropped 1:1 album cover with feathered top/bottom edges
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(coverSize)
-                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    0.00f to Color.Transparent,
-                                                    0.08f to Color.Black,
-                                                    0.84f to Color.Black,
-                                                    1.00f to Color.Transparent
-                                                ),
-                                                blendMode = BlendMode.DstIn
-                                            )
+                            // Same construction as Flutter's FullBleedArtworkFrame and BitChord's sleeve:
+                            // the cover runs edge to edge from the very top, one banner tall
+                            // (width + status bar + 56dp), and dissolves over its bottom 42% along a
+                            // smootherStep curve into an artwork-coloured blur behind it.
+                            val statusTop = with(androidx.compose.ui.platform.LocalDensity.current) {
+                                WindowInsets.statusBars.getTop(this).toDp()
+                            }
+                            val bannerHeight = minOf(maxHeight, maxWidth + statusTop + 56.dp)
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { scaleX = 1.6f; scaleY = 1.6f }
+                                    .let { m ->
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(90.dp)
+                                        else m.alpha(0.5f)
+                                    }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(bannerHeight)
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        val stops = Array(17) { i ->
+                                            val t = i / 16f
+                                            val smoother = t * t * t * (t * (t * 6f - 15f) + 10f)
+                                            (0.58f + 0.42f * t) to Color.Black.copy(alpha = 1f - smoother)
                                         }
-                                ) {
-                                    AsyncImage(
-                                        model = uri,
-                                        contentDescription = track.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .scale(posterScale)
-                                    )
-                                }
-                                // Bottom mirror blur reflection extending seamlessly over lower controls
-                                Box(
+                                        drawRect(
+                                            brush = Brush.verticalGradient(0f to Color.Black, *stops),
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                        .clipToBounds()
-                                ) {
-                                    AsyncImage(
-                                        model = uri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                scaleY = -1f
-                                                scaleX = 1.08f
-                                            }
-                                            .let { m ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(54.dp)
-                                                else m.alpha(0.45f)
-                                            }
-                                    )
-                                }
+                                        .fillMaxSize()
+                                        .scale(posterScale)
+                                )
                             }
                         }
                     }

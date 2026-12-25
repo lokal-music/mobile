@@ -279,6 +279,17 @@ struct NowPlayingSheet: View {
         return app.activeOutputIconName
     }
 
+    /// Opaque until 58% of the banner, then dissolves to clear along a smootherStep curve (BitChord's artworkBottomFade).
+    private static func coverFadeStops() -> [Gradient.Stop] {
+        var stops: [Gradient.Stop] = [Gradient.Stop(color: Color.black, location: 0.0)]
+        for i in 0...16 {
+            let t: Double = Double(i) / 16.0
+            let smoother: Double = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+            stops.append(Gradient.Stop(color: Color.black.opacity(1.0 - smoother), location: 0.58 + 0.42 * t))
+        }
+        return stops
+    }
+
     @ViewBuilder
     private func fullCoverImage(urlString: String, width: CGFloat, height: CGFloat) -> some View {
         let cachedOrLocal: UIImage? = {
@@ -327,40 +338,31 @@ struct NowPlayingSheet: View {
             // + vertically mirrored heavily blurred reflection extending down behind all controls.
             if isFullscreenCover, let track = track {
                 GeometryReader { geo in
-                    let coverSize = geo.size.width
-                    let topStripH: CGFloat = 68
+                    // Same construction as Flutter's FullBleedArtworkFrame and BitChord's sleeve:
+                    // the cover runs edge to edge from the very top, one banner tall
+                    // (width + status bar + 56), and dissolves over its bottom 42% along a
+                    // smootherStep curve into an artwork-coloured blur behind it.
+                    let topInset = max(geo.safeAreaInsets.top, 44)
+                    let bannerH = min(geo.size.height, geo.size.width + topInset + 56)
+                    let fadeStops = Self.coverFadeStops()
                     ZStack(alignment: .top) {
                         if let urlStr = track.artworkUri {
-                            VStack(spacing: 0) {
-                                // Subtle blurred mirrored top strip under status bar
-                                fullCoverImage(urlString: urlStr, width: geo.size.width, height: coverSize)
-                                    .scaleEffect(x: 1, y: -1)
-                                    .frame(width: geo.size.width, height: topStripH)
-                                    .clipped()
-                                    .blur(radius: 40)
+                            fullCoverImage(urlString: urlStr, width: geo.size.width, height: geo.size.height)
+                                .scaleEffect(1.6)
+                                .blur(radius: 90)
+                                .saturation(1.15)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .id("fc-blur-" + urlStr)
+                                .transition(.opacity)
 
-                                // Uncropped 1:1 album cover with feathered top/bottom edges
-                                fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
-                                    .mask(
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: .clear, location: 0.00),
-                                                .init(color: .black, location: 0.08),
-                                                .init(color: .black, location: 0.84),
-                                                .init(color: .clear, location: 1.00)
-                                            ],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-
-                                // Bottom mirror blur reflection extending behind all controls
-                                fullCoverImage(urlString: urlStr, width: geo.size.width * 1.08, height: max(200, geo.size.height - topStripH - coverSize))
-                                    .scaleEffect(x: 1, y: -1)
-                                    .frame(width: geo.size.width, height: max(200, geo.size.height - topStripH - coverSize))
-                                    .clipped()
-                                    .blur(radius: 50)
-                            }
+                            fullCoverImage(urlString: urlStr, width: geo.size.width, height: bannerH)
+                                .frame(width: geo.size.width, height: bannerH)
+                                .mask(
+                                    LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom)
+                                )
+                                .id("fc-art-" + urlStr)
+                                .transition(.opacity)
                         }
                         LinearGradient(
                             stops: [
@@ -376,6 +378,7 @@ struct NowPlayingSheet: View {
                         )
                         .opacity(clearViewHidden ? 0.14 : 1.0)
                     }
+                    .animation(.easeInOut(duration: 0.8), value: track.artworkUri)
                     .ignoresSafeArea()
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.25)) { clearViewHidden.toggle() }
@@ -592,6 +595,12 @@ struct NowPlayingSheet: View {
                         isPullingDown = false
                         let estVelDown = (value.predictedEndTranslation.height - value.translation.height) * 4.0
                         onDragDismissEnd(estVelDown)
+                    } else if isFullscreenCover, overlayPanel == .none, activeSubSheet == nil,
+                              abs(value.translation.width) > 80,
+                              abs(value.translation.width) > abs(value.translation.height) * 1.5 {
+                        // Full cover never slides the screen: the artwork crossfades, this only skips.
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        if value.translation.width < 0 { app.nextTrack() } else { app.previousTrack() }
                     }
                 }
         )

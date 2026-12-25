@@ -48,7 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -415,27 +417,42 @@ fun AppleCoverFlow(
                                 .padding(top = sleeveDp * 0.06f)
                                 .size(sleeveDp)
                                 .zIndex(100f - ad)
-                                .graphicsLayer {
-                                    transformOrigin = TransformOrigin.Center
-                                    translationX = tx
-                                    scaleX = scale
-                                    scaleY = scale
-                                    rotationY = rotY
-                                    alpha = alphaVal
-                                    cameraDistance = camDist * density.density
+                                .graphicsLayer { alpha = alphaVal }
+                                .drawWithContent {
+                                    // Exact port of Flutter's matrix: translate + rotate about the cover's own
+                                    // centre, THEN the perspective divide from the stage centre, with the
+                                    // vanishing point 16% below. projectedQuad is the same model the hit test
+                                    // uses, so what is drawn is what is tapped.
+                                    val quad = projectedQuad(i)
+                                    val ox = stageWidthPx / 2f - sleevePx / 2f
+                                    val oy = topOffsetPx
+                                    val src = floatArrayOf(0f, 0f, size.width, 0f, size.width, size.height, 0f, size.height)
+                                    val dst = FloatArray(8)
+                                    for (k in 0 until 4) {
+                                        dst[k * 2] = quad[k].x - ox
+                                        dst[k * 2 + 1] = quad[k].y - oy
+                                    }
+                                    val m = android.graphics.Matrix()
+                                    val ok = m.setPolyToPoly(src, 0, dst, 0, 4)
+                                    drawIntoCanvas { c ->
+                                        val nc = c.nativeCanvas
+                                        nc.save()
+                                        if (ok) nc.concat(m)
+                                        if (!isPerf) {
+                                            val dn = density.density
+                                            val paint = android.graphics.Paint().apply {
+                                                isAntiAlias = true
+                                                color = 0xFF000000.toInt()
+                                                setShadowLayer(20f * dn, 0f, 18f * dn, 0x73000000)
+                                            }
+                                            nc.drawRoundRect(0f, 0f, size.width, size.height, 6f * dn, 6f * dn, paint)
+                                        }
+                                        drawContent()
+                                        nc.restore()
+                                    }
                                 }
-                                .then(
-                                    if (!isPerf) {
-                                        Modifier.shadow(
-                                            elevation = if (isCenter) 20.dp else 8.dp,
-                                            shape = sleeveShape,
-                                            ambientColor = Color.Black.copy(alpha = 0.55f),
-                                            spotColor = Color.Black.copy(alpha = 0.55f)
-                                        )
-                                    } else Modifier
-                                )
-                                .clip(sleeveShape)
                         ) {
+                            Box(Modifier.fillMaxSize().clip(sleeveShape)) {
                             if (showBack) {
                                 CoverSleeveBack(
                                     album = album,
@@ -448,6 +465,7 @@ fun AppleCoverFlow(
                                     album = album,
                                     modifier = Modifier.fillMaxSize()
                                 )
+                            }
                             }
                         }
                     }
