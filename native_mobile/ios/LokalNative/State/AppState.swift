@@ -716,15 +716,11 @@ final class AppState: ObservableObject {
         let newArtist = np.artist.isEmpty ? stationName : np.artist
         let newArt = np.artworkUrl ?? activeRadioStationIcon ?? cur.artworkUri
         if cur.title == newTitle && cur.artist == newArtist && cur.artworkUri == newArt { return }
-        let updated = Track(
-            id: cur.id, title: newTitle, artist: newArtist, album: stationName,
-            genre: cur.genre, durationMs: cur.durationMs, uri: cur.uri,
-            artworkUri: newArt, codec: cur.codec, sampleRateHz: cur.sampleRateHz,
-            bitDepth: cur.bitDepth, bitrateKbps: cur.bitrateKbps, qualityTier: cur.qualityTier,
-            liked: cur.liked, playCount: cur.playCount, lastPlayedAt: cur.lastPlayedAt,
-            addedAt: cur.addedAt, folderPath: cur.folderPath, year: cur.year,
-            isRemoteStream: cur.isRemoteStream, httpHeaders: cur.httpHeaders
-        )
+        var updated = cur
+        updated.title = newTitle
+        updated.artist = newArtist
+        updated.album = stationName
+        updated.artworkUri = newArt
         currentTrack = updated
         queue = queue.map { $0.id == trackId ? updated : $0 }
         engine.updateNowPlayingMetadata(track: updated, positionMs: positionMs, isPlaying: isPlaying)

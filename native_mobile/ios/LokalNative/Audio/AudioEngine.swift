@@ -279,7 +279,7 @@ final class AudioEngine: NSObject, AVPlayerItemMetadataOutputPushDelegate {
         return URL(fileURLWithPath: uri)
     }
 
-    private func updateNowPlayingMetadata(track: Track, positionMs: Int64, isPlaying: Bool) {
+    func updateNowPlayingMetadata(track: Track, positionMs: Int64, isPlaying: Bool) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
