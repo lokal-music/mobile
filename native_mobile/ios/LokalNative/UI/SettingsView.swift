@@ -23,6 +23,10 @@ struct SettingsView: View {
     @State private var hasCrashReport: Bool = DiagnosticsLogger.shared.hasCrashReport
     @State private var exportedLogItem: ExportedLogFile? = nil
     @State private var logsStatusNote: String? = nil
+    @State private var updateChecking: Bool = false
+    @State private var updateStatusText: String? = nil
+    @State private var updateAvailableVersion: String? = nil
+    @State private var showStoreSetup: Bool = false
 
     var body: some View {
         let accent = app.accentTheme.primaryColor
@@ -363,17 +367,136 @@ struct SettingsView: View {
                 .padding(16)
                 .obsidianCard(cornerRadius: 20, fill: cardFill)
 
-                // About & Diagnostics
+                // About, Updates & Diagnostics
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Lokal Native 1.0.0")
+                    let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "10.0.0"
+                    let appBuild = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "421"
+                    Text("Lokal Native \(appVersion)")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
-                    Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")
+                    Text("Build \(appBuild) · Rust Core \(LokalCoreBridge.shared.version()) · SwiftUI + AVFoundation")
                         .font(.system(size: 12))
                         .foregroundColor(.gray)
                     Text("License: GPL-3.0 · Bundle ID: app.lokal.mobile")
                         .font(.system(size: 12))
                         .foregroundColor(.gray)
+
+                    Divider().background(Color.white.opacity(0.08)).padding(.vertical, 4)
+
+                    // App Updates (AltStore Classic / SideStore)
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(accent)
+                        Text("Updates (AltStore / SideStore)")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+
+                    if let status = updateStatusText {
+                        Text(status)
+                            .font(.system(size: 12, weight: updateAvailableVersion != nil ? .semibold : .regular))
+                            .foregroundColor(updateAvailableVersion != nil ? accent : .gray)
+                    }
+
+                    Button {
+                        checkForIosUpdate()
+                    } label: {
+                        Text(updateChecking ? "Checking for Updates…" : "Check for Updates")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(accent.opacity(updateChecking ? 0.55 : 1.0))
+                            .clipShape(Capsule())
+                    }
+                    .disabled(updateChecking)
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            openIosStore(sideStore: false, addSource: false)
+                        } label: {
+                            Text("Open AltStore")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.08))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            openIosStore(sideStore: true, addSource: false)
+                        } label: {
+                            Text("Open SideStore")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.08))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    DisclosureGroup(isExpanded: $showStoreSetup) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Add the Lokal source once in AltStore Classic or SideStore, then update from My Apps. Keep the same Apple account and do not uninstall to keep your library.")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                                .padding(.top, 4)
+                            HStack(spacing: 8) {
+                                Button {
+                                    openIosStore(sideStore: false, addSource: true)
+                                } label: {
+                                    Text("Add to AltStore")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.07))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    openIosStore(sideStore: true, addSource: true)
+                                } label: {
+                                    Text("Add to SideStore")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.07))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Button {
+                                UIPasteboard.general.string = Self.altStoreSourceURL
+                                updateStatusText = "Copied AltStore / SideStore source URL"
+                            } label: {
+                                Text("Copy Source URL")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(Color.white.opacity(0.05))
+                                    .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } label: {
+                        Text("Set up AltStore / SideStore source")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    .tint(accent)
 
                     Divider().background(Color.white.opacity(0.08)).padding(.vertical, 4)
 
@@ -478,6 +601,88 @@ struct SettingsView: View {
         }
         .sheet(item: $exportedLogItem) { item in
             LogShareSheet(url: item.url)
+        }
+    }
+
+    private static let altStoreSourceURL = "https://github.com/lokal-music/mobile/releases/download/mobile/altstore-source.json"
+
+    private func openIosStore(sideStore: Bool, addSource: Bool) {
+        let schemes = sideStore ? ["sidestore"] : ["altstore-classic", "altstore"]
+        let encoded = Self.altStoreSourceURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.altStoreSourceURL
+        func tryNext(_ index: Int) {
+            guard index < schemes.count else {
+                let storeName = sideStore ? "SideStore" : "AltStore Classic"
+                updateStatusText = "\(storeName) could not be opened. Install it first, then add the source URL."
+                return
+            }
+            let raw = addSource ? "\(schemes[index])://source?url=\(encoded)" : "\(schemes[index])://"
+            guard let url = URL(string: raw) else {
+                tryNext(index + 1)
+                return
+            }
+            UIApplication.shared.open(url, options: [:]) { success in
+                if !success {
+                    tryNext(index + 1)
+                }
+            }
+        }
+        tryNext(0)
+    }
+
+    private func checkForIosUpdate() {
+        guard !updateChecking else { return }
+        updateChecking = true
+        updateStatusText = "Checking latest release…"
+        updateAvailableVersion = nil
+        let currentBuild = Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0") ?? 0
+        let currentVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "10.0.0"
+
+        Task {
+            do {
+                guard let latestUrl = URL(string: "https://api.github.com/repos/lokal-music/mobile/releases/latest") else {
+                    throw URLError(.badURL)
+                }
+                var req = URLRequest(url: latestUrl)
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                req.setValue("Lokal-Native-iOS", forHTTPHeaderField: "User-Agent")
+                req.timeoutInterval = 12
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                      let release = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let assets = release["assets"] as? [[String: Any]] else {
+                    throw URLError(.badServerResponse)
+                }
+                let manifestStr = assets.first(where: { ($0["name"] as? String) == "Lokal.ipa.json" })?["browser_download_url"] as? String
+                guard let manifestStr, let manifestUrl = URL(string: manifestStr),
+                      manifestUrl.scheme == "https", manifestUrl.host?.lowercased() == "github.com" else {
+                    throw URLError(.fileDoesNotExist)
+                }
+                var mReq = URLRequest(url: manifestUrl)
+                mReq.setValue("Lokal-Native-iOS", forHTTPHeaderField: "User-Agent")
+                mReq.timeoutInterval = 12
+                let (mData, mResp) = try await URLSession.shared.data(for: mReq)
+                guard let mHttp = mResp as? HTTPURLResponse, mHttp.statusCode == 200,
+                      let meta = try JSONSerialization.jsonObject(with: mData) as? [String: Any],
+                      (meta["bundle_id"] as? String) == "app.lokal.mobile" else {
+                    throw URLError(.cannotParseResponse)
+                }
+                let remoteBuild = Int("\(meta["build"] ?? "")") ?? 0
+                let remoteVer = (meta["version"] as? String) ?? ""
+                await MainActor.run {
+                    updateChecking = false
+                    if remoteBuild > currentBuild {
+                        updateAvailableVersion = remoteVer
+                        updateStatusText = "Update available: Native \(remoteVer) (build \(remoteBuild)) — open AltStore or SideStore to update."
+                    } else {
+                        updateStatusText = "Up to date (\(currentVer) · build \(currentBuild))"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    updateChecking = false
+                    updateStatusText = "Could not check for updates right now."
+                }
+            }
         }
     }
 

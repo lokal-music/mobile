@@ -51,6 +51,12 @@ class StoreDistributionTests(unittest.TestCase):
             'NSCameraUsageDescription': self.info['NSCameraUsageDescription']}})
         validate_source(self.root)
 
+    def test_legacy_ios_bridge_tag_uses_ios_download_urls(self):
+        source = write_source(self.root, date='2026-11-08T20:00:00Z', tag='ios', output_name='altstore-source-ios.json')
+        self.assertTrue(source['sourceURL'].endswith('/releases/download/ios/altstore-source.json'))
+        self.assertTrue(source['apps'][0]['versions'][0]['downloadURL'].endswith('/releases/download/ios/Lokal.ipa?build=162'))
+        validate_source(self.root, tag='ios', output_name='altstore-source-ios.json')
+
     def test_same_version_new_build_has_distinct_store_identity_and_download_url(self):
         first = write_source(self.root)['apps'][0]['versions'][0]
         self.info['CFBundleVersion'] = self.metadata['build'] = '163'

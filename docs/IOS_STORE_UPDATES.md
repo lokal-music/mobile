@@ -21,6 +21,8 @@ https://github.com/lokal-music/mobile/releases/download/mobile/altstore-source.j
 
 Confirm adding the source, open the Lokal listing and install it. Both stores use this same source URL. You do not need to add a new source for each release.
 
+*(Already installed from the legacy `.../releases/download/ios/altstore-source.json` source? You do not need to re-add anything — the release workflow automatically keeps the `ios` AltStore/SideStore feed synced alongside the unified `mobile` release so existing Flutter 9.0.0 installations update seamlessly in one tap.)*
+
 Lokal's **About → Updates → Set up store updates** also offers **Add to AltStore**, **Add to SideStore**, and **Copy source URL**. These require a Lokal build containing the new store-update screen; earlier installations can add the URL directly in their store.
 
 ## 3. Update Lokal

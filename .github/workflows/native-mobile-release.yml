@@ -276,9 +276,18 @@ jobs:
           dist.write_source(
               out_dir,
               description=f"Lokal Native {ver} — full native SwiftUI + Rust release replacing Flutter seamlessly.",
+              tag="mobile",
+              output_name="altstore-source.json",
           )
-          dist.validate_source(out_dir)
-          print("Validated Lokal.ipa.json and altstore-source.json")
+          dist.validate_source(out_dir, tag="mobile", output_name="altstore-source.json")
+          dist.write_source(
+              out_dir,
+              description=f"Lokal Native {ver} — seamless automatic upgrade from Flutter iOS 9.0.0.",
+              tag="ios",
+              output_name="altstore-source-ios.json",
+          )
+          dist.validate_source(out_dir, tag="ios", output_name="altstore-source-ios.json")
+          print("Validated Lokal.ipa.json, altstore-source.json (mobile), and altstore-source-ios.json (ios bridge)")
           PY
           ls -lh "$OUT_DIR"
 
@@ -302,7 +311,7 @@ jobs:
           if-no-files-found: error
 
   publish-native-release:
-    name: Publish Unified Release (Native 1.0.0 on tag 'mobile')
+    name: Publish Unified Release (Native on tag 'mobile' + auto-synced 'ios' store bridge)
     needs: [test-core, build-android, build-ios]
     if: >-
       ${{ !cancelled() && needs.build-android.result == 'success' && needs.build-ios.result == 'success' &&
@@ -359,9 +368,8 @@ jobs:
 
           ### Seamless Upgrade from Flutter
           - **Android** (\`com.lokalkonnekt.konnekted2\`, build \`${ANDROID_VERSION_CODE}\`): Installs directly over existing Lokal Android (Flutter) installs with the same production signing certificate. Accounts, API keys, cookies, settings, playlists, liked songs, radio favorites, Morneye add-ons, and automatic backups migrate automatically on first launch.
-          - **iOS** (\`app.lokal.mobile\`, build \`${IOS_BUILD}\`): Unsigned IPA for sideloading (AltStore / SideStore / Sideloadly). Re-signing with the same Apple account upgrades in place over Flutter iOS and automatically migrates Keychain credentials, UserDefaults preferences, playlists, likes, Morneye add-ons, and backups.
-          - **AltStore / SideStore source**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/mobile/altstore-source.json\`
-            *(Note: existing AltStore/SideStore installs on Flutter 9.0.0 can tap \`Lokal.ipa\` directly to upgrade in place over 9.0.0 without losing data, since AltStore compares marketing version strings before build numbers.)*
+          - **iOS** (\`app.lokal.mobile\`, version \`${NATIVE_VERSION}\`, build \`${IOS_BUILD}\`): Unsigned IPA for AltStore Classic / SideStore. Existing Flutter iOS 9.0.0 users receive the update automatically in-app and in AltStore / SideStore with zero source URL changes; Keychain credentials, preferences, playlists, likes, Morneye add-ons, and backups migrate automatically on first launch.
+          - **AltStore / SideStore source**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/mobile/altstore-source.json\` *(legacy \`.../download/ios/altstore-source.json\` stays synced automatically)*
 
           ### Included Assets
           - \`${ANDROID_APK}\` & \`full-metadata.json\` — Signed ARM64 Android APK + in-app updater manifest
@@ -442,3 +450,86 @@ jobs:
           done
 
           echo "Published ${TITLE} (Android ${ANDROID_VERSION_CODE}, iOS ${IOS_BUILD}): $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sync legacy 'ios' prerelease bridge for Flutter iOS 9.0.0 & AltStore/SideStore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IOS_TAG="ios"
+          IOS_TITLE="iOS Store Feed Bridge (Native ${NATIVE_VERSION})"
+          IOS_NOTES=$(cat <<EOF
+          Automatic AltStore Classic / SideStore and Flutter iOS 9.0.0 upgrade bridge for **Native ${NATIVE_VERSION}** (build \`${IOS_BUILD}\`).
+
+          - Main unified Android & iOS release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/mobile
+          - Existing Flutter iOS 9.0.0, AltStore, and SideStore installations update directly from this feed without changing source URLs.
+          - Source commit: \`${GITHUB_SHA}\`
+          EOF
+          )
+
+          BRIDGE_DIR="release-stage-ios-bridge"
+          mkdir -p "$BRIDGE_DIR"
+          cp release-stage/Lokal.ipa "$BRIDGE_DIR/Lokal.ipa"
+          cp release-stage/Lokal.ipa.json "$BRIDGE_DIR/Lokal.ipa.json"
+          cp release-stage/Lokal.ipa.sha256 "$BRIDGE_DIR/Lokal.ipa.sha256"
+          cp release-stage/altstore-source-ios.json "$BRIDGE_DIR/altstore-source.json"
+
+          git tag -f "$IOS_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$IOS_TAG"
+
+          EXISTING_IOS_ASSETS=""
+          if gh release view "$IOS_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            EXISTING_IOS_ASSETS=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$IOS_TAG" --jq '.assets[].name')
+          else
+            gh release create "$IOS_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$IOS_TITLE" \
+              --notes "$IOS_NOTES" \
+              --prerelease \
+              --latest=false
+          fi
+
+          gh release upload "$IOS_TAG" \
+            "$BRIDGE_DIR/Lokal.ipa" \
+            "$BRIDGE_DIR/Lokal.ipa.json" \
+            "$BRIDGE_DIR/Lokal.ipa.sha256" \
+            "$BRIDGE_DIR/altstore-source.json" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+          IOS_EXPECTED=("Lokal.ipa" "Lokal.ipa.json" "Lokal.ipa.sha256" "altstore-source.json")
+          IOS_PUBLISHED=$(gh release view "$IOS_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for expected in "${IOS_EXPECTED[@]}"; do
+            if ! printf '%s\n' "$IOS_PUBLISHED" | grep -Fqx "$expected"; then
+              echo "ERROR: iOS bridge release is missing required asset: $expected" >&2
+              exit 1
+            fi
+          done
+
+          gh release edit "$IOS_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$IOS_TITLE" \
+            --notes "$IOS_NOTES" \
+            --prerelease=true \
+            --draft=false \
+            --latest=false
+
+          for asset in $EXISTING_IOS_ASSETS; do
+            keep=false
+            for expected in "${IOS_EXPECTED[@]}"; do
+              if [ "$asset" = "$expected" ]; then
+                keep=true
+                break
+              fi
+            done
+            if [ "$keep" = false ]; then
+              gh release delete-asset "$IOS_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+            fi
+          done
+
+          LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+          if [ "$LATEST_TAG" != "mobile" ]; then
+            echo "ERROR: Expected latest release tag to remain 'mobile', got '$LATEST_TAG'" >&2
+            exit 1
+          fi
+          echo "Synced iOS bridge (${IOS_TAG}) alongside Latest (${LATEST_TAG})" >> "$GITHUB_STEP_SUMMARY"

@@ -91,16 +91,19 @@ def package_permissions(ipa, metadata):
                             if key.startswith('NS') and 'UsageDescription' in key}}
 
 
-def make_source(ipa, metadata, date, description):
+def make_source(ipa, metadata, date, description, *, tag='mobile'):
     datetime.fromisoformat(date.replace('Z', '+00:00'))
     if not re.fullmatch(r'\d+\.\d+\.\d+', metadata['version']) or not re.fullmatch(r'[1-9]\d*', metadata['build']):
         raise ValueError('Invalid iOS version/build')
     if hashlib.sha256(ipa.read_bytes()).hexdigest() != metadata['sha256']:
         raise ValueError('Store package checksum mismatch')
+    release_url = f'https://github.com/{REPO}/releases/tag/{tag}'
+    download_url = f'https://github.com/{REPO}/releases/download/{tag}'
+    source_url = download_url + '/altstore-source.json'
     icon = f'https://raw.githubusercontent.com/{REPO}/main/assets/branding/lokal_icon.png'
     return {
-        'name': 'Lokal', 'identifier': 'app.lokal.source', 'sourceURL': SOURCE_URL,
-        'subtitle': 'Your music. Everywhere you go.', 'website': RELEASE_URL,
+        'name': 'Lokal', 'identifier': 'app.lokal.source', 'sourceURL': source_url,
+        'subtitle': 'Your music. Everywhere you go.', 'website': release_url,
         'iconURL': icon, 'tintColor': '#DFFF00', 'news': [],
         'apps': [{
             'name': 'Lokal', 'bundleIdentifier': metadata['bundle_id'],
@@ -113,28 +116,29 @@ def make_source(ipa, metadata, date, description):
                 'date': date, 'localizedDescription': description,
                 # A build-specific URL prevents stores reusing a cached older IPA
                 # after the permanent iOS release is updated in place.
-                'downloadURL': DOWNLOAD_URL + '/' + ipa.name + '?' + urlencode({'build': metadata['build']}),
+                'downloadURL': download_url + '/' + ipa.name + '?' + urlencode({'build': metadata['build']}),
                 'size': ipa.stat().st_size, 'minOSVersion': metadata['minimum_ios'],
             }],
         }],
     }
 
 
-def write_source(directory, *, date=None, description='Latest Lokal for iPhone.'):
+def write_source(directory, *, date=None, description='Latest Lokal for iPhone.',
+                 tag='mobile', output_name='altstore-source.json'):
     name = ipa_name({p.name for p in directory.iterdir()})
     metadata = json.loads((directory / (name + '.json')).read_text())
     source = make_source(directory / name, metadata,
-                         date or datetime.now(timezone.utc).isoformat(), description)
-    (directory / 'altstore-source.json').write_text(json.dumps(source, indent=2) + '\n')
+                         date or datetime.now(timezone.utc).isoformat(), description, tag=tag)
+    (directory / output_name).write_text(json.dumps(source, indent=2) + '\n')
     return source
 
 
-def validate_source(directory):
-    source = json.loads((directory / 'altstore-source.json').read_text())
+def validate_source(directory, *, tag='mobile', output_name='altstore-source.json'):
+    source = json.loads((directory / output_name).read_text())
     version = source['apps'][0]['versions'][0]
     name = ipa_name({p.name for p in directory.iterdir()})
     metadata = json.loads((directory / (name + '.json')).read_text())
-    expected = make_source(directory / name, metadata, version['date'], version['localizedDescription'])
+    expected = make_source(directory / name, metadata, version['date'], version['localizedDescription'], tag=tag)
     if source != expected:
         raise ValueError('Store source does not match the verified IPA')
 

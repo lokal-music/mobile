@@ -44,7 +44,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lokal.music.nativeapp.BuildConfig
 import com.lokal.music.nativeapp.R
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
 import com.lokal.music.nativeapp.core.LokalCoreBridge
@@ -841,6 +845,10 @@ fun SettingsScreen(
                                 val aboutScope = rememberCoroutineScope()
                                 var hasCrash by remember { mutableStateOf(LokalDiagnostics.hasCrashReport(aboutContext)) }
                                 var exportingLogs by remember { mutableStateOf(false) }
+                                var checkingUpdate by remember { mutableStateOf(false) }
+                                var updateStatus by remember { mutableStateOf<String?>(null) }
+                                var updateDownloadUrl by remember { mutableStateOf<String?>(null) }
+                                var updateVersionLabel by remember { mutableStateOf<String?>(null) }
 
                                 fun buildStateSummary(): String {
                                     val t = state.currentTrack
@@ -897,9 +905,9 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 1.0.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
-                                                "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
+                                                "Build ${BuildConfig.VERSION_CODE} · Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,
                                                 color = palette.textSecondary
                                             )
@@ -910,6 +918,111 @@ fun SettingsScreen(
                                         fontSize = LokalType.Body,
                                         color = palette.textSecondary
                                     )
+
+                                    // App Updates Card (queries GitHub /releases/latest dynamically)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .lokalSurface(cornerRadius = 16.dp)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Default.SystemUpdate, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                            Text("App Updates", fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                        }
+                                        if (!updateStatus.isNullOrBlank()) {
+                                            Text(
+                                                updateStatus!!,
+                                                fontSize = LokalType.Small,
+                                                color = if (updateDownloadUrl != null) palette.accent else palette.textSecondary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    checkingUpdate = true
+                                                    updateStatus = "Checking latest release…"
+                                                    updateDownloadUrl = null
+                                                    updateVersionLabel = null
+                                                    aboutScope.launch {
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            runCatching {
+                                                                fun fetchJson(urlStr: String): JSONObject {
+                                                                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                                                                        connectTimeout = 10_000
+                                                                        readTimeout = 10_000
+                                                                        setRequestProperty("Accept", "application/vnd.github+json")
+                                                                        setRequestProperty("User-Agent", "Lokal-Native-Android")
+                                                                    }
+                                                                    return try {
+                                                                        if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+                                                                        JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                                                                    } finally {
+                                                                        conn.disconnect()
+                                                                    }
+                                                                }
+                                                                val rel = fetchJson("https://api.github.com/repos/lokal-music/mobile/releases/latest")
+                                                                val assets = rel.optJSONArray("assets") ?: error("No release assets")
+                                                                var metaUrl: String? = null
+                                                                val assetMap = mutableMapOf<String, String>()
+                                                                for (i in 0 until assets.length()) {
+                                                                    val a = assets.getJSONObject(i)
+                                                                    val name = a.optString("name")
+                                                                    val dl = a.optString("browser_download_url")
+                                                                    if (dl.startsWith("https://github.com/lokal-music/mobile/releases/download/")) {
+                                                                        assetMap[name] = dl
+                                                                        if (name == "full-metadata.json") metaUrl = dl
+                                                                    }
+                                                                }
+                                                                val meta = fetchJson(metaUrl ?: error("Update metadata missing"))
+                                                                val remoteCode = meta.optInt("versionCode", 0)
+                                                                val remoteVer = meta.optString("version", "")
+                                                                val apkUrl = assetMap["Lokal-$remoteVer-arm64.apk"]
+                                                                    ?: rel.optString("html_url", "https://github.com/lokal-music/mobile/releases/latest")
+                                                                Triple(remoteCode, remoteVer, apkUrl)
+                                                            }
+                                                        }
+                                                        checkingUpdate = false
+                                                        res.onSuccess { (remoteCode, remoteVer, apkUrl) ->
+                                                            if (remoteCode > BuildConfig.VERSION_CODE) {
+                                                                updateVersionLabel = remoteVer
+                                                                updateDownloadUrl = apkUrl
+                                                                updateStatus = "Update available: Native $remoteVer (build $remoteCode)"
+                                                            } else {
+                                                                updateStatus = "Up to date (Native ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE})"
+                                                            }
+                                                        }.onFailure { err ->
+                                                            updateStatus = "Update check failed: ${err.message ?: "offline"}"
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !checkingUpdate,
+                                                modifier = Modifier.weight(1f),
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                            ) {
+                                                Text(if (checkingUpdate) "Checking…" else "Check for Updates", maxLines = 1)
+                                            }
+                                            if (updateDownloadUrl != null) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        runCatching {
+                                                            aboutContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateDownloadUrl)))
+                                                        }
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("Download ${updateVersionLabel ?: "APK"}", maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     // Diagnostics & Crash Logs Card
                                     Column(
@@ -1001,7 +1114,7 @@ fun SettingsScreen(
                                         }
                                     }
 
-                                    Text("License: GPL-3.0 · Package: com.lokal.music.native", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textMuted)
+                                    Text("License: GPL-3.0 · Package: ${BuildConfig.APPLICATION_ID}", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.textMuted)
                                 }
                             }
                         }
