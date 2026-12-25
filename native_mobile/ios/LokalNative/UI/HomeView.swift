@@ -195,7 +195,9 @@ struct HomeView: View {
                             },
                             onSelectAlbum: { album in
                                 app.playQueue(album.tracks, startIndex: 0, source: album.album)
-                            }
+                            },
+                            initialIndex: app.coverFlowIndex,
+                            onActiveIndexChanged: { app.coverFlowIndex = $0 }
                         )
                         .padding(.horizontal, -16)
                     }

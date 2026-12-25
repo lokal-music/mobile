@@ -114,13 +114,18 @@ fun LibraryScreen(
     var openPlaylist by remember { mutableStateOf<OpenPlaylist?>(null) }
     var currentFolderPath by remember { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = openPlaylist != null || (section == LibrarySectionTab.FOLDERS && currentFolderPath != null)) {
+    BackHandler(
+        enabled = openPlaylist != null ||
+            (section == LibrarySectionTab.FOLDERS && currentFolderPath != null) ||
+            (section == LibrarySectionTab.ALBUMS && albumViewCoverFlow)
+    ) {
         when {
             openPlaylist != null -> openPlaylist = null
             section == LibrarySectionTab.FOLDERS && currentFolderPath != null -> {
                 val parent = currentFolderPath!!.substringBeforeLast('/', missingDelimiterValue = "")
                 currentFolderPath = parent.takeIf { it.isNotEmpty() }
             }
+            section == LibrarySectionTab.ALBUMS && albumViewCoverFlow -> albumViewCoverFlow = false
         }
     }
 

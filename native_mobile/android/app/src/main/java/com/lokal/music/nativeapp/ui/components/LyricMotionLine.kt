@@ -162,23 +162,23 @@ fun LyricMotionLine(
                     var lift = if (word == null || lightweight) {
                         0f
                     } else {
-                        0.06f * smoothStep(min(elapsed / 700f, 1f - (elapsed - span) / 700f))
+                        0.08f * smoothStep(min(elapsed / 520f, 1f - (elapsed - span) / 620f))
                     }
                     var scale = 1f
                     if (run.letterCount > 0 && word != null) {
                         p = (p * run.letterCount - run.letterIndex).coerceIn(0f, 1f)
                         if (!lightweight) {
-                            val phase = ((elapsed - run.letterIndex * span * 0.09f) / (span * 1.5f)).coerceIn(0f, 1f)
+                            val phase = ((elapsed - run.letterIndex * span * 0.08f) / (span * 1.45f)).coerceIn(0f, 1f)
                             val k = when {
-                                phase < 0.25f -> smoothStep(phase / 0.25f)
-                                phase < 0.30f -> 1f
-                                phase < 0.75f -> 1f - smoothStep((phase - 0.30f) / 0.45f)
+                                phase < 0.24f -> smoothStep(phase / 0.24f)
+                                phase < 0.32f -> 1f
+                                phase < 0.78f -> 1f - smoothStep((phase - 0.32f) / 0.46f)
                                 else -> 0f
                             }
-                            val earned = ((span / 1000f - 0.4f) / 2.6f).coerceIn(0f, 1f).pow(2)
-                            val swell = 0.04f + earned * 0.08f
+                            val earned = ((span / 1000f - 0.28f) / 2.2f).coerceIn(0f, 1f).pow(1.7f)
+                            val swell = 0.055f + earned * 0.095f
                             scale += swell * k
-                            lift += swell * k * 0.9f
+                            lift += swell * k * 1.05f
                         }
                     }
 
@@ -256,14 +256,14 @@ private fun buildRuns(line: LyricsLine, timing: Boolean): List<LyricRun> {
         val endMs = word.endMs ?: line.endMs ?: (word.startMs + 350L)
         val heldSec = max(0L, endMs - word.startMs) / 1000f
         val n = normalized.length
-        val grow = n in 1..7 &&
+        val grow = n in 1..9 &&
             !normalized.contains('-') &&
             !JOINED_SCRIPT_REGEX.containsMatchIn(normalized) &&
             when {
-                n == 1 -> heldSec >= 1.1f
-                n <= 3 -> heldSec >= 1.3f + (n - 2) * 0.15f
-                n == 4 -> heldSec >= 1.05f
-                else -> heldSec >= max(0.9f, n * 0.2f)
+                n == 1 -> heldSec >= 0.75f
+                n <= 3 -> heldSec >= 0.85f + (n - 2) * 0.12f
+                n <= 5 -> heldSec >= 0.75f
+                else -> heldSec >= max(0.75f, n * 0.14f)
             }
         if (grow) {
             for (i in 0 until n) {

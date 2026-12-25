@@ -160,6 +160,47 @@ struct SettingsView: View {
                 .padding(16)
                 .obsidianCard(cornerRadius: 20, fill: cardFill)
 
+                // Now Playing Appearance (clean parity with Flutter, no Moving Canvas)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Now Playing")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+
+                    Toggle(isOn: Binding(
+                        get: { app.artworkStyle == .fullscreenCover },
+                        set: { app.setArtworkStyle($0 ? .fullscreenCover : .cover) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Fullscreen Cover Mode")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Edge-to-edge poster art with mirror blur behind controls")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .tint(accent)
+
+                    Divider().background(Color.white.opacity(0.08))
+
+                    Toggle(isOn: Binding(
+                        get: { app.artworkStyle == .rotatingCD },
+                        set: { app.setArtworkStyle($0 ? .rotatingCD : .cover) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Rotating CD Artwork")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Lokal Desktop-style spinning disc during playback")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .tint(accent)
+                }
+                .padding(16)
+                .obsidianCard(cornerRadius: 20, fill: cardFill)
+
                 // Smart Shuffle Engine & Cooldown Reset
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
@@ -324,7 +365,7 @@ struct SettingsView: View {
 
                 // About & Diagnostics
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Lokal Native 3.8.0")
+                    Text("Lokal Native 3.9.0")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")

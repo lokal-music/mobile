@@ -18,6 +18,10 @@ pub struct LyricsLine {
     pub words: Vec<LyricsWord>,
     #[serde(default)]
     pub is_backing: bool,
+    #[serde(default)]
+    pub background_text: Option<String>,
+    #[serde(default)]
+    pub background_words: Vec<LyricsWord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +117,11 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
                 if let Some(ms) = parse_timestamp_ms(tag) {
                     timestamps.push(ms);
                     cursor = &cursor[close_idx + 1..];
+                } else if !timestamps.is_empty()
+                    && (tag.starts_with("bg:") || tag.starts_with("BG:"))
+                {
+                    // Trailing backing-vocal marker after timestamp(s) — keep timestamps and parse body below.
+                    break;
                 } else {
                     // Metadata tag like [ar:...], skip line
                     timestamps.clear();
@@ -153,11 +162,14 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
                 text: clean_text.clone(),
                 words: words.clone(),
                 is_backing,
+                background_text: None,
+                background_words: Vec::new(),
             });
         }
     }
 
     lines.sort_by_key(|l| l.start_ms);
+    attach_backing_and_split_adlibs(&mut lines);
     for i in 0..lines.len() {
         if lines[i].end_ms.is_none() && i + 1 < lines.len() {
             lines[i].end_ms = Some(lines[i + 1].start_ms);
@@ -278,8 +290,10 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
             .unwrap_or(false);
 
         let mut words = Vec::new();
+        let mut bg_words = Vec::new();
         let mut span_scan = p_body;
         let mut collected_text = String::new();
+        let mut collected_bg_text = String::new();
 
         while let Some(s_start) = find_tag_start(span_scan, "span") {
             let after_s = &span_scan[s_start..];
@@ -288,26 +302,84 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
             };
             let s_open_tag = &after_s[..s_open_end + 1];
             let s_body_start = &after_s[s_open_end + 1..];
-            let Some(s_close_idx) = s_body_start.find("</span>") else {
+            let Some(s_close_idx) = find_matching_span_close(s_body_start) else {
                 break;
             };
-            let s_text = decode_xml_entities(&strip_xml_tags(&s_body_start[..s_close_idx]));
+            let s_role = extract_xml_attr(s_open_tag, "ttm:role")
+                .or_else(|| extract_xml_attr(s_open_tag, "role"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let s_inner = &s_body_start[..s_close_idx];
+            if s_role == "x-translation" || s_role == "x-roman" {
+                span_scan = &s_body_start[s_close_idx + "</span>".len()..];
+                continue;
+            }
+            let s_is_bg = p_is_backing || s_role == "x-bg";
+            let s_text = decode_xml_entities(&strip_xml_tags(s_inner));
             let s_begin =
                 extract_xml_attr(s_open_tag, "begin").and_then(|v| parse_timestamp_ms(&v));
             let s_end = extract_xml_attr(s_open_tag, "end").and_then(|v| parse_timestamp_ms(&v));
 
-            if let Some(sb) = s_begin {
+            if s_is_bg && s_inner.contains("<span") {
+                // Nested timed spans inside an x-bg wrapper span
+                let mut bg_scan = s_inner;
+                while let Some(bs) = find_tag_start(bg_scan, "span") {
+                    let b_after = &bg_scan[bs..];
+                    let Some(b_open_end) = b_after.find('>') else { break };
+                    let b_open_tag = &b_after[..b_open_end + 1];
+                    let b_body_start = &b_after[b_open_end + 1..];
+                    let Some(b_close_idx) = b_body_start.find("</span>") else { break };
+                    let b_txt = decode_xml_entities(&strip_xml_tags(&b_body_start[..b_close_idx]));
+                    let b_begin = extract_xml_attr(b_open_tag, "begin").and_then(|v| parse_timestamp_ms(&v));
+                    let b_end = extract_xml_attr(b_open_tag, "end").and_then(|v| parse_timestamp_ms(&v));
+                    let cleaned = b_txt.trim();
+                    if let Some(bb) = b_begin {
+                        if !cleaned.is_empty() {
+                            if !collected_bg_text.is_empty() && !collected_bg_text.ends_with(' ') {
+                                collected_bg_text.push(' ');
+                            }
+                            collected_bg_text.push_str(cleaned);
+                            bg_words.push(LyricsWord {
+                                start_ms: bb,
+                                end_ms: b_end,
+                                text: cleaned.to_string(),
+                            });
+                        }
+                    }
+                    bg_scan = &b_body_start[b_close_idx + "</span>".len()..];
+                }
+            } else if let Some(sb) = s_begin {
                 let cleaned = s_text.trim();
                 if !cleaned.is_empty() {
-                    if !collected_text.is_empty() && !collected_text.ends_with(' ') {
-                        collected_text.push(' ');
+                    if s_is_bg {
+                        if !collected_bg_text.is_empty() && !collected_bg_text.ends_with(' ') {
+                            collected_bg_text.push(' ');
+                        }
+                        collected_bg_text.push_str(cleaned);
+                        bg_words.push(LyricsWord {
+                            start_ms: sb,
+                            end_ms: s_end,
+                            text: cleaned.to_string(),
+                        });
+                    } else {
+                        if !collected_text.is_empty() && !collected_text.ends_with(' ') {
+                            collected_text.push(' ');
+                        }
+                        collected_text.push_str(cleaned);
+                        words.push(LyricsWord {
+                            start_ms: sb,
+                            end_ms: s_end,
+                            text: cleaned.to_string(),
+                        });
                     }
-                    collected_text.push_str(cleaned);
-                    words.push(LyricsWord {
-                        start_ms: sb,
-                        end_ms: s_end,
-                        text: cleaned.to_string(),
-                    });
+                }
+            } else if s_is_bg {
+                let cleaned = s_text.trim();
+                if !cleaned.is_empty() {
+                    if !collected_bg_text.is_empty() && !collected_bg_text.ends_with(' ') {
+                        collected_bg_text.push(' ');
+                    }
+                    collected_bg_text.push_str(cleaned);
                 }
             }
             span_scan = &s_body_start[s_close_idx + "</span>".len()..];
@@ -315,6 +387,8 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
 
         let line_text = if !collected_text.is_empty() {
             collected_text.trim().to_string()
+        } else if p_is_backing && !collected_bg_text.is_empty() {
+            collected_bg_text.trim().to_string()
         } else {
             decode_xml_entities(&strip_xml_tags(p_body))
                 .split_whitespace()
@@ -322,18 +396,28 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
                 .join(" ")
         };
 
-        if !words.is_empty() {
+        if !words.is_empty() || !bg_words.is_empty() {
             has_word_sync = true;
         }
 
-        if let Some(start_ms) = p_begin.or_else(|| words.first().map(|w| w.start_ms)) {
+        if let Some(start_ms) = p_begin
+            .or_else(|| words.first().map(|w| w.start_ms))
+            .or_else(|| bg_words.first().map(|w| w.start_ms))
+        {
             if !line_text.is_empty() {
+                let bg_text_opt = if p_is_backing || collected_bg_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(collected_bg_text.trim().to_string())
+                };
                 lines.push(LyricsLine {
                     start_ms,
                     end_ms: p_end,
                     text: line_text,
-                    words,
+                    words: if p_is_backing && words.is_empty() { bg_words.clone() } else { words },
                     is_backing: p_is_backing,
+                    background_text: bg_text_opt,
+                    background_words: if p_is_backing { Vec::new() } else { bg_words },
                 });
             }
         }
@@ -342,6 +426,7 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
     }
 
     lines.sort_by_key(|l| l.start_ms);
+    attach_backing_and_split_adlibs(&mut lines);
     let plain_text = lines
         .iter()
         .map(|l| l.text.as_str())
@@ -927,13 +1012,27 @@ pub fn normalize_lyricsplus_v2(json: &serde_json::Value) -> Option<(String, Stri
         if let Some(ms) = line_ms {
             if let Some(syls) = syllabus.filter(|s| !s.is_empty()) {
                 let mut row = format!("[{}]", fmt_lrc_ts(ms));
+                let mut bg_row = String::new();
+                let mut bg_ms: Option<u64> = None;
                 let mut pushed_any = false;
                 for syl in syls {
                     let stext = syl.get("text").and_then(|v| v.as_str()).unwrap_or("");
                     if stext.is_empty() {
                         continue;
                     }
-                    if let Some(sms) = syl.get("time").and_then(|v| v.as_f64()).filter(|&t| t >= 0.0 && t.is_finite()).map(|t| t as u64) {
+                    let is_bg = syl.get("isBackground").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let sms_opt = syl.get("time").and_then(|v| v.as_f64()).filter(|&t| t >= 0.0 && t.is_finite()).map(|t| t as u64);
+                    if is_bg {
+                        if bg_ms.is_none() {
+                            bg_ms = sms_opt.or(Some(ms));
+                        }
+                        if let Some(sms) = sms_opt {
+                            bg_row.push_str(&format!("<{}>{}", fmt_lrc_ts(sms), stext));
+                            any_timed = true;
+                        } else {
+                            bg_row.push_str(stext);
+                        }
+                    } else if let Some(sms) = sms_opt {
                         row.push_str(&format!("<{}>{}", fmt_lrc_ts(sms), stext));
                         pushed_any = true;
                         any_timed = true;
@@ -947,6 +1046,12 @@ pub fn normalize_lyricsplus_v2(json: &serde_json::Value) -> Option<(String, Stri
                     if !text.is_empty() {
                         plain_out.push(text.to_string());
                     }
+                }
+                if !bg_row.trim().is_empty() {
+                    lines_out.push(format!("[{}][bg:{}]", fmt_lrc_ts(bg_ms.unwrap_or(ms)), bg_row.trim()));
+                    any_timed = true;
+                }
+                if pushed_any || !bg_row.trim().is_empty() {
                     continue;
                 }
             }
@@ -1230,6 +1335,40 @@ fn strip_xml_tags(input: &str) -> String {
     out
 }
 
+fn find_matching_span_close(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if s[i..].starts_with("</span>") {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += "</span>".len();
+                continue;
+            }
+            if s[i..].starts_with("<span") {
+                let after = bytes.get(i + 5).copied();
+                if matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')) {
+                    // Ignore self-closing <span ... />
+                    if let Some(gt) = s[i..].find('>') {
+                        let tag = &s[i..i + gt + 1];
+                        if !tag.ends_with("/>") {
+                            depth += 1;
+                        }
+                        i += gt + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn decode_xml_entities(input: &str) -> String {
     input
         .replace("&amp;", "&")
@@ -1238,6 +1377,99 @@ fn decode_xml_entities(input: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
+}
+
+/// Attach standalone backing rows (`is_backing`) to the nearest preceding lead line
+/// and split trailing parenthesized replies like `"Line text (oh yeah)"` into
+/// `background_text` / `background_words` when no backing track is already attached.
+fn attach_backing_and_split_adlibs(lines: &mut [LyricsLine]) {
+    let has_lead = lines.iter().any(|l| !l.is_backing);
+    if !has_lead {
+        return;
+    }
+
+    // 1. Attach standalone backing lines to the latest preceding lead (`lead.start_ms <= bg.start_ms + 20ms`).
+    for i in 0..lines.len() {
+        if !lines[i].is_backing {
+            continue;
+        }
+        let bg_start = lines[i].start_ms;
+        let bg_text = lines[i].text.trim().to_string();
+        if bg_text.is_empty() {
+            continue;
+        }
+        let bg_words = lines[i].words.clone();
+        if let Some(lead_idx) = (0..i)
+            .rev()
+            .find(|&j| !lines[j].is_backing && lines[j].start_ms <= bg_start + 20)
+        {
+            let lead = &mut lines[lead_idx];
+            if lead.background_text.as_deref().unwrap_or("").is_empty() {
+                lead.background_text = Some(bg_text);
+                lead.background_words = bg_words;
+            }
+        }
+    }
+
+    // 2. Split trailing parenthesized adlib replies on lead lines that have no explicit backing vocal.
+    for line in lines.iter_mut() {
+        if line.is_backing || line.background_text.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+            continue;
+        }
+        let t = line.text.trim();
+        if !t.ends_with(')') {
+            continue;
+        }
+        let Some(open_idx) = t.rfind(" (") else {
+            continue;
+        };
+        let lead_part = t[..open_idx].trim();
+        let bg_part = t[open_idx + 2..t.len() - 1].trim();
+        if lead_part.is_empty() || bg_part.len() < 2 {
+            continue;
+        }
+        if bg_part.contains('(') || bg_part.contains(')') {
+            continue;
+        }
+        let bg_words_slice: Vec<LyricsWord>;
+        let lead_words_slice: Vec<LyricsWord>;
+        if !line.words.is_empty() {
+            if let Some(split_w) = line.words.iter().position(|w| w.text.trim_start().starts_with('(')) {
+                lead_words_slice = line.words[..split_w].to_vec();
+                bg_words_slice = line.words[split_w..]
+                    .iter()
+                    .enumerate()
+                    .map(|(k, w)| {
+                        let mut wt = w.text.as_str();
+                        if k == 0 {
+                            wt = wt.trim_start_matches('(');
+                        }
+                        if k + 1 == line.words.len() - split_w {
+                            wt = wt.trim_end_matches(')');
+                        }
+                        LyricsWord {
+                            start_ms: w.start_ms,
+                            end_ms: w.end_ms,
+                            text: wt.trim().to_string(),
+                        }
+                    })
+                    .filter(|w| !w.text.is_empty())
+                    .collect();
+            } else {
+                lead_words_slice = line.words.clone();
+                bg_words_slice = Vec::new();
+            }
+        } else {
+            lead_words_slice = Vec::new();
+            bg_words_slice = Vec::new();
+        }
+        let lead_owned = lead_part.to_string();
+        let bg_owned = bg_part.to_string();
+        line.text = lead_owned;
+        line.words = lead_words_slice;
+        line.background_text = Some(bg_owned);
+        line.background_words = bg_words_slice;
+    }
 }
 
 #[cfg(test)]
@@ -1266,6 +1498,43 @@ mod tests {
         let (raw, fmt) = normalize_lyricsplus_v2(&json).expect("normalized");
         assert_eq!(fmt, "lrc");
         assert!(raw.contains("[00:01.00]<00:01.00>Hello <00:01.50>world"));
+    }
+
+    #[test]
+    fn normalize_lyricsplus_v2_preserves_background_vocals() {
+        let json = serde_json::json!({
+            "lyrics": [{
+                "time": 2000,
+                "text": "Lead line",
+                "syllabus": [
+                    { "time": 2000, "text": "Lead " },
+                    { "time": 2400, "text": "line" },
+                    { "time": 2600, "text": "oh yeah", "isBackground": true }
+                ]
+            }]
+        });
+        let (raw, _) = normalize_lyricsplus_v2(&json).expect("normalized");
+        assert!(raw.contains("[bg:<00:02.60>oh yeah]"), "raw was: {raw}");
+    }
+
+    #[test]
+    fn parse_lrc_attaches_bg_and_splits_trailing_adlibs() {
+        let raw = "[00:01.00]Lead singing (oh yeah)\n[00:05.00]Next lead\n[00:05.40][bg:echo back]";
+        let doc = parse_lrc(raw, "test");
+        assert_eq!(doc.lines[0].text, "Lead singing");
+        assert_eq!(doc.lines[0].background_text.as_deref(), Some("oh yeah"));
+        assert_eq!(doc.lines[1].text, "Next lead");
+        assert_eq!(doc.lines[1].background_text.as_deref(), Some("echo back"));
+    }
+
+    #[test]
+    fn parse_ttml_routes_x_bg_spans_to_background_words() {
+        let raw = r#"<tt><body><div><p begin="1.0s" end="4.0s"><span begin="1.0s" end="2.0s">Main</span> <span ttm:role="x-bg"><span begin="2.5s" end="3.5s">echo</span></span></p></div></body></tt>"#;
+        let doc = parse_ttml(raw, "test");
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(doc.lines[0].text, "Main");
+        assert_eq!(doc.lines[0].background_text.as_deref(), Some("echo"));
+        assert_eq!(doc.lines[0].background_words.len(), 1);
     }
 
     #[test]

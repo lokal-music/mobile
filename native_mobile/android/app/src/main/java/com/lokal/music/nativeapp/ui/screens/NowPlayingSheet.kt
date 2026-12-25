@@ -21,6 +21,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -89,6 +91,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,6 +153,7 @@ fun NowPlayingFullSheet(
     state: LokalUiState,
     controller: PlayerController,
     isTablet: Boolean,
+    isExpanded: Boolean = true,
     initialPanel: String? = null,
     onConsumeInitialPanel: () -> Unit = {},
     onCollapse: () -> Unit,
@@ -300,11 +304,7 @@ fun NowPlayingFullSheet(
         state.renderingBudget == RenderingBudget.ULTRA ||
             track.id in state.perSongDisabledMotionIds
         )
-    val effectiveArtworkStyle = if (motionDisabledForTrack && state.playerArtworkStyle == PlayerArtworkStyle.CANVAS) {
-        PlayerArtworkStyle.COVER
-    } else {
-        state.playerArtworkStyle
-    }
+    val effectiveArtworkStyle = state.playerArtworkStyle
     val isFullscreenCover = state.fullscreenCoverMode && !videoStageOpen && !spaceModeOpen && track != null
 
     LaunchedEffect(track?.id) {
@@ -318,11 +318,13 @@ fun NowPlayingFullSheet(
         if (!hasSyncedLyrics) spaceModeOpen = false
     }
 
-    BackHandler {
+    BackHandler(enabled = isExpanded) {
         when {
             spaceModeOpen -> spaceModeOpen = false
             appearanceSheetOpen -> appearanceSheetOpen = false
             moreMenuOpen -> moreMenuOpen = false
+            videoStageOpen -> closeVideoStage()
+            clearViewHidden -> clearViewHidden = false
             !isTablet && mobileOverlayOpen -> mobileOverlayOpen = false
             else -> onCollapse()
         }
@@ -383,7 +385,6 @@ fun NowPlayingFullSheet(
         AmbientMeshBackdrop(
             artworkUri = track?.artworkUri,
             seed = track?.album,
-            blurIntensity = state.backgroundBlurIntensity,
             renderingBudget = state.renderingBudget,
             animate = !reducedMotion
         )
@@ -665,11 +666,6 @@ fun NowPlayingFullSheet(
                                                 animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
                                                 label = "coverScale"
                                             )
-                                            val canvasZoom by animateFloatAsState(
-                                                targetValue = if (effectiveArtworkStyle == PlayerArtworkStyle.CANVAS && state.isPlaying) 1.09f else 1.0f,
-                                                animationSpec = tween(5000, easing = LokalSpringEasing),
-                                                label = "canvasZoom"
-                                            )
                                             val swipeOffset = skipState.translationX
                                             val adjacentTrack = when {
                                                 swipeOffset < -6f -> state.queue.getOrNull(state.currentIndex + 1)
@@ -742,38 +738,8 @@ fun NowPlayingFullSheet(
                                                         cornerRadius = LokalRadius.Lg,
                                                         seed = "${track.artist}:${track.album}",
                                                         showBorder = true,
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .scale(canvasZoom)
+                                                        modifier = Modifier.fillMaxSize()
                                                     )
-                                                    if (effectiveArtworkStyle == PlayerArtworkStyle.CANVAS) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxSize()
-                                                                .background(
-                                                                    Brush.verticalGradient(
-                                                                        0.0f to Color.Transparent,
-                                                                        0.66f to Color.Transparent,
-                                                                        1.0f to Color.Black.copy(alpha = 0.56f)
-                                                                    )
-                                                                )
-                                                        )
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .align(Alignment.BottomStart)
-                                                                .padding(12.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                        ) {
-                                                            Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(13.dp))
-                                                            Text(
-                                                                "Canvas · ${state.movingCoverProvider}",
-                                                                fontSize = LokalType.Caption,
-                                                                fontWeight = FontWeight.Medium,
-                                                                color = Color.White.copy(alpha = 0.9f)
-                                                            )
-                                                        }
-                                                    }
                                                 }
                                             }
                                         }
@@ -1093,22 +1059,18 @@ fun NowPlayingFullSheet(
                         modifier = Modifier.width(chipWidth),
                         onClick = { openPanel(RightStageMode.LYRICS) }
                     )
-                    FooterPillChip(
-                        icon = Icons.Default.OpenInFull,
-                        label = "Space",
-                        active = spaceModeOpen,
-                        modifier = Modifier.width(chipWidth),
-                        onClick = {
-                            if (hasSyncedLyrics) {
+                    if (hasSyncedLyrics) {
+                        FooterPillChip(
+                            icon = Icons.Default.OpenInFull,
+                            label = "Space",
+                            active = spaceModeOpen,
+                            modifier = Modifier.width(chipWidth),
+                            onClick = {
                                 closeVideoStage()
                                 spaceModeOpen = true
-                            } else if (track != null) {
-                                openPanel(RightStageMode.LYRICS)
-                                controller.loadLyricsForTrack(track, forceNetwork = true)
-                                Toast.makeText(context, "Load synced lyrics to enter Space mode", Toast.LENGTH_SHORT).show()
                             }
-                        }
-                    )
+                        )
+                    }
                     FooterPillChip(
                         icon = Icons.Default.Share,
                         label = "Share",
@@ -1151,11 +1113,13 @@ fun NowPlayingFullSheet(
             }
         }
 
-        // Animated Space Mode Overlay (smooth fade + gentle scale instead of hard swap)
+        // Smooth Space Mode Overlay transition (620ms-style bloom/scale/fade matching Flutter)
         AnimatedVisibility(
             visible = spaceModeOpen && hasSyncedLyrics && track != null,
-            enter = fadeIn(tween(280)) + scaleIn(tween(300, easing = LokalSpringEasing), initialScale = 0.96f),
-            exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 0.97f),
+            enter = fadeIn(tween(420, easing = LokalSpringEasing)) +
+                scaleIn(tween(520, easing = LokalSpringEasing), initialScale = 0.92f),
+            exit = fadeOut(tween(320, easing = LokalSpringEasing)) +
+                scaleOut(tween(380, easing = LokalSpringEasing), targetScale = 0.95f),
             modifier = Modifier.fillMaxSize()
         ) {
             SpaceModeOverlay(
@@ -2138,7 +2102,7 @@ private fun VideoStageBox(
     }
 }
 
-// ===================== SPACE MODE (Fullscreen Cinema-Subtitle Lyrics) =====================
+// ===================== SPACE MODE (Full-Cover Cinema-Subtitle Lyrics) =====================
 
 @Composable
 private fun SpaceModeOverlay(
@@ -2146,16 +2110,10 @@ private fun SpaceModeOverlay(
     controller: PlayerController,
     onExit: () -> Unit
 ) {
-    val palette = LocalLokalPalette.current
     val track = state.currentTrack ?: return
     var controlsVisible by remember { mutableStateOf(true) }
     BackHandler(onBack = onExit)
 
-    val coverScale by animateFloatAsState(
-        targetValue = if (state.isPlaying) 1.0f else 0.92f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
-        label = "spaceCover"
-    )
     val playWidth by animateDpAsState(
         targetValue = if (state.isPlaying) 104.dp else 78.dp,
         animationSpec = tween(280, easing = LokalSpringEasing),
@@ -2167,27 +2125,147 @@ private fun SpaceModeOverlay(
         label = "spacePlayRadius"
     )
 
-    val lines = state.lyricsDocument?.lines.orEmpty()
-    val activeIdx = state.activeLyricLineIndex?.takeIf { it in lines.indices } ?: 0
-    val activeLine = lines.getOrNull(activeIdx)
-    val nextLine = lines.getOrNull(activeIdx + 1)
+    val rawLines = state.lyricsDocument?.lines.orEmpty()
+    val leadLines = remember(rawLines) {
+        val out = mutableListOf<Triple<Int, LyricsLine, LyricsLine?>>()
+        var i = 0
+        while (i < rawLines.size) {
+            val l = rawLines[i]
+            if (l.isBacking && out.isNotEmpty()) {
+                val prev = out.removeAt(out.lastIndex)
+                out.add(Triple(prev.first, prev.second, l))
+            } else {
+                out.add(Triple(i, l, null))
+            }
+            i++
+        }
+        out
+    }
+    val rawActiveIdx = state.activeLyricLineIndex ?: 0
+    val displayActivePos = remember(leadLines, rawActiveIdx) {
+        var best = 0
+        for (idx in leadLines.indices) {
+            if (leadLines[idx].first <= rawActiveIdx) best = idx
+        }
+        best
+    }
+    val activeEntry = leadLines.getOrNull(displayActivePos)
+    val activeLine = activeEntry?.second
+    val activeStandaloneBg = activeEntry?.third
+    val nextLine = leadLines.getOrNull(displayActivePos + 1)?.second
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A090C))
+            .background(Color(0xFF060609))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { controlsVisible = !controlsVisible }
     ) {
+        // Default Space Mode background: Full-Cover Art (Image 1 uncropped 1:1 + feathered edges + mirror blur)
         AmbientMeshBackdrop(
             artworkUri = track.artworkUri,
             seed = track.album,
-            blurIntensity = state.backgroundBlurIntensity.coerceAtLeast(85),
             renderingBudget = state.renderingBudget,
             animate = !LocalReducedMotion.current
         )
+        if (!track.artworkUri.isNullOrBlank()) {
+            Crossfade(
+                targetState = track.artworkUri,
+                animationSpec = tween(durationMillis = 520),
+                label = "spaceFullCoverCrossfade",
+                modifier = Modifier.fillMaxSize()
+            ) { uri ->
+                if (!uri.isNullOrBlank()) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val coverSize = maxWidth
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clipToBounds()
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .graphicsLayer { scaleY = -1f }
+                                        .let { m ->
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
+                                            else m.alpha(0.55f)
+                                        }
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(coverSize)
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.08f to Color.Black,
+                                                0.80f to Color.Black,
+                                                1.00f to Color.Transparent
+                                            ),
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clipToBounds()
+                            ) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleY = -1f
+                                            scaleX = 1.08f
+                                        }
+                                        .let { m ->
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(56.dp)
+                                            else m.alpha(0.45f)
+                                        }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color(0xFF060609).copy(alpha = 0.30f),
+                            0.18f to Color.Transparent,
+                            0.46f to Color(0xFF060609).copy(alpha = 0.16f),
+                            0.64f to Color(0xFF060609).copy(alpha = 0.62f),
+                            1.00f to Color(0xFF060609).copy(alpha = 0.84f)
+                        )
+                    )
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -2213,8 +2291,8 @@ private fun SpaceModeOverlay(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.12f))
-                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.32f))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                 .clickable(onClick = onExit)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2250,25 +2328,14 @@ private fun SpaceModeOverlay(
                 }
             }
 
-            // Centered Floating Cover + Cinema Subtitles
+            // Lower Cinema Subtitles anchored cleanly over the mirrored blur reflection
+            Spacer(Modifier.weight(1f))
+
             Column(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ResponsiveTrackArtwork(
-                    artworkUri = track.artworkUri,
-                    cornerRadius = LokalRadius.Xl,
-                    seed = "${track.artist}:${track.album}",
-                    showBorder = true,
-                    modifier = Modifier
-                        .size(180.dp)
-                        .scale(coverScale)
-                        .shadow(28.dp, RoundedCornerShape(LokalRadius.Xl), ambientColor = Color.Black, spotColor = Color.Black)
-                )
-
-                Spacer(Modifier.height(34.dp))
-
                 if (activeLine != null) {
                     val vsyncPos = rememberVsyncPositionMs(
                         positionMs = state.positionMs,
@@ -2277,56 +2344,105 @@ private fun SpaceModeOverlay(
                         playbackSpeed = state.playbackSpeed,
                         enabled = !LocalReducedMotion.current
                     )
-                    LyricMotionLine(
-                        line = activeLine,
-                        positionMs = vsyncPos,
-                        style = TextStyle(
-                            fontFamily = CalSansFontFamily,
-                            fontSize = LokalType.Hero,
-                            lineHeight = 38.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            shadow = Shadow(color = Color.White.copy(alpha = 0.35f), blurRadius = 20f)
-                        ),
-                        sungColor = Color.White,
-                        unsungColor = Color.White.copy(alpha = 0.34f),
-                        textAlign = TextAlign.Center,
-                        timing = state.prioritizeSyllableLyrics,
-                        lightweight = state.renderingBudget != RenderingBudget.FULL,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    )
+                    AnimatedContent(
+                        targetState = activeLine,
+                        transitionSpec = {
+                            (fadeIn(tween(260, easing = LokalSpringEasing)) +
+                                slideInVertically(tween(260, easing = LokalSpringEasing)) { it / 5 }) togetherWith
+                                (fadeOut(tween(180)) +
+                                    slideOutVertically(tween(180)) { -it / 6 })
+                        },
+                        label = "spaceActiveLine"
+                    ) { shownLine ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            LyricMotionLine(
+                                line = shownLine,
+                                positionMs = vsyncPos,
+                                style = TextStyle(
+                                    fontFamily = CalSansFontFamily,
+                                    fontSize = LokalType.Hero,
+                                    lineHeight = 38.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    shadow = Shadow(color = Color.White.copy(alpha = 0.42f), blurRadius = 24f)
+                                ),
+                                sungColor = Color.White,
+                                unsungColor = Color.White.copy(alpha = 0.36f),
+                                textAlign = TextAlign.Center,
+                                timing = state.prioritizeSyllableLyrics,
+                                lightweight = state.renderingBudget != RenderingBudget.FULL,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
 
-                    if (state.showLyricsTranslation && !activeLine.translation.isNullOrBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = activeLine.translation,
-                            fontSize = LokalType.Title,
-                            color = Color.White.copy(alpha = 0.76f),
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    if (state.showLyricsRomanization && !activeLine.romanization.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = activeLine.romanization,
-                            fontFamily = DMMonoFontFamily,
-                            fontSize = LokalType.Body,
-                            color = Color.White.copy(alpha = 0.62f),
-                            textAlign = TextAlign.Center
-                        )
+                            val bgText = shownLine.backgroundText?.takeIf { it.isNotBlank() } ?: activeStandaloneBg?.text
+                            val bgWords = if (shownLine.backgroundWords.isNotEmpty()) shownLine.backgroundWords else activeStandaloneBg?.words.orEmpty()
+                            if (!bgText.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                if (bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
+                                    LyricMotionLine(
+                                        line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
+                                        positionMs = vsyncPos,
+                                        style = TextStyle(
+                                            fontFamily = CalSansFontFamily,
+                                            fontSize = 17.sp,
+                                            lineHeight = 22.sp,
+                                            fontStyle = FontStyle.Italic,
+                                            fontWeight = FontWeight.Medium,
+                                            shadow = Shadow(color = Color.Black.copy(alpha = 0.6f), blurRadius = 12f)
+                                        ),
+                                        sungColor = Color.White.copy(alpha = 0.90f),
+                                        unsungColor = Color.White.copy(alpha = 0.36f),
+                                        textAlign = TextAlign.Center,
+                                        timing = true,
+                                        lightweight = state.renderingBudget != RenderingBudget.FULL
+                                    )
+                                } else {
+                                    Text(
+                                        text = bgText,
+                                        fontFamily = CalSansFontFamily,
+                                        fontSize = 17.sp,
+                                        lineHeight = 22.sp,
+                                        fontStyle = FontStyle.Italic,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.84f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+
+                            if (state.showLyricsTranslation && !shownLine.translation.isNullOrBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = shownLine.translation,
+                                    fontSize = LokalType.Title,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            if (state.showLyricsRomanization && !shownLine.romanization.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = shownLine.romanization,
+                                    fontFamily = DMMonoFontFamily,
+                                    fontSize = LokalType.Body,
+                                    color = Color.White.copy(alpha = 0.64f),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
 
                 if (nextLine != null) {
-                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = nextLine.text,
                         fontFamily = CalSansFontFamily,
                         fontSize = LokalType.TitleLarge,
                         lineHeight = 25.sp,
-                        color = Color.White.copy(alpha = 0.36f),
+                        color = Color.White.copy(alpha = 0.38f),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
             }
@@ -2445,13 +2561,7 @@ private fun LyricsStagePanel(
         }
     }
 
-    LaunchedEffect(state.activeLyricLineIndex, autoFollow, lyricsViewportHeightPx) {
-        val idx = state.activeLyricLineIndex
-        if (autoFollow && idx != null && idx >= 0 && doc != null && idx < doc.lines.size) {
-            val anchorOffset = -(lyricsViewportHeightPx * 0.32f).toInt()
-            listState.animateScrollToItem(index = idx, scrollOffset = anchorOffset)
-        }
-    }
+    // (Auto-follow uses filtered `displayLines` index below so backing rows never shift scroll targets.)
 
     val timingLabel = when {
         doc == null -> "Not found"
@@ -2573,10 +2683,41 @@ private fun LyricsStagePanel(
                 }
             }
         } else if (doc.lines.isNotEmpty() && doc.synced) {
-            val activeIdx = state.activeLyricLineIndex ?: -1
+            val rawActiveIdx = state.activeLyricLineIndex ?: -1
+            val displayLines = remember(doc.lines) {
+                val out = mutableListOf<Triple<Int, LyricsLine, LyricsLine?>>()
+                var i = 0
+                while (i < doc.lines.size) {
+                    val l = doc.lines[i]
+                    if (l.isBacking && out.isNotEmpty()) {
+                        val prev = out.removeAt(out.lastIndex)
+                        out.add(Triple(prev.first, prev.second, l))
+                    } else {
+                        out.add(Triple(i, l, null))
+                    }
+                    i++
+                }
+                out
+            }
+            val activeDisplayIdx = remember(displayLines, rawActiveIdx) {
+                if (rawActiveIdx < 0) -1
+                else {
+                    var best = 0
+                    for (idx in displayLines.indices) {
+                        if (displayLines[idx].first <= rawActiveIdx) best = idx
+                    }
+                    best
+                }
+            }
             val lyricSungColor = remember(state.currentTrack?.album, palette.accent) {
                 val base = ambientColorForSeed(state.currentTrack?.let { "${it.artist}:${it.album}" }, palette.accent)
                 androidx.compose.ui.graphics.lerp(base, Color.White, 0.72f)
+            }
+            LaunchedEffect(activeDisplayIdx, autoFollow, lyricsViewportHeightPx) {
+                if (autoFollow && activeDisplayIdx >= 0 && activeDisplayIdx < displayLines.size) {
+                    val anchorOffset = -(lyricsViewportHeightPx * 0.30f).toInt()
+                    listState.animateScrollToItem(index = activeDisplayIdx, scrollOffset = anchorOffset)
+                }
             }
             BoxWithConstraints(
                 modifier = Modifier
@@ -2605,23 +2746,34 @@ private fun LyricsStagePanel(
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(doc.lines, key = { idx, l -> "${idx}_${l.startMs}" }) { idx, line ->
-                        val d = if (activeIdx >= 0) abs(idx - activeIdx) else idx
-                        val isCurrent = idx == activeIdx
+                    itemsIndexed(displayLines, key = { _, entry -> "${entry.first}_${entry.second.startMs}" }) { displayIdx, entry ->
+                        val line = entry.second
+                        val standaloneBg = entry.third
+                        val d = if (activeDisplayIdx >= 0) abs(displayIdx - activeDisplayIdx) else displayIdx
+                        val isCurrent = displayIdx == activeDisplayIdx
                         val targetAlpha = when (d) {
                             0 -> 1.0f
                             1 -> 0.56f
                             2 -> 0.36f
                             3 -> 0.24f
-                            else -> 0.18f
+                            else -> 0.16f
                         }
-                        val lineAlpha by animateFloatAsState(targetAlpha, tween(280, easing = LokalSpringEasing), label = "lyricAlpha")
+                        val targetScale = when (d) {
+                            0 -> 1.0f
+                            1 -> 0.94f
+                            else -> 0.91f
+                        }
+                        val lineAlpha by animateFloatAsState(targetAlpha, tween(340, easing = LokalSpringEasing), label = "lyricAlpha")
+                        val lineScale by animateFloatAsState(targetScale, tween(360, easing = LokalSpringEasing), label = "lyricScale")
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
                                     alpha = lineAlpha
+                                    scaleX = lineScale
+                                    scaleY = lineScale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
                                 }
                                 .clip(RoundedCornerShape(LokalRadius.Md))
                                 .clickable {
@@ -2630,24 +2782,17 @@ private fun LyricsStagePanel(
                                 }
                                 .padding(vertical = 2.dp)
                         ) {
-                            if (line.isBacking) {
-                                Text(
-                                    text = line.text,
-                                    fontFamily = CalSansFontFamily,
-                                    fontSize = 18.sp,
-                                    lineHeight = 23.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = lyricSungColor.copy(alpha = 0.85f)
-                                )
-                            } else if (isCurrent && line.words.isNotEmpty() && state.prioritizeSyllableLyrics) {
-                                // Isolate 120Hz VSync position read strictly inside the active line so LazyColumn never recomposes!
-                                val activeVsyncPos = rememberVsyncPositionMs(
+                            val activeVsyncPos = if (isCurrent && (line.words.isNotEmpty() || line.backgroundWords.isNotEmpty() || (standaloneBg?.words?.isNotEmpty() == true)) && state.prioritizeSyllableLyrics) {
+                                rememberVsyncPositionMs(
                                     positionMs = state.positionMs,
                                     anchorUptimeMs = state.positionAnchorUptimeMs,
                                     isPlaying = state.isPlaying,
                                     playbackSpeed = state.playbackSpeed,
                                     enabled = !LocalReducedMotion.current
                                 )
+                            } else state.positionMs
+
+                            if (isCurrent && line.words.isNotEmpty() && state.prioritizeSyllableLyrics) {
                                 LyricMotionLine(
                                     line = line,
                                     positionMs = activeVsyncPos,
@@ -2655,7 +2800,8 @@ private fun LyricsStagePanel(
                                         fontFamily = CalSansFontFamily,
                                         fontSize = 30.sp,
                                         lineHeight = 36.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontWeight = FontWeight.ExtraBold,
+                                        shadow = Shadow(color = lyricSungColor.copy(alpha = 0.42f), blurRadius = 22f)
                                     ),
                                     sungColor = lyricSungColor,
                                     unsungColor = Color(0x52FFFFFF),
@@ -2667,10 +2813,52 @@ private fun LyricsStagePanel(
                                     text = line.text,
                                     fontFamily = CalSansFontFamily,
                                     color = if (isCurrent) lyricSungColor else Color.White,
-                                    fontSize = if (isCurrent) 30.sp else 26.sp,
-                                    lineHeight = if (isCurrent) 36.sp else 32.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontSize = if (isCurrent) 30.sp else 27.sp,
+                                    lineHeight = if (isCurrent) 36.sp else 33.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    style = if (isCurrent) TextStyle(shadow = Shadow(color = lyricSungColor.copy(alpha = 0.36f), blurRadius = 18f)) else LocalTextStyle.current
                                 )
+                            }
+
+                            // Backing vocals / adlibs beneath active lead line (smooth expand + fade, italic)
+                            val bgText = line.backgroundText?.takeIf { it.isNotBlank() } ?: standaloneBg?.text
+                            val bgWords = if (line.backgroundWords.isNotEmpty()) line.backgroundWords else standaloneBg?.words.orEmpty()
+                            AnimatedVisibility(
+                                visible = isCurrent && !bgText.isNullOrBlank(),
+                                enter = fadeIn(tween(260, easing = LokalSpringEasing)) + expandVertically(tween(260, easing = LokalSpringEasing)),
+                                exit = fadeOut(tween(180)) + shrinkVertically(tween(180))
+                            ) {
+                                if (!bgText.isNullOrBlank()) {
+                                    Box(modifier = Modifier.padding(top = 5.dp)) {
+                                        if (bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
+                                            LyricMotionLine(
+                                                line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
+                                                positionMs = activeVsyncPos,
+                                                style = TextStyle(
+                                                    fontFamily = CalSansFontFamily,
+                                                    fontSize = 17.sp,
+                                                    lineHeight = 22.sp,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                sungColor = lyricSungColor.copy(alpha = 0.86f),
+                                                unsungColor = Color.White.copy(alpha = 0.34f),
+                                                timing = true,
+                                                lightweight = state.renderingBudget != RenderingBudget.FULL
+                                            )
+                                        } else {
+                                            Text(
+                                                text = bgText,
+                                                fontFamily = CalSansFontFamily,
+                                                fontSize = 17.sp,
+                                                lineHeight = 22.sp,
+                                                fontStyle = FontStyle.Italic,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = lyricSungColor.copy(alpha = 0.84f)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             if (state.showLyricsTranslation && !line.translation.isNullOrBlank()) {
                                 Spacer(Modifier.height(6.dp))
@@ -3602,11 +3790,11 @@ private fun PlayerAppearanceQuickSheet(
     ) {
         Column {
             Text("Player Appearance", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, color = Color.White)
-            Text("Now Playing artwork style, seekbar, chromatic blur & theme", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
+            Text("Now Playing artwork style, seekbar, performance mode & theme", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
         }
         HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
 
-        // Artwork Style (Album Cover | Rotating CD | Moving Canvas)
+        // Artwork Style (Album Cover | Rotating CD)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Artwork Style", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3681,40 +3869,24 @@ private fun PlayerAppearanceQuickSheet(
             }
         }
 
-        // Chromatic Backdrop Intensity + Rendering Budget
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Chromatic Backdrop Intensity", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.72f))
-                Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
-            }
-            Slider(
-                value = state.backgroundBlurIntensity.toFloat(),
-                onValueChange = { controller.setBackgroundBlurIntensity(it.toInt()) },
-                valueRange = 20f..100f,
-                colors = SliderDefaults.colors(
-                    thumbColor = palette.accent,
-                    activeTrackColor = palette.accent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.20f)
-                )
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Rendering Budget", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.72f))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RenderingBudget.entries.forEach { b ->
-                        val active = state.renderingBudget == b
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (active) palette.accent else Color.White.copy(alpha = 0.10f))
-                                .clickable { controller.setRenderingBudget(b) }
-                                .padding(horizontal = 11.dp, vertical = 6.dp)
-                        ) {
-                            Text(b.label, fontSize = LokalType.Caption, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
-                        }
+        // Performance Mode
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Performance Mode", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.72f))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                RenderingBudget.entries.forEach { b ->
+                    val active = state.renderingBudget == b
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (active) palette.accent else Color.White.copy(alpha = 0.10f))
+                            .clickable { controller.setRenderingBudget(b) }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Text(b.label, fontSize = LokalType.Caption, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
                     }
                 }
             }

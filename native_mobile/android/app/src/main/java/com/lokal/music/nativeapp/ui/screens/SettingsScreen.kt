@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -63,9 +64,9 @@ enum class SettingsCategory(
 ) {
     APPEARANCE(
         "Appearance & Now Playing",
-        "6 themes, 12 accents, Rotating CD, seekbar, blur & budget",
+        "6 themes, 12 accents, Rotating CD, seekbar & performance mode",
         Icons.Default.Palette,
-        "theme dark oled light midnight warm ocean accent rotating cd canvas waveform hairline blur budget video layout tablet"
+        "theme dark oled light midnight warm ocean accent rotating cd cover waveform hairline performance mode"
     ),
     PLAYBACK(
         "Playback & Lyrics",
@@ -105,7 +106,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 3.8.0, diagnostics, Rust Core & GPL-3.0 license",
+        "Version 3.9.0, diagnostics, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl logs crash diagnostics export"
     )
@@ -124,6 +125,10 @@ fun SettingsScreen(
     var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var mobileDrillOpen by remember(initialCategory) { mutableStateOf(initialCategory != SettingsCategory.APPEARANCE) }
     var searchQuery by remember { mutableStateOf("") }
+
+    BackHandler(enabled = !isTablet && mobileDrillOpen) {
+        mobileDrillOpen = false
+    }
 
     val q = searchQuery.trim().lowercase()
     val visibleCategories = remember(q) {
@@ -310,19 +315,6 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // Layout Mode
-                            item {
-                                HorizontalDivider(color = palette.border)
-                                Spacer(Modifier.height(14.dp))
-                                SettingsPillChoiceRow(
-                                    title = "Device Layout Mode",
-                                    subtitle = "Adaptive switches automatically at ≥ 768dp for Tablet Rail + Split Player",
-                                    options = LayoutMode.entries.map { it to it.label },
-                                    selected = state.layoutMode,
-                                    onSelect = { controller.setLayoutMode(it) }
-                                )
-                            }
-
                             // NOW PLAYING APPEARANCE SECTION
                             item {
                                 HorizontalDivider(color = palette.border)
@@ -332,7 +324,7 @@ fun SettingsScreen(
 
                                     SettingsPillChoiceRow(
                                         title = "Now Playing Artwork Style",
-                                        subtitle = "Album Cover, Lokal Desktop Rotating CD, or Moving Canvas",
+                                        subtitle = "Album Cover or Lokal Desktop Rotating CD",
                                         options = PlayerArtworkStyle.entries.map { it to it.label },
                                         selected = state.playerArtworkStyle,
                                         onSelect = { controller.setPlayerArtworkStyle(it) }
@@ -354,44 +346,11 @@ fun SettingsScreen(
                                     )
 
                                     SettingsPillChoiceRow(
-                                        title = "Moving Cover Provider",
-                                        subtitle = "Preferred source when Moving Canvas style is active",
-                                        options = listOf("Apple Music", "Tidal", "Spotify Canvas", "Community").map { it to it },
-                                        selected = state.movingCoverProvider,
-                                        onSelect = { controller.setMovingCoverProvider(it) }
-                                    )
-
-                                    // Chromatic Background Blur Intensity
-                                    Column {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("Chromatic Background Blur Intensity", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                            Text("${state.backgroundBlurIntensity}%", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
-                                        }
-                                        Slider(
-                                            value = state.backgroundBlurIntensity.toFloat(),
-                                            onValueChange = { controller.setBackgroundBlurIntensity(it.toInt()) },
-                                            valueRange = 20f..100f,
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = palette.accent,
-                                                activeTrackColor = palette.accent,
-                                                inactiveTrackColor = palette.border2
-                                            )
-                                        )
-                                    }
-
-                                    SettingsPillChoiceRow(
-                                        title = "Rendering Budget",
-                                        subtitle = "Full (dual-layer chromatic drift) · Performance (reduced blur) · Ultra (solid gradient)",
+                                        title = "Performance Mode",
+                                        subtitle = "Off (full chromatic drift) · Performance (reduced blur) · Ultra (solid gradient)",
                                         options = RenderingBudget.entries.map { it to it.label },
                                         selected = state.renderingBudget,
                                         onSelect = { controller.setRenderingBudget(it) }
-                                    )
-
-                                    SettingsToggleRow(
-                                        title = "Contextual Music Videos in Player",
-                                        subtitle = "Show Video pill in player footer only when a track has a verified video match",
-                                        checked = state.musicVideosEnabled,
-                                        onCheckedChange = { controller.setMusicVideosEnabled(it) }
                                     )
                                 }
                             }
@@ -938,7 +897,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(50.dp).clip(RoundedCornerShape(LokalRadius.Md))
                                         )
                                         Column {
-                                            Text("Lokal Native 3.8.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                                            Text("Lokal Native 3.9.0", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                             Text(
                                                 "Rust Core ${if (LokalCoreBridge.isNativeLoaded) LokalCoreBridge.nativeVersion() else "ready"} · Jetpack Compose + Media3",
                                                 fontSize = LokalType.Small,

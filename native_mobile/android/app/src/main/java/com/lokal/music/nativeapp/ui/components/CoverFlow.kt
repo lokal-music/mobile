@@ -139,6 +139,8 @@ fun AppleCoverFlow(
     onPlayAlbum: (CoverFlowAlbum) -> Unit,
     onPlayTrackFromAlbum: (Track, List<Track>, String) -> Unit,
     onSelectAlbum: (CoverFlowAlbum) -> Unit,
+    initialIndex: Int = -1,
+    onActiveIndexChanged: (Int) -> Unit = {},
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -155,20 +157,21 @@ fun AppleCoverFlow(
     val isTablet = config.screenWidthDp >= 768
 
     val lastIndex = max(0, albums.lastIndex)
-    val initialCenter = (albums.size / 2).coerceIn(0, lastIndex)
+    val initialCenter = if (initialIndex in albums.indices) initialIndex else (albums.size / 2).coerceIn(0, lastIndex)
     val position = remember { Animatable(initialCenter.toFloat()) }
     val flipAnim = remember { Animatable(0f) }
 
     LaunchedEffect(albums.size, albums.firstOrNull()?.key) {
-        val mid = (albums.size / 2).coerceIn(0, lastIndex)
-        position.snapTo(mid.toFloat())
+        val target = if (initialIndex in albums.indices) initialIndex else (albums.size / 2).coerceIn(0, lastIndex)
+        position.snapTo(target.toFloat())
     }
 
     val activeIndex by remember(lastIndex) {
         derivedStateOf { position.value.roundToInt().coerceIn(0, lastIndex) }
     }
-    var lastHapticIndex by remember { mutableIntStateOf(0) }
+    var lastHapticIndex by remember { mutableIntStateOf(initialCenter) }
     LaunchedEffect(activeIndex) {
+        onActiveIndexChanged(activeIndex)
         if (activeIndex != lastHapticIndex) {
             lastHapticIndex = activeIndex
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

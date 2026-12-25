@@ -243,6 +243,7 @@ struct NowPlayingSheet: View {
 
     @State private var overlayPanel: PlayerOverlayPanel = .none
     @State private var spaceModeOpen = false
+    @State private var spaceControlsVisible = true
     @State private var videoStageOpen = false
     @State private var wasPlayingBeforeVideo = false
     @State private var showLyricsSourceSheet = false
@@ -387,11 +388,8 @@ struct NowPlayingSheet: View {
                 .ignoresSafeArea()
             }
 
-            if spaceModeOpen && app.hasSyncedLyrics, let track = track {
-                spaceModeOverlay(track: track, accent: accent)
-            } else {
-                VStack(spacing: 10) {
-                    // Centered Header: Minimize left · Dead-center device name pill · ONLY ••• right (Cast lives under •••)
+            VStack(spacing: 10) {
+                // Centered Header: Minimize left · Dead-center device name pill · ONLY ••• right (Cast lives under •••)
                     ZStack {
                         HStack {
                             headerCircleButton(symbol: "chevron.down") {
@@ -569,8 +567,14 @@ struct NowPlayingSheet: View {
                 }
                 .padding(.top, 44)
                 .padding(.bottom, 14)
+
+            if spaceModeOpen && app.hasSyncedLyrics, let track = track {
+                spaceModeOverlay(track: track, accent: accent)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .zIndex(5)
             }
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.88), value: spaceModeOpen)
         .simultaneousGesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { value in
@@ -917,13 +921,13 @@ struct NowPlayingSheet: View {
                             app.loadLyrics(for: t)
                         }
                     }
-                    footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent, width: chipWidth) {
-                        if app.hasSyncedLyrics {
+                    if app.hasSyncedLyrics {
+                        footerPill(icon: "arrow.up.left.and.arrow.down.right", label: "Space", active: spaceModeOpen, accent: accent, width: chipWidth) {
                             closeVideoStage()
-                            spaceModeOpen = true
-                        } else if let t = app.currentTrack {
-                            overlayPanel = .lyrics
-                            app.loadLyrics(for: t, forceNetwork: true)
+                            spaceControlsVisible = true
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.88)) {
+                                spaceModeOpen = true
+                            }
                         }
                     }
                     footerPill(icon: "square.and.arrow.up", label: "Share", active: !videoStageOpen && overlayPanel == .share, accent: accent, width: chipWidth) {
@@ -974,86 +978,289 @@ struct NowPlayingSheet: View {
 
     @ViewBuilder
     private func spaceModeOverlay(track: Track, accent: Color) -> some View {
-        VStack(spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.white)
-                    Text(track.artist)
-                        .font(.system(size: 13))
-                        .foregroundColor(Color.white.opacity(0.65))
-                }
-                Spacer()
-                Button("Exit Space") {
-                    spaceModeOpen = false
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.14))
-                .clipShape(Capsule())
-                .buttonStyle(.plain)
+        let grouped = groupLeadAndBackingLines(app.lyricsDocument?.lines ?? [])
+        let rawActiveIdx = app.activeLyricLineIndex ?? 0
+        let displayActiveIdx: Int = {
+            var best = 0
+            for (i, item) in grouped.enumerated() {
+                if item.origIdx <= rawActiveIdx { best = i }
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 56)
+            return best
+        }()
+        let activeEntry = grouped.indices.contains(displayActiveIdx) ? grouped[displayActiveIdx] : nil
+        let nextLine = (displayActiveIdx + 1 < grouped.count) ? grouped[displayActiveIdx + 1].lead : nil
 
-            if let doc = app.lyricsDocument,
-               let activeIdx = app.activeLyricLineIndex,
-               activeIdx >= 0,
-               activeIdx < doc.lines.count {
-                let activeLine = doc.lines[activeIdx]
-                let nextLine = (activeIdx + 1 < doc.lines.count) ? doc.lines[activeIdx + 1] : nil
-                Spacer()
-                TrackArtworkView(
-                    urlString: track.artworkUri,
-                    size: 180,
-                    cornerRadius: 24,
-                    accent: accent,
-                    seed: "\(track.artist):\(track.album)"
+        ZStack(alignment: .top) {
+            Color(red: 0.024, green: 0.024, blue: 0.035).ignoresSafeArea()
+
+            // Default Space Mode background: Image-1 uncropped 1:1 full cover + feathered edges + mirror blur reflection
+            if let urlStr = track.artworkUri {
+                GeometryReader { geo in
+                    let coverSize = geo.size.width
+                    let topStripH: CGFloat = 58
+                    VStack(spacing: 0) {
+                        fullCoverImage(urlString: urlStr, width: geo.size.width, height: coverSize)
+                            .scaleEffect(x: 1, y: -1)
+                            .frame(width: geo.size.width, height: topStripH)
+                            .clipped()
+                            .blur(radius: 42)
+
+                        fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.00),
+                                        .init(color: .black, location: 0.08),
+                                        .init(color: .black, location: 0.80),
+                                        .init(color: .clear, location: 1.00)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                        fullCoverImage(urlString: urlStr, width: geo.size.width * 1.08, height: max(220, geo.size.height - topStripH - coverSize))
+                            .scaleEffect(x: 1, y: -1)
+                            .frame(width: geo.size.width, height: max(220, geo.size.height - topStripH - coverSize))
+                            .clipped()
+                            .blur(radius: 54)
+                    }
+                    .ignoresSafeArea()
+                }
+                .ignoresSafeArea()
+
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.32), location: 0.00),
+                        .init(color: .clear, location: 0.18),
+                        .init(color: Color.black.opacity(0.18), location: 0.46),
+                        .init(color: Color.black.opacity(0.62), location: 0.64),
+                        .init(color: Color.black.opacity(0.86), location: 1.00)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
+                .ignoresSafeArea()
+            }
 
-                TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
-                    let vsyncPos = extrapolatedPositionMs(
-                        baseMs: app.positionMs,
-                        anchorDate: app.positionAnchorDate,
-                        isPlaying: app.isPlaying,
-                        speed: app.playbackSpeed,
-                        now: timeline.date
-                    )
-                    VStack(spacing: 16) {
-                        LyricMotionLineView(
-                            line: activeLine,
-                            positionMs: vsyncPos,
-                            fontSize: 32,
-                            fontWeight: .bold,
-                            sungColor: .white,
-                            unsungColor: Color.white.opacity(0.34),
-                            alignment: .center,
-                            timing: true,
-                            reduceMotion: reduceMotion
-                        )
-                        .padding(.horizontal, 24)
-
-                        if let nextLine {
-                            Text(nextLine.text)
-                                .font(.system(size: 19, weight: .semibold))
-                                .foregroundColor(Color.white.opacity(0.36))
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                                .padding(.horizontal, 28)
+            VStack(spacing: 14) {
+                HStack {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.90)) {
+                            spaceModeOpen = false
                         }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Exit Space")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.34))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.75))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Button {
+                            app.showLyricsTranslation.toggle()
+                            if app.showLyricsTranslation { app.showLyricsRomanization = false }
+                        } label: {
+                            Text("Translate")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(app.showLyricsTranslation ? .black : .white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(app.showLyricsTranslation ? accent : Color.white.opacity(0.12))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            app.showLyricsRomanization.toggle()
+                            if app.showLyricsRomanization { app.showLyricsTranslation = false }
+                        } label: {
+                            Text("Romaji")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(app.showLyricsRomanization ? .black : .white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(app.showLyricsRomanization ? accent : Color.white.opacity(0.12))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.top, 18)
+                .padding(.horizontal, 22)
+                .padding(.top, 56)
+                .opacity(spaceControlsVisible ? 1 : 0)
+
                 Spacer()
-            } else {
-                karaokeLyricsStage(track: track, accent: accent)
+
+                if let entry = activeEntry {
+                    let activeLine = entry.lead
+                    let bgText = (activeLine.backgroundText?.isEmpty == false) ? activeLine.backgroundText : entry.standaloneBg?.text
+                    let bgWords = !activeLine.backgroundWords.isEmpty ? activeLine.backgroundWords : (entry.standaloneBg?.words ?? [])
+
+                    TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
+                        let vsyncPos = extrapolatedPositionMs(
+                            baseMs: app.positionMs,
+                            anchorDate: app.positionAnchorDate,
+                            isPlaying: app.isPlaying,
+                            speed: app.playbackSpeed,
+                            now: timeline.date
+                        )
+                        VStack(spacing: 10) {
+                            LyricMotionLineView(
+                                line: activeLine,
+                                positionMs: vsyncPos,
+                                fontSize: 32,
+                                fontWeight: .bold,
+                                sungColor: .white,
+                                unsungColor: Color.white.opacity(0.36),
+                                alignment: .center,
+                                timing: true,
+                                reduceMotion: reduceMotion
+                            )
+                            .shadow(color: Color.white.opacity(0.38), radius: 18)
+                            .padding(.horizontal, 24)
+
+                            if let bgText, !bgText.isEmpty {
+                                if !bgWords.isEmpty {
+                                    LyricMotionLineView(
+                                        line: LyricsLine(
+                                            startMs: bgWords.first?.startMs ?? activeLine.startMs,
+                                            endMs: bgWords.last?.endMs,
+                                            text: bgText,
+                                            words: bgWords,
+                                            isBacking: true,
+                                            translation: nil,
+                                            romanization: nil
+                                        ),
+                                        positionMs: vsyncPos,
+                                        fontSize: 17,
+                                        fontWeight: .medium,
+                                        sungColor: Color.white.opacity(0.88),
+                                        unsungColor: Color.white.opacity(0.36),
+                                        alignment: .center,
+                                        timing: true,
+                                        reduceMotion: reduceMotion
+                                    )
+                                    .italic()
+                                    .padding(.horizontal, 28)
+                                } else {
+                                    Text(bgText)
+                                        .font(.system(size: 17, weight: .medium))
+                                        .italic()
+                                        .foregroundColor(Color.white.opacity(0.84))
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 28)
+                                }
+                            }
+
+                            if app.showLyricsTranslation, let tr = activeLine.translation, !tr.isEmpty {
+                                Text(tr)
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundColor(Color.white.opacity(0.78))
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 24)
+                            }
+                            if app.showLyricsRomanization, let rm = activeLine.romanization, !rm.isEmpty {
+                                Text(rm)
+                                    .font(.system(size: 14, design: .monospaced))
+                                    .foregroundColor(Color.white.opacity(0.64))
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 24)
+                            }
+
+                            if let nextLine {
+                                Text(nextLine.text)
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundColor(Color.white.opacity(0.38))
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                                    .padding(.horizontal, 28)
+                                    .padding(.top, 4)
+                            }
+                        }
+                    }
+                    .id(displayActiveIdx)
+                    .transition(.opacity.combined(with: .offset(y: 12)))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: displayActiveIdx)
+                }
+
+                // Compact tap-to-hide transport controls
+                VStack(spacing: 10) {
+                    let dur = max(1.0, Double(app.durationMs))
+                    Slider(
+                        value: Binding(
+                            get: { max(0.0, min(1.0, Double(app.positionMs) / dur)) },
+                            set: { app.seek(to: Int64($0 * dur)) }
+                        )
+                    )
+                    .tint(.white)
+                    .padding(.horizontal, 24)
+
+                    HStack(spacing: 18) {
+                        Button { app.previousTrack() } label: {
+                            Image(systemName: "backward.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(.white)
+                                .frame(width: 48, height: 44)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button { app.togglePlayPause() } label: {
+                            Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                .frame(width: app.isPlaying ? 96 : 74, height: 48)
+                                .background(Color.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button { app.nextTrack() } label: {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(.white)
+                                .frame(width: 48, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text("Tap anywhere to hide or reveal controls")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color.white.opacity(0.42))
+                        .padding(.bottom, 16)
+                }
+                .opacity(spaceControlsVisible ? 1 : 0)
             }
-            Spacer(minLength: 24)
+            .padding(.bottom, 14)
         }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                spaceControlsVisible.toggle()
+            }
+        }
+    }
+
+    private func groupLeadAndBackingLines(_ lines: [LyricsLine]) -> [(origIdx: Int, lead: LyricsLine, standaloneBg: LyricsLine?)] {
+        var out: [(origIdx: Int, lead: LyricsLine, standaloneBg: LyricsLine?)] = []
+        for (i, line) in lines.enumerated() {
+            if line.isBacking, !out.isEmpty {
+                let prev = out.removeLast()
+                out.append((origIdx: prev.origIdx, lead: prev.lead, standaloneBg: line))
+            } else {
+                out.append((origIdx: i, lead: line, standaloneBg: nil))
+            }
+        }
+        return out
     }
 
     @ViewBuilder
@@ -1131,7 +1338,12 @@ struct NowPlayingSheet: View {
                 Spacer()
                 HStack(spacing: 4) {
                     if app.hasSyncedLyrics {
-                        Button { spaceModeOpen = true } label: {
+                        Button {
+                            spaceControlsVisible = true
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.88)) {
+                                spaceModeOpen = true
+                            }
+                        } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.system(size: 15))
                                 .foregroundColor(Color.white.opacity(0.78))
@@ -1186,22 +1398,32 @@ struct NowPlayingSheet: View {
                 VStack { Spacer(); ProgressView().tint(.white); Spacer() }
                     .frame(maxWidth: .infinity)
             } else if let doc, !doc.lines.isEmpty && doc.synced {
-                let activeIdx = app.activeLyricLineIndex ?? -1
-                let lyricSungColor = ambientColorForSeed(track.map { "\($0.artist):\($0.album)" }, fallback: accent)
+                let grouped = groupLeadAndBackingLines(doc.lines)
+                let rawActiveIdx = app.activeLyricLineIndex ?? -1
+                let activeDisplayIdx: Int = {
+                    guard rawActiveIdx >= 0 else { return -1 }
+                    var best = 0
+                    for (i, item) in grouped.enumerated() {
+                        if item.origIdx <= rawActiveIdx { best = i }
+                    }
+                    return best
+                }()
+                let lyricSungColor = ambientColorForSeed("\(track.artist):\(track.album)", fallback: accent)
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 22) {
-                            ForEach(Array(doc.lines.enumerated()), id: \.offset) { idx, line in
-                                let d = activeIdx >= 0 ? abs(idx - activeIdx) : idx
-                                let isCurrent = idx == activeIdx
-                                let op: Double = d == 0 ? 1.0 : (d == 1 ? 0.56 : (d == 2 ? 0.36 : (d == 3 ? 0.24 : 0.18)))
+                            ForEach(Array(grouped.enumerated()), id: \.offset) { displayIdx, entry in
+                                let line = entry.lead
+                                let standaloneBg = entry.standaloneBg
+                                let bgText = (line.backgroundText?.isEmpty == false) ? line.backgroundText : standaloneBg?.text
+                                let bgWords = !line.backgroundWords.isEmpty ? line.backgroundWords : (standaloneBg?.words ?? [])
+                                let d = activeDisplayIdx >= 0 ? abs(displayIdx - activeDisplayIdx) : displayIdx
+                                let isCurrent = displayIdx == activeDisplayIdx
+                                let op: Double = d == 0 ? 1.0 : (d == 1 ? 0.56 : (d == 2 ? 0.36 : (d == 3 ? 0.24 : 0.16)))
+                                let sc: CGFloat = d == 0 ? 1.0 : (d == 1 ? 0.94 : 0.91)
 
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if line.isBacking {
-                                        Text(line.text)
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .foregroundColor(lyricSungColor.opacity(0.85))
-                                    } else if isCurrent && !line.words.isEmpty {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    if isCurrent && (!line.words.isEmpty || !bgWords.isEmpty) {
                                         TimelineView(.animation(minimumInterval: nil, paused: !app.isPlaying || reduceMotion)) { timeline in
                                             let vsyncPos = extrapolatedPositionMs(
                                                 baseMs: app.positionMs,
@@ -1210,22 +1432,69 @@ struct NowPlayingSheet: View {
                                                 speed: app.playbackSpeed,
                                                 now: timeline.date
                                             )
-                                            LyricMotionLineView(
-                                                line: line,
-                                                positionMs: vsyncPos,
-                                                fontSize: 30,
-                                                fontWeight: .heavy,
-                                                sungColor: lyricSungColor,
-                                                unsungColor: Color.white.opacity(0.32),
-                                                alignment: .leading,
-                                                timing: true,
-                                                reduceMotion: reduceMotion
-                                            )
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                if !line.words.isEmpty {
+                                                    LyricMotionLineView(
+                                                        line: line,
+                                                        positionMs: vsyncPos,
+                                                        fontSize: 30,
+                                                        fontWeight: .heavy,
+                                                        sungColor: lyricSungColor,
+                                                        unsungColor: Color.white.opacity(0.32),
+                                                        alignment: .leading,
+                                                        timing: true,
+                                                        reduceMotion: reduceMotion
+                                                    )
+                                                    .shadow(color: lyricSungColor.opacity(0.42), radius: 14)
+                                                } else {
+                                                    Text(line.text)
+                                                        .font(.system(size: 30, weight: .heavy))
+                                                        .foregroundColor(lyricSungColor)
+                                                        .shadow(color: lyricSungColor.opacity(0.36), radius: 12)
+                                                }
+                                                if let bgText, !bgText.isEmpty {
+                                                    if !bgWords.isEmpty {
+                                                        LyricMotionLineView(
+                                                            line: LyricsLine(
+                                                                startMs: bgWords.first?.startMs ?? line.startMs,
+                                                                endMs: bgWords.last?.endMs,
+                                                                text: bgText,
+                                                                words: bgWords,
+                                                                isBacking: true,
+                                                                translation: nil,
+                                                                romanization: nil
+                                                            ),
+                                                            positionMs: vsyncPos,
+                                                            fontSize: 17,
+                                                            fontWeight: .semibold,
+                                                            sungColor: lyricSungColor.opacity(0.86),
+                                                            unsungColor: Color.white.opacity(0.34),
+                                                            alignment: .leading,
+                                                            timing: true,
+                                                            reduceMotion: reduceMotion
+                                                        )
+                                                        .italic()
+                                                    } else {
+                                                        Text(bgText)
+                                                            .font(.system(size: 17, weight: .semibold))
+                                                            .italic()
+                                                            .foregroundColor(lyricSungColor.opacity(0.84))
+                                                    }
+                                                }
+                                            }
                                         }
                                     } else {
                                         Text(line.text)
-                                            .font(.system(size: isCurrent ? 30 : 26, weight: .heavy))
+                                            .font(.system(size: isCurrent ? 30 : 27, weight: .heavy))
                                             .foregroundColor(isCurrent ? lyricSungColor : .white)
+                                            .shadow(color: isCurrent ? lyricSungColor.opacity(0.34) : .clear, radius: 10)
+                                        if isCurrent, let bgText, !bgText.isEmpty {
+                                            Text(bgText)
+                                                .font(.system(size: 17, weight: .semibold))
+                                                .italic()
+                                                .foregroundColor(lyricSungColor.opacity(0.84))
+                                                .transition(.opacity.combined(with: .move(edge: .top)))
+                                        }
                                     }
                                     if app.showLyricsTranslation, let tr = line.translation, !tr.isEmpty {
                                         Text(tr)
@@ -1239,9 +1508,10 @@ struct NowPlayingSheet: View {
                                     }
                                 }
                                 .multilineTextAlignment(.leading)
+                                .scaleEffect(sc, anchor: .leading)
                                 .opacity(op)
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: app.activeLyricLineIndex)
-                                .id(idx)
+                                .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88), value: activeDisplayIdx)
+                                .id(displayIdx)
                                 .onTapGesture {
                                     autoFollowLyrics = true
                                     app.seek(to: line.startMs)
@@ -1274,10 +1544,10 @@ struct NowPlayingSheet: View {
                             endPoint: .bottom
                         )
                     )
-                    .onChange(of: app.activeLyricLineIndex) { newIdx in
-                        if autoFollowLyrics, let idx = newIdx {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.30)) {
-                                proxy.scrollTo(idx, anchor: UnitPoint(x: 0, y: 0.32))
+                    .onChange(of: app.activeLyricLineIndex) { _ in
+                        if autoFollowLyrics && activeDisplayIdx >= 0 {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.32)) {
+                                proxy.scrollTo(activeDisplayIdx, anchor: UnitPoint(x: 0, y: 0.30))
                             }
                         }
                     }

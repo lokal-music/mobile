@@ -29,6 +29,7 @@
 		AA0100200001000100010001 /* LyricMotionLineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200220001000100010001 /* LyricMotionLineView.swift */; };
 		AA0100210001000100010001 /* GenreTaxonomy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200230001000100010001 /* GenreTaxonomy.swift */; };
 		AA0100220001000100010001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200240001000100010001 /* DiagnosticsLogger.swift */; };
+		AA0100230001000100010001 /* LocalLyricsReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200250001000100010001 /* LocalLyricsReader.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -57,6 +58,7 @@
 		AA0200220001000100010001 /* LyricMotionLineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricMotionLineView.swift; sourceTree = "<group>"; };
 		AA0200230001000100010001 /* GenreTaxonomy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenreTaxonomy.swift; sourceTree = "<group>"; };
 		AA0200240001000100010001 /* DiagnosticsLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsLogger.swift; sourceTree = "<group>"; };
+		AA0200250001000100010001 /* LocalLyricsReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalLyricsReader.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -100,6 +102,7 @@
 				AA0200210001000100010001 /* ArtistCredits.swift */,
 				AA0200230001000100010001 /* GenreTaxonomy.swift */,
 				AA0200240001000100010001 /* DiagnosticsLogger.swift */,
+				AA0200250001000100010001 /* LocalLyricsReader.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -239,6 +242,7 @@
 				AA0100200001000100010001 /* LyricMotionLineView.swift in Sources */,
 				AA0100210001000100010001 /* GenreTaxonomy.swift in Sources */,
 				AA0100220001000100010001 /* DiagnosticsLogger.swift in Sources */,
+				AA0100230001000100010001 /* LocalLyricsReader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -288,7 +292,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 380;
+				CURRENT_PROJECT_VERSION = 390;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -304,7 +308,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/LokalNative/Libraries",
 				);
-				MARKETING_VERSION = 3.8.0;
+				MARKETING_VERSION = 3.9.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-llokal_mobile_core",
@@ -340,7 +344,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 380;
+				CURRENT_PROJECT_VERSION = 390;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -356,7 +360,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/LokalNative/Libraries",
 				);
-				MARKETING_VERSION = 3.8.0;
+				MARKETING_VERSION = 3.9.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-llokal_mobile_core",

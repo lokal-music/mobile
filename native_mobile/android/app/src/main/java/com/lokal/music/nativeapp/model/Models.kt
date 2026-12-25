@@ -164,6 +164,8 @@ data class LyricsLine(
     val text: String,
     val words: List<LyricsWord>,
     val isBacking: Boolean = false,
+    val backgroundText: String? = null,
+    val backgroundWords: List<LyricsWord> = emptyList(),
     val translation: String? = null,
     val romanization: String? = null
 )
@@ -441,8 +443,7 @@ enum class HomeMode(val label: String) {
 
 enum class PlayerArtworkStyle(val id: String, val label: String) {
     COVER("cover", "Album Cover"),
-    ROTATING_CD("rotating_cd", "Rotating CD"),
-    CANVAS("canvas", "Moving Canvas");
+    ROTATING_CD("rotating_cd", "Rotating CD");
 
     companion object {
         fun fromId(id: String?): PlayerArtworkStyle =
@@ -461,7 +462,7 @@ enum class SeekbarStyle(val id: String, val label: String, val shortLabel: Strin
 }
 
 enum class RenderingBudget(val id: String, val label: String) {
-    FULL("full", "Full"),
+    FULL("full", "Off"),
     PERFORMANCE("performance", "Performance"),
     ULTRA("ultra", "Ultra");
 

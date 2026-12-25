@@ -139,7 +139,7 @@ fun HomeScreen(
         }
     }
 
-    var coverFlowSeed by remember { mutableIntStateOf((System.currentTimeMillis() and 0x7FFFFFFF).toInt()) }
+    val coverFlowSeed = state.coverFlowSeed
     val coverFlowAlbums = remember(state.tracks, coverFlowSeed) {
         val map = LinkedHashMap<String, MutableList<Track>>()
         state.tracks.forEach { t ->
@@ -329,6 +329,8 @@ fun HomeScreen(
                 item {
                     AppleCoverFlow(
                         albums = coverFlowAlbums,
+                        initialIndex = state.coverFlowIndex,
+                        onActiveIndexChanged = { controller?.setCoverFlowIndex(it) },
                         onPlayAlbum = { album ->
                             onPlayTracks(album.tracks, 0, album.album)
                         },
@@ -1120,7 +1122,6 @@ fun HomeScreen(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 isRefreshing = true
                 scope.launch {
-                    coverFlowSeed = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
                     onRefreshHome()
                     discoveryRefreshNonce += 1
                     delay(450)

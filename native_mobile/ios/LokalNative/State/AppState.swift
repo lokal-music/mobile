@@ -50,6 +50,7 @@ final class AppState: ObservableObject {
     }
 
     @Published var coverFlowSeed: Int = Int.random(in: 1...Int(Int32.max))
+    @Published var coverFlowIndex: Int? = nil
 
     var albumsForCoverFlow: [CoverFlowAlbum] {
         let grouped = Dictionary(grouping: tracks) { track in
@@ -90,7 +91,7 @@ final class AppState: ObservableObject {
     @Published var signalPath: SignalPathVerdict? = nil
 
     // Lyrics
-    @Published var lyricsAutoFetch: Bool = false
+    @Published var lyricsAutoFetch: Bool = true
     @Published var invertTrackSwipe: Bool = false
     @Published var lyricsLoading: Bool = false
     @Published var lyricsDocument: LyricsDocument? = nil
@@ -214,7 +215,7 @@ final class AppState: ObservableObject {
         bgQueue.async { [weak self] in
             let core = LokalCoreBridge.shared
             let accentStr = Self.getSettingSync("accent_theme")
-            let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") == "true"
+            let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") != "false"
             let invertSwipe = Self.getSettingSync("swipe_queue_directions_reversed") == "true"
             let linkAuto = Self.getSettingSync("link_auto_discovery") == "true"
             let savedDevId = Self.getSettingSync("device_id") ?? UUID().uuidString
@@ -681,6 +682,8 @@ final class AppState: ObservableObject {
         durationMs = track.durationMs
         playingFrom = source
         isPlaying = false
+        updateSignalPath(for: track)
+        loadLyrics(for: track, forceNetwork: false)
     }
 
     func togglePlayPause() {
@@ -947,22 +950,74 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func lyricsSyncRank(_ doc: LyricsDocument?) -> Int {
+        guard let doc else { return 0 }
+        if doc.lines.isEmpty && doc.plainText.isEmpty { return 0 }
+        if doc.wordSynced { return 3 }
+        if doc.synced { return 2 }
+        return 1
+    }
+
     func loadLyrics(for track: Track, forceNetwork: Bool = false) {
+        let expectedTrackId = track.id
         let allowNet = forceNetwork || lyricsAutoFetch
         lyricsLoading = true
+        lyricsDocument = nil
+        activeLyricLineIndex = nil
         bgQueue.async { [weak self] in
             guard let self else { return }
+            // 1. Check local sidecar & embedded tags FIRST (matching Flutter priority order).
+            var localDoc: LyricsDocument? = nil
+            if let local = LocalLyricsReader.readLocalLyrics(uri: track.uri) {
+                if let parsed = self.core.dispatchDecode(
+                    op: "parse_lyrics",
+                    payload: ["raw": local.raw, "provider": local.provider],
+                    as: LyricsDocument.self
+                ), (!parsed.lines.isEmpty || !parsed.plainText.isEmpty) {
+                    localDoc = parsed
+                }
+            }
+            let localRank = self.lyricsSyncRank(localDoc)
+            if let localDoc {
+                DispatchQueue.main.async {
+                    guard self.currentTrack?.id == expectedTrackId else { return }
+                    self.lyricsDocument = localDoc
+                }
+            }
+
+            // 2. Fetch online only if allowed AND local isn't already word-synced (unless user forces refresh).
+            let shouldFetchOnline = allowNet && (forceNetwork || localRank < 3)
+            if !shouldFetchOnline {
+                DispatchQueue.main.async {
+                    guard self.currentTrack?.id == expectedTrackId else { return }
+                    self.lyricsLoading = false
+                }
+                return
+            }
+
             var payload: [String: Any] = [
                 "artist": track.artist,
                 "title": track.title,
                 "album": track.album,
-                "allow_network": allowNet
+                "allow_network": true
             ]
             if track.durationMs > 0 { payload["duration_sec"] = Int(track.durationMs / 1000) }
-            let doc = self.core.dispatchDecode(op: "fetch_lyrics", payload: payload, as: LyricsDocument.self)
+            let onlineDoc = self.core.dispatchDecode(op: "fetch_lyrics", payload: payload, as: LyricsDocument.self)
+            let onlineRank = self.lyricsSyncRank(onlineDoc)
+            let bestDoc: LyricsDocument?
+            if localDoc == nil {
+                bestDoc = onlineDoc
+            } else if onlineDoc == nil {
+                bestDoc = localDoc
+            } else if onlineRank > localRank || (forceNetwork && onlineRank >= localRank) {
+                bestDoc = onlineDoc
+            } else {
+                bestDoc = localDoc
+            }
             DispatchQueue.main.async {
+                guard self.currentTrack?.id == expectedTrackId else { return }
                 self.lyricsLoading = false
-                self.lyricsDocument = doc
+                self.lyricsDocument = bestDoc
             }
         }
     }
@@ -1065,6 +1120,7 @@ final class AppState: ObservableObject {
 
     func refreshHome() {
         coverFlowSeed = Int.random(in: 1...Int(Int32.max))
+        coverFlowIndex = nil
         bgQueue.async { [weak self] in
             guard let self else { return }
             let mixes = self.core.dispatchDecode(op: "smart_mixes", payload: [:], as: [SmartMix].self) ?? []

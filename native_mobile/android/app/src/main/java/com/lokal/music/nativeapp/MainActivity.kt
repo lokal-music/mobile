@@ -155,6 +155,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
     }
 
     var currentTab by remember { mutableStateOf(PrimaryTab.HOME) }
+    val tabHistory = remember { mutableStateListOf<PrimaryTab>() }
     var homeMode by remember { mutableStateOf(HomeMode.LOCAL) }
     var settingsOpen by remember { mutableStateOf(false) }
     var initialSettingsCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
@@ -195,11 +196,29 @@ private fun LokalNativeRoot(controller: PlayerController) {
         settingsOpen = true
     }
 
+    fun selectTab(tab: PrimaryTab) {
+        if (tab != currentTab) {
+            tabHistory.remove(tab)
+            tabHistory.add(currentTab)
+            if (tabHistory.size > 6) tabHistory.removeAt(0)
+        }
+        settingsOpen = false
+        detailStack = emptyList()
+        currentTab = tab
+    }
+
     BackHandler(enabled = settingsOpen && !nowPlayingExpanded) {
         settingsOpen = false
     }
     BackHandler(enabled = detailStack.isNotEmpty() && !settingsOpen && !nowPlayingExpanded) {
         popDetail()
+    }
+    BackHandler(enabled = !settingsOpen && detailStack.isEmpty() && !nowPlayingExpanded && (tabHistory.isNotEmpty() || currentTab != PrimaryTab.HOME)) {
+        if (tabHistory.isNotEmpty()) {
+            currentTab = tabHistory.removeAt(tabHistory.lastIndex)
+        } else {
+            currentTab = PrimaryTab.HOME
+        }
     }
 
     val hazeState = rememberHazeState()
@@ -291,8 +310,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     settingsOpen = settingsOpen,
                     hasLinkActivity = state.remoteState.connected || state.discoveredDevices.isNotEmpty(),
                     onSelectTab = {
-                        settingsOpen = false
-                        currentTab = it
+                        selectTab(it)
                     },
                     onSmartShuffle = {
                         if (state.tracks.isNotEmpty()) {
@@ -312,33 +330,13 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     // Everything the glass dock / mini player floats over.
                     .hazeSource(hazeState)
             ) {
-                if (settingsOpen) {
-                    Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                        SettingsScreen(
-                            state = state,
-                            controller = controller,
-                            isTablet = isTablet,
-                            initialCategory = initialSettingsCategory,
-                            onScanLibrary = { requestScanWithPermission() },
-                            onClose = { settingsOpen = false }
-                        )
-                    }
-                } else if (detailStack.isNotEmpty()) {
-                    MusicDetailScreen(
-                        destination = detailStack.last(),
-                        state = state,
-                        controller = controller,
-                        onBack = { popDetail() },
-                        onNavigate = { pushDetail(it) },
-                        onAddToPlaylist = { trackForAddToPlaylist = it }
-                    )
-                } else {
-                    Crossfade(
-                        targetState = currentTab,
-                        animationSpec = tween(durationMillis = 220, easing = LokalSpringEasing),
-                        label = "tabCrossfade",
-                        modifier = Modifier.fillMaxSize().statusBarsPadding()
-                    ) { tab ->
+                // Keep Crossfade mounted as the base layer so Back from Detail/Settings never resets Cover Flow or Library state.
+                Crossfade(
+                    targetState = currentTab,
+                    animationSpec = tween(durationMillis = 220, easing = LokalSpringEasing),
+                    label = "tabCrossfade",
+                    modifier = Modifier.fillMaxSize().statusBarsPadding()
+                ) { tab ->
                         when (tab) {
                             PrimaryTab.HOME -> HomeScreen(
                                 state = state,
@@ -419,6 +417,30 @@ private fun LokalNativeRoot(controller: PlayerController) {
                             )
                         }
                     }
+
+                if (detailStack.isNotEmpty() && !settingsOpen) {
+                    Box(modifier = Modifier.fillMaxSize().background(palette.obsidianBg)) {
+                        MusicDetailScreen(
+                            destination = detailStack.last(),
+                            state = state,
+                            controller = controller,
+                            onBack = { popDetail() },
+                            onNavigate = { pushDetail(it) },
+                            onAddToPlaylist = { trackForAddToPlaylist = it }
+                        )
+                    }
+                }
+                if (settingsOpen) {
+                    Box(modifier = Modifier.fillMaxSize().background(palette.obsidianBg).statusBarsPadding()) {
+                        SettingsScreen(
+                            state = state,
+                            controller = controller,
+                            isTablet = isTablet,
+                            initialCategory = initialSettingsCategory,
+                            onScanLibrary = { requestScanWithPermission() },
+                            onClose = { settingsOpen = false }
+                        )
+                    }
                 }
 
                 // Tablet Floating Optical-Glass Player Bar
@@ -444,10 +466,8 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 state = state,
                 nowPlayingExpanded = nowPlayingExpanded,
                 onSelectTab = {
-                    settingsOpen = false
-                    detailStack = emptyList()
                     dockCollapsed = false
-                    currentTab = it
+                    selectTab(it)
                 },
                 dockCollapsed = dockCollapsed,
                 onExpandDock = { dockCollapsed = false },
@@ -513,6 +533,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     state = state,
                     controller = controller,
                     isTablet = isTablet,
+                    isExpanded = nowPlayingExpanded,
                     initialPanel = initialPlayerPanel,
                     onConsumeInitialPanel = { initialPlayerPanel = null },
                     onCollapse = { nowPlayingExpanded = false },

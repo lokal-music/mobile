@@ -89,7 +89,7 @@ data class LokalUiState(
     val signalPath: SignalPathVerdict? = null,
 
     // Synced Lyrics
-    val lyricsAutoFetch: Boolean = false,
+    val lyricsAutoFetch: Boolean = true,
     val invertTrackSwipe: Boolean = false,
     val lyricsLoading: Boolean = false,
     val lyricsDocument: LyricsDocument? = null,
@@ -125,6 +125,8 @@ data class LokalUiState(
     val hiddenShelves: Set<String> = emptySet(),
 
     // Home Discovery & Flow State
+    val coverFlowSeed: Int = (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+    val coverFlowIndex: Int = -1,
     val enabledDiscoveryProviders: Set<String> = DiscoveryProviderId.configurable.map { it.id }.toSet(),
     val hiddenDiscoveryShelves: Set<String> = emptySet(),
     val discoveryShelfOrder: List<String> = DISCOVERY_SHELVES.map { it.id },
@@ -355,8 +357,9 @@ class PlayerController(
             val savedThemeId = LokalThemeId.fromId(core.getSetting("theme_id"))
             val savedAccentHex = core.getSetting("accent_hex")?.toLongOrNull() ?: savedThemeId.defaultAccentHex
             val savedLayoutMode = LayoutMode.fromId(core.getSetting("layout_mode"))
-            val savedArtworkStyle = core.getSetting("player_artwork_style")?.let { PlayerArtworkStyle.fromId(it) }
-                ?: if (core.getSetting("rotating_cd") == "true") PlayerArtworkStyle.ROTATING_CD else PlayerArtworkStyle.COVER
+            val savedArtworkStyle = core.getSetting("player_artwork_style")?.let {
+                if (it.equals("canvas", ignoreCase = true)) PlayerArtworkStyle.COVER else PlayerArtworkStyle.fromId(it)
+            } ?: if (core.getSetting("rotating_cd") == "true") PlayerArtworkStyle.ROTATING_CD else PlayerArtworkStyle.COVER
             val savedFullscreenCover = core.getSetting("fullscreen_cover_mode") == "true"
             val savedSeekbarStyle = SeekbarStyle.fromId(core.getSetting("seekbar_style"))
             val savedBlurIntensity = core.getSetting("bg_blur_intensity")?.toIntOrNull()?.coerceIn(20, 100) ?: 78
@@ -405,7 +408,7 @@ class PlayerController(
             val savedYtmPo = core.getSetting("ytm_po_token_solver") != "false"
             val savedYtmMatchVideos = core.getSetting("ytm_match_videos") != "false"
 
-            val lyricsOptIn = core.getSetting("lyrics_auto_fetch") == "true"
+            val lyricsOptIn = core.getSetting("lyrics_auto_fetch") != "false"
             val invertSwipe = core.getSetting("swipe_queue_directions_reversed") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
             val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
@@ -1114,6 +1117,7 @@ class PlayerController(
             )
         }
         updateSignalPath(track)
+        loadLyricsForTrack(track, forceNetwork = false)
     }
 
     fun togglePlayPause() {
@@ -1432,18 +1436,54 @@ class PlayerController(
         }
     }
 
+    private fun lyricsSyncRank(doc: LyricsDocument?): Int = when {
+        doc == null || (doc.lines.isEmpty() && doc.plainText.isBlank()) -> 0
+        doc.wordSynced -> 3
+        doc.synced -> 2
+        else -> 1
+    }
+
     fun loadLyricsForTrack(track: Track, forceNetwork: Boolean = false) {
+        val expectedTrackId = track.id
         val allowNetwork = forceNetwork || _state.value.lyricsAutoFetch
-        _state.update { it.copy(lyricsLoading = true) }
+        _state.update { it.copy(lyricsLoading = true, lyricsDocument = null, activeLyricLineIndex = null) }
         scope.launch(Dispatchers.IO) {
-            val doc = core.fetchLyrics(
+            // 1. Check local sidecar & embedded tags FIRST (matching Flutter priority order).
+            val localPair = LocalLyricsReader.readLocalLyrics(context, track.uri)
+            val localDoc = localPair?.let { (raw, provider) ->
+                runCatching { core.parseLyrics(raw, provider) }.getOrNull()
+            }?.takeIf { it.lines.isNotEmpty() || it.plainText.isNotBlank() }
+
+            if (_state.value.currentTrack?.id != expectedTrackId) return@launch
+            val localRank = lyricsSyncRank(localDoc)
+            if (localDoc != null) {
+                _state.update { it.copy(lyricsDocument = localDoc) }
+            }
+
+            // 2. Fetch online only if allowed AND local isn't already word-synced (unless user forces refresh).
+            val shouldFetchOnline = allowNetwork && (forceNetwork || localRank < 3)
+            if (!shouldFetchOnline) {
+                _state.update { it.copy(lyricsLoading = false) }
+                return@launch
+            }
+
+            val onlineDoc = core.fetchLyrics(
                 artist = track.artist,
                 title = track.title,
                 album = track.album,
                 durationSec = (track.durationMs / 1000L).takeIf { it > 0L },
-                allowNetwork = allowNetwork
+                allowNetwork = true
             )
-            _state.update { it.copy(lyricsLoading = false, lyricsDocument = doc) }
+            if (_state.value.currentTrack?.id != expectedTrackId) return@launch
+            val onlineRank = lyricsSyncRank(onlineDoc)
+            val bestDoc = when {
+                localDoc == null -> onlineDoc
+                onlineDoc == null -> localDoc
+                onlineRank > localRank -> onlineDoc
+                forceNetwork && onlineRank >= localRank -> onlineDoc
+                else -> localDoc
+            }
+            _state.update { it.copy(lyricsLoading = false, lyricsDocument = bestDoc) }
         }
     }
 
@@ -1533,7 +1573,13 @@ class PlayerController(
         }
     }
 
+    fun setCoverFlowIndex(index: Int) {
+        _state.update { it.copy(coverFlowIndex = index) }
+    }
+
     fun refreshHomeMixes() {
+        val nextSeed = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+        _state.update { it.copy(coverFlowSeed = nextSeed, coverFlowIndex = -1) }
         scope.launch(Dispatchers.IO) {
             refreshLibraryDerived()
         }

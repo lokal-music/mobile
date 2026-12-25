@@ -1311,13 +1311,29 @@ class LokalCoreClient {
                         )
                     }
                 }
+                val bwArr = l.optJSONArray("background_words") ?: JSONArray()
+                val bgWords = buildList {
+                    for (j in 0 until bwArr.length()) {
+                        val w = bwArr.optJSONObject(j) ?: continue
+                        add(
+                            LyricsWord(
+                                startMs = w.optLong("start_ms"),
+                                endMs = if (w.isNull("end_ms")) null else w.optLong("end_ms"),
+                                text = w.optString("text")
+                            )
+                        )
+                    }
+                }
+                val bgText = if (l.isNull("background_text")) null else l.optString("background_text").takeIf { it.isNotBlank() }
                 add(
                     LyricsLine(
                         startMs = l.optLong("start_ms"),
                         endMs = if (l.isNull("end_ms")) null else l.optLong("end_ms"),
                         text = l.optString("text"),
                         words = words,
-                        isBacking = l.optBoolean("is_backing", false)
+                        isBacking = l.optBoolean("is_backing", false),
+                        backgroundText = bgText,
+                        backgroundWords = bgWords
                     )
                 )
             }

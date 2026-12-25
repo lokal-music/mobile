@@ -13,6 +13,8 @@ struct CoverFlowView: View {
     let onPlayAlbum: (CoverFlowAlbum) -> Void
     let onPlayTrack: (Track, [Track], String) -> Void
     let onSelectAlbum: (CoverFlowAlbum) -> Void
+    var initialIndex: Int? = nil
+    var onActiveIndexChanged: (Int) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -71,6 +73,7 @@ struct CoverFlowView: View {
         let idx = min(lastIndex, max(0, Int(pos.rounded())))
         if idx != activeIndex {
             activeIndex = idx
+            onActiveIndexChanged(idx)
             UISelectionFeedbackGenerator().selectionChanged()
             if flipped {
                 flipped = false
@@ -220,10 +223,14 @@ struct CoverFlowView: View {
                 .padding(.horizontal, 24)
             }
             .onAppear {
-                if albums.count > 1 && position == 0 {
+                if let saved = initialIndex, albums.indices.contains(saved) {
+                    position = CGFloat(saved)
+                    activeIndex = saved
+                } else if albums.count > 1 && position == 0 {
                     let mid = albums.count / 2
                     position = CGFloat(mid)
                     activeIndex = mid
+                    onActiveIndexChanged(mid)
                 }
             }
             .onChange(of: albums.count) { newCount in

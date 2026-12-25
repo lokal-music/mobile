@@ -44,12 +44,12 @@ private func containsJoinedScript(_ s: String) -> Bool {
 
 private func shouldGrowWordLetters(text: String, heldSec: Double) -> Bool {
     let n = text.count
-    if n < 1 || n > 7 { return false }
+    if n < 1 || n > 9 { return false }
     if text.contains("-") || containsJoinedScript(text) { return false }
-    if n == 1 { return heldSec >= 1.1 }
-    if n <= 3 { return heldSec >= 1.3 + Double(n - 2) * 0.15 }
-    if n == 4 { return heldSec >= 1.05 }
-    return heldSec >= max(0.9, Double(n) * 0.2)
+    if n == 1 { return heldSec >= 0.75 }
+    if n <= 3 { return heldSec >= 0.85 + Double(n - 2) * 0.12 }
+    if n <= 5 { return heldSec >= 0.75 }
+    return heldSec >= max(0.75, Double(n) * 0.14)
 }
 
 private func buildMotionPieces(line: LyricsLine, timing: Bool) -> [LyricMotionPiece] {
@@ -235,25 +235,25 @@ struct LyricMotionLineView: View {
                 : baseP
 
             let baseLift: Double = reduceMotion ? 0.0 :
-                0.06 * lyricSmoothStep(min(elapsed / 700.0, 1.0 - (elapsed - span) / 700.0))
+                0.08 * lyricSmoothStep(min(elapsed / 520.0, 1.0 - (elapsed - span) / 620.0))
 
             let wave: (scale: CGFloat, extraLift: Double) = {
                 if piece.letterCount <= 0 || reduceMotion { return (1.0, 0.0) }
-                let phase = max(0.0, min(1.0, (elapsed - Double(piece.letterIndex) * span * 0.09) / (span * 1.5)))
+                let phase = max(0.0, min(1.0, (elapsed - Double(piece.letterIndex) * span * 0.08) / (span * 1.45)))
                 let k: Double
-                if phase < 0.25 {
-                    k = lyricSmoothStep(phase / 0.25)
-                } else if phase < 0.30 {
+                if phase < 0.24 {
+                    k = lyricSmoothStep(phase / 0.24)
+                } else if phase < 0.32 {
                     k = 1.0
-                } else if phase < 0.75 {
-                    k = 1.0 - lyricSmoothStep((phase - 0.30) / 0.45)
+                } else if phase < 0.78 {
+                    k = 1.0 - lyricSmoothStep((phase - 0.32) / 0.46)
                 } else {
                     k = 0.0
                 }
-                let earnedBase = max(0.0, min(1.0, (span / 1000.0 - 0.4) / 2.6))
-                let earned = earnedBase * earnedBase
-                let swell = 0.04 + earned * 0.08
-                return (CGFloat(1.0 + swell * k), swell * k * 0.9)
+                let earnedBase = max(0.0, min(1.0, (span / 1000.0 - 0.28) / 2.2))
+                let earned = pow(earnedBase, 1.7)
+                let swell = 0.055 + earned * 0.095
+                return (CGFloat(1.0 + swell * k), swell * k * 1.05)
             }()
 
             let totalLift = baseLift + wave.extraLift

@@ -45,31 +45,36 @@ struct ContentView: View {
             let miniAlpha = max(0, min(1, 1 - sheetProgress * 3.5))
 
             ZStack(alignment: .bottom) {
-                // Active Screen Canvas
-                Group {
-                    switch selectedTab {
-                    case 0:
-                        HomeView(
-                            onOpenDevices: { showDevicesSheet = true },
-                            onOpenRecap: { selectedTab = 2 },
-                            onOpenSettings: { showSettingsSheet = true }
-                        )
-                    case 1:
-                        LibraryView(
-                            onOpenSettings: { showSettingsSheet = true },
-                            onOpenDetail: { detailStack.append($0) }
-                        )
-                    case 2:
-                        YouRecapView(
-                            onOpenDevices: { showDevicesSheet = true },
-                            onOpenSettings: { showSettingsSheet = true }
-                        )
-                    default:
-                        SearchView(
-                            onOpenSettings: { showSettingsSheet = true },
-                            onOpenDetail: { detailStack.append($0) }
-                        )
-                    }
+                // Keep all 4 tabs mounted so Back / tab switching never destroys Cover Flow or Library state.
+                ZStack {
+                    HomeView(
+                        onOpenDevices: { showDevicesSheet = true },
+                        onOpenRecap: { selectedTab = 2 },
+                        onOpenSettings: { showSettingsSheet = true }
+                    )
+                    .opacity(selectedTab == 0 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 0)
+
+                    LibraryView(
+                        onOpenSettings: { showSettingsSheet = true },
+                        onOpenDetail: { detailStack.append($0) }
+                    )
+                    .opacity(selectedTab == 1 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 1)
+
+                    YouRecapView(
+                        onOpenDevices: { showDevicesSheet = true },
+                        onOpenSettings: { showSettingsSheet = true }
+                    )
+                    .opacity(selectedTab == 2 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 2)
+
+                    SearchView(
+                        onOpenSettings: { showSettingsSheet = true },
+                        onOpenDetail: { detailStack.append($0) }
+                    )
+                    .opacity(selectedTab == 3 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 3)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(app.accentTheme.backgroundColor.ignoresSafeArea())
@@ -194,6 +199,7 @@ struct ContentView: View {
                 }
             }
             .onChange(of: selectedTab) { newTab in
+                detailStack = []
                 if newTab < 3 { lastCapsuleIdx = newTab }
                 if dockCollapsed {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { dockCollapsed = false }
@@ -370,6 +376,7 @@ struct ContentView: View {
 
             // 3. Separate Circular Search Glass Button
             Button {
+                detailStack = []
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     selectedTab = 3
                 }
