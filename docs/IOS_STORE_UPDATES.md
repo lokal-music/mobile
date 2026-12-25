@@ -16,7 +16,7 @@ Use **AltStore Classic** for this source. AltStore PAL uses a different distribu
 Open **Sources** in your store, tap **+**, and paste:
 
 ```text
-https://github.com/lokal-music/mobile/releases/download/ios/altstore-source.json
+https://github.com/lokal-music/mobile/releases/download/mobile/altstore-source.json
 ```
 
 Confirm adding the source, open the Lokal listing and install it. Both stores use this same source URL. You do not need to add a new source for each release.
@@ -39,7 +39,7 @@ Build numbers matter: `1.0.0` build `162` is newer than `1.0.0` build `161`. Bot
 
 Free-account installations normally expire after seven days. Keep your store's refresh configuration working and check its status before expiry. Automatic source checks and refreshes depend on the store's settings, network access, and iOS background scheduling. Lokal does not silently install updates or handle your Apple credentials.
 
-If a store will not open from Lokal, install/configure it first using the official guide above, then add the source. The source URL is also shown on the [permanent iOS release page](https://github.com/lokal-music/mobile/releases/tag/ios). Manual IPA signing remains available through the [Windows installation guide](IOS_SIDELOADING.md).
+If a store will not open from Lokal, install/configure it first using the official guide above, then add the source. The source URL is also shown on the [permanent mobile release page](https://github.com/lokal-music/mobile/releases/tag/mobile). Manual IPA signing remains available through the [Windows installation guide](IOS_SIDELOADING.md).
 
 ## Release maintenance
 

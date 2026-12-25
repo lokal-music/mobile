@@ -636,16 +636,34 @@ class PlayerController(
         }
     }
 
+    /**
+     * 1:1 port of Desktop Electron `src/lyrics/timing.js::focusRowUntilVocalsFinish`:
+     * leads focus by 300ms for smooth line handover, unless an earlier non-gap row's
+     * lead or backing vocals haven't finished singing yet.
+     */
     private fun computeActiveLineIndex(doc: LyricsDocument?, positionMs: Long): Int? {
         if (doc == null || doc.lines.isEmpty()) return null
-        if (positionMs < doc.lines.first().startMs) return null
+        val leadMs = 300L
+        val targetMs = positionMs + leadMs
+        if (targetMs < doc.lines.first().startMs) return null
         var lo = 0
         var hi = doc.lines.size
         while (lo < hi) {
             val mid = (lo + hi) ushr 1
-            if (doc.lines[mid].startMs <= positionMs) lo = mid + 1 else hi = mid
+            if (doc.lines[mid].startMs <= targetMs) lo = mid + 1 else hi = mid
         }
-        return (lo - 1).coerceAtLeast(0)
+        val latest = (lo - 1).coerceAtLeast(0)
+        // Hold focus on an earlier sung line if its known vocal end (lead or backing) is still active.
+        for (i in (latest - 1) downTo 0) {
+            val line = doc.lines[i]
+            if (line.isGap || line.isBacking) continue
+            if (line.startMs > positionMs) continue
+            val leadEnd = line.words.lastOrNull()?.endMs ?: if (line.endStated) line.endMs else null
+            val bgEnd = line.backgroundWords.lastOrNull()?.endMs
+            val knownEnd = maxOf(leadEnd ?: -1L, bgEnd ?: -1L)
+            if (knownEnd > positionMs) return i
+        }
+        return latest
     }
 
     // --- Library & MediaStore ---

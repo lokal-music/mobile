@@ -17,8 +17,8 @@ from ios_native_symbols import arm64_image, load_commands
 from ios_widget_package import zip_widgets
 
 REPO = 'lokal-music/mobile'
-RELEASE_URL = f'https://github.com/{REPO}/releases/tag/ios'
-DOWNLOAD_URL = f'https://github.com/{REPO}/releases/download/ios'
+RELEASE_URL = f'https://github.com/{REPO}/releases/tag/mobile'
+DOWNLOAD_URL = f'https://github.com/{REPO}/releases/download/mobile'
 SOURCE_URL = DOWNLOAD_URL + '/altstore-source.json'
 GUIDE_URL = f'https://github.com/{REPO}/blob/main/docs/IOS_STORE_UPDATES.md'
 PUBLIC_IPA = 'Lokal.ipa'

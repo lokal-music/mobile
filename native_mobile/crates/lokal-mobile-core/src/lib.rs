@@ -545,7 +545,7 @@ impl LokalCore {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let cache_key = format!(
-                    "album_page_v1:{}:{}",
+                    "album_page_v2:{}:{}",
                     catalogue::normalize_key(artist),
                     catalogue::normalize_key(title)
                 );
@@ -1105,10 +1105,12 @@ mod tests {
         let doc = lyrics::parse_lrc(enhanced, "test");
         assert!(doc.synced);
         assert!(doc.word_synced);
-        assert_eq!(doc.lines.len(), 2);
-        assert_eq!(doc.lines[0].words.len(), 3);
+        assert_eq!(doc.lines.len(), 3);
+        assert!(doc.lines[0].is_gap);
+        assert_eq!(doc.lines[0].end_ms, Some(5_000));
+        assert_eq!(doc.lines[1].words.len(), 3);
         let cursor = find_active_lyric(&doc, 5_600);
-        assert_eq!(cursor.line_index, Some(0));
+        assert_eq!(cursor.line_index, Some(1));
         assert_eq!(cursor.word_index, Some(1));
 
         let ttml = r#"

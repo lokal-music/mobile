@@ -1,6 +1,7 @@
 package com.lokal.music.nativeapp
 
 import android.app.Application
+import com.lokal.music.nativeapp.core.FlutterMigration
 import com.lokal.music.nativeapp.core.LokalCoreClient
 import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.morneye.MorneyePackages
@@ -20,6 +21,7 @@ class LokalNativeApplication : Application() {
         try {
             core.init(dbFile.absolutePath)
             LokalDiagnostics.info("Core", "Rust core initialized at ${dbFile.name}")
+            FlutterMigration.runIfNeeded(applicationContext, core)
         } catch (t: Throwable) {
             LokalDiagnostics.error("Core", "Rust core init failed", t)
             throw t

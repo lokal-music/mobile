@@ -1332,6 +1332,8 @@ class LokalCoreClient {
                         text = l.optString("text"),
                         words = words,
                         isBacking = l.optBoolean("is_backing", false),
+                        isGap = l.optBoolean("is_gap", false),
+                        endStated = l.optBoolean("end_stated", false),
                         backgroundText = bgText,
                         backgroundWords = bgWords
                     )

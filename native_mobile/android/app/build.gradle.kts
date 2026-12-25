@@ -9,11 +9,11 @@ android {
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "com.lokal.music.native"
+        applicationId = "com.lokalkonnekt.konnekted2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 411
-        versionName = "3.11.1"
+        versionCode = 220000000
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

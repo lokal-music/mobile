@@ -162,10 +162,9 @@ final class AppState: ObservableObject {
     }
 
     private func setupCoreAndEngine() {
-        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            let dbPath = docs.appendingPathComponent("lokal_native.db").path
-            _ = core.initialize(dbPath: dbPath)
-        }
+        let dbPath = FlutterMigration.resolveAndMigrateDatabasePath()
+        _ = core.initialize(dbPath: dbPath)
+        FlutterMigration.runIfNeeded(core: core)
 
         engine.onPositionUpdate = { [weak self] posMs, durMs, playing in
             guard let self else { return }
@@ -1156,17 +1155,32 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 1:1 port of Desktop Electron `src/lyrics/timing.js::focusRowUntilVocalsFinish`:
+    /// leads focus by 300ms unless an earlier sung line's lead or backing vocals are still singing.
     private func computeActiveLine(posMs: Int64) -> Int? {
-        guard let lines = lyricsDocument?.lines, !lines.isEmpty, posMs >= lines[0].startMs else {
+        guard let lines = lyricsDocument?.lines, !lines.isEmpty else {
             return nil
         }
+        let targetMs = posMs + 300
+        guard targetMs >= lines[0].startMs else { return nil }
         var lo = 0
         var hi = lines.count
         while lo < hi {
             let mid = (lo + hi) / 2
-            if lines[mid].startMs <= posMs { lo = mid + 1 } else { hi = mid }
+            if lines[mid].startMs <= targetMs { lo = mid + 1 } else { hi = mid }
         }
-        return max(0, lo - 1)
+        let latest = max(0, lo - 1)
+        if latest > 0 {
+            for i in stride(from: latest - 1, through: 0, by: -1) {
+                let line = lines[i]
+                if line.isGap || line.isBacking || line.startMs > posMs { continue }
+                let leadEnd = line.words.last?.endMs ?? (line.endStated ? line.endMs : nil)
+                let bgEnd = line.backgroundWords.last?.endMs
+                let knownEnd = max(leadEnd ?? -1, bgEnd ?? -1)
+                if knownEnd > posMs { return i }
+            }
+        }
+        return latest
     }
 
     // --- Theme & Auto Discovery ---

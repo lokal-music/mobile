@@ -614,6 +614,118 @@ pub fn fetch_online_artist_page_network(
     })
 }
 
+/// Strips common deluxe / edition / explicit suffixes so multi-edition album matching succeeds.
+pub fn normalize_album_title(input: &str) -> String {
+    let mut s = input.trim().to_string();
+    // Strip trailing parenthesized or bracketed edition markers
+    let noise = [
+        "deluxe", "expanded", "explicit", "clean", "remaster", "remastered",
+        "anniversary", "edition", "bonus", "complete", "version", "single", "ep",
+    ];
+    loop {
+        let trimmed = s.trim_end();
+        let cut = if trimmed.ends_with(')') {
+            trimmed.rfind('(').filter(|&i| {
+                let inner = trimmed[i + 1..trimmed.len() - 1].to_ascii_lowercase();
+                noise.iter().any(|n| inner.contains(n))
+            })
+        } else if trimmed.ends_with(']') {
+            trimmed.rfind('[').filter(|&i| {
+                let inner = trimmed[i + 1..trimmed.len() - 1].to_ascii_lowercase();
+                noise.iter().any(|n| inner.contains(n))
+            })
+        } else {
+            None
+        };
+        if let Some(idx) = cut {
+            s = trimmed[..idx].trim_end().to_string();
+        } else {
+            break;
+        }
+    }
+    for suffix in [" - single", " - ep", " (single)", " (ep)"] {
+        if s.to_ascii_lowercase().ends_with(suffix) {
+            let new_len = s.len().saturating_sub(suffix.len());
+            s.truncate(new_len);
+        }
+    }
+    normalize_key(&s)
+}
+
+fn score_album_candidate(
+    item: &Value,
+    title_key: &str,
+    clean_title_key: &str,
+    full_artist_key: &str,
+    credit_keys: &[String],
+) -> i32 {
+    let raw_title = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+    let t = normalize_key(raw_title);
+    let t_clean = normalize_album_title(raw_title);
+    let a = normalize_key(raw_artist);
+    if t.is_empty() {
+        return -1000;
+    }
+
+    let title_score = if t == title_key {
+        100
+    } else if !clean_title_key.is_empty() && t_clean == clean_title_key {
+        92
+    } else if t.contains(title_key) || title_key.contains(&t) {
+        70
+    } else if !clean_title_key.is_empty() && (t_clean.contains(clean_title_key) || clean_title_key.contains(&t_clean)) {
+        60
+    } else {
+        return -1000;
+    };
+
+    if credit_keys.is_empty() && full_artist_key.is_empty() {
+        return title_score;
+    }
+
+    let artist_score = if !full_artist_key.is_empty() && a == full_artist_key {
+        80
+    } else if let Some(primary) = credit_keys.first() && (a == *primary || a.contains(primary.as_str()) || primary.contains(&a)) {
+        // Primary artist matched (handles standard tracks with featured guests!)
+        let matched_count = credit_keys
+            .iter()
+            .filter(|ck| a == **ck || a.contains(ck.as_str()) || ck.contains(&a))
+            .count();
+        65 + (matched_count.min(3) as i32) * 6
+    } else if credit_keys.iter().any(|ck| !ck.is_empty() && (a == *ck || a.contains(ck.as_str()) || ck.contains(&a))) {
+        // Any credited artist matched (e.g. track where album artist is listed second)
+        55
+    } else if a == "various artists" {
+        25
+    } else {
+        -25
+    };
+
+    title_score + artist_score
+}
+
+fn pick_best_album_id(
+    results: &[Value],
+    title_key: &str,
+    clean_title_key: &str,
+    full_artist_key: &str,
+    credit_keys: &[String],
+) -> Option<(String, i32)> {
+    results
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("collectionId")?.as_i64()?.to_string();
+            let score = score_album_candidate(item, title_key, clean_title_key, full_artist_key, credit_keys);
+            if score >= 80 {
+                Some((id, score))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(_, score)| *score)
+}
+
 /// Lock-free online album page fetch (caller handles DB cache read/write).
 pub fn fetch_online_album_page_network(
     title: &str,
@@ -621,37 +733,64 @@ pub fn fetch_online_album_page_network(
     collection_id: Option<&str>,
 ) -> Result<OnlineAlbumPage, String> {
     let title_key = normalize_key(title);
+    let clean_title_key = normalize_album_title(title);
     let artist_key = normalize_key(artist);
     if title_key.is_empty() {
         return Err("Album title is required.".to_string());
     }
 
+    let credits = crate::music_video::split_artist_credits(artist);
+    let credit_keys: Vec<String> = credits
+        .iter()
+        .map(|c| normalize_key(c))
+        .filter(|c| !c.is_empty())
+        .collect();
+
     let mut resolved_col_id = collection_id.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string());
     if resolved_col_id.is_none() {
-        let query = if artist.trim().is_empty() {
-            title.to_string()
-        } else {
-            format!("{artist} {title}")
-        };
-        let url = format!(
-            "{ITUNES_BASE}/search?term={}&entity=album&limit=15",
-            percent_encode(&query)
-        );
-        let data = itunes_get_json(&url)?;
-        if let Some(arr) = data.get("results").and_then(|v| v.as_array()) {
-            let exact = arr.iter().find(|item| {
-                let t = normalize_key(item.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
-                let a = normalize_key(item.get("artistName").and_then(|v| v.as_str()).unwrap_or(""));
-                t == title_key && (artist_key.is_empty() || a == artist_key || a.contains(&artist_key))
-            });
-            let partial = arr.iter().find(|item| {
-                let t = normalize_key(item.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
-                t.contains(&title_key) || title_key.contains(&t)
-            });
-            resolved_col_id = exact
-                .or(partial)
-                .and_then(|i| i.get("collectionId").and_then(|v| v.as_i64()).map(|n| n.to_string()));
+        // Cascade search terms cleanly so multi-artist track credits ("Artist A, Artist B",
+        // "Artist A & Artist B", "Artist A feat. Artist B") ALWAYS find the right album:
+        // 1) Primary artist + title  2) First two artists + title (collab albums)
+        // 3) Full artist + title     4) Title alone (scored against any credited artist)
+        let mut queries: Vec<String> = Vec::new();
+        if let Some(primary) = credits.first() {
+            queries.push(format!("{primary} {title}"));
         }
+        if credits.len() >= 2 {
+            queries.push(format!("{} {} {title}", credits[0], credits[1]));
+        }
+        if !artist.trim().is_empty() {
+            let full_q = format!("{artist} {title}");
+            if !queries.iter().any(|q| q.eq_ignore_ascii_case(&full_q)) {
+                queries.push(full_q);
+            }
+        }
+        queries.push(title.to_string());
+
+        let mut best_match: Option<(String, i32)> = None;
+        for (q_idx, query) in queries.iter().enumerate() {
+            let limit = if q_idx + 1 == queries.len() { 25 } else { 15 };
+            let url = format!(
+                "{ITUNES_BASE}/search?term={}&entity=album&limit={limit}",
+                percent_encode(query)
+            );
+            let Ok(data) = itunes_get_json(&url) else {
+                continue;
+            };
+            let Some(arr) = data.get("results").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            if let Some((cid, score)) = pick_best_album_id(arr, &title_key, &clean_title_key, &artist_key, &credit_keys) {
+                if best_match.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
+                    best_match = Some((cid, score));
+                }
+                // High-confidence exact title + artist match — stop immediately on 1st RTT!
+                if score >= 155 {
+                    break;
+                }
+            }
+        }
+        resolved_col_id = best_match.map(|(cid, _)| cid);
     }
 
     let Some(col_id) = resolved_col_id else {
@@ -841,6 +980,42 @@ mod tests {
         assert_eq!(classify_release_kind("Greatest Hits", Some(20), false), "compilation");
         assert_eq!(classify_release_kind("Live at Royal Albert", Some(12), false), "live");
         assert_eq!(classify_release_kind("Collab Album", Some(10), true), "feature");
+    }
+
+    #[test]
+    fn multi_artist_album_scoring_matches_primary_and_collab_albums() {
+        let candidates = vec![
+            serde_json::json!({"collectionId": 1001, "collectionName": "Whole Lotta Red", "artistName": "Playboi Carti"}),
+            serde_json::json!({"collectionId": 1002, "collectionName": "Whole Lotta Red (Tribute)", "artistName": "Cover Band"}),
+        ];
+        let credits: Vec<String> = crate::music_video::split_artist_credits("Playboi Carti, Kanye West")
+            .into_iter()
+            .map(|c| normalize_key(&c))
+            .collect();
+        let best = pick_best_album_id(
+            &candidates,
+            &normalize_key("Whole Lotta Red"),
+            &normalize_album_title("Whole Lotta Red"),
+            &normalize_key("Playboi Carti, Kanye West"),
+            &credits,
+        );
+        assert_eq!(best.map(|(id, _)| id).as_deref(), Some("1001"));
+
+        let collab = vec![
+            serde_json::json!({"collectionId": 2001, "collectionName": "WE DON'T TRUST YOU", "artistName": "Future & Metro Boomin"}),
+        ];
+        let collab_credits: Vec<String> = crate::music_video::split_artist_credits("Future, Metro Boomin & Travis Scott")
+            .into_iter()
+            .map(|c| normalize_key(&c))
+            .collect();
+        let best_collab = pick_best_album_id(
+            &collab,
+            &normalize_key("WE DON'T TRUST YOU"),
+            &normalize_album_title("WE DON'T TRUST YOU"),
+            &normalize_key("Future, Metro Boomin & Travis Scott"),
+            &collab_credits,
+        );
+        assert_eq!(best_collab.map(|(id, _)| id).as_deref(), Some("2001"));
     }
 
     #[test]

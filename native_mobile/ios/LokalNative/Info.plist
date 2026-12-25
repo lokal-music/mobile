@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Lokal Native</string>
+    <string>Lokal</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -33,10 +33,33 @@
         <string>audio</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Lokal Native uses your local network to discover and control Lokal Desktop instances and perform seamless playback handoff.</string>
+    <string>Lokal uses your local network to discover and control Lokal Desktop instances, Cast/Sonos speakers, and seamless playback handoff.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Lokal accesses your photo library when you choose a custom profile avatar or playlist cover.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Lokal saves share cards and artwork to your photo library when requested.</string>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>altstore-classic</string>
+        <string>altstore</string>
+        <string>sidestore</string>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>app.lokal.mobile</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>konnekted</string>
+            </array>
+        </dict>
+    </array>
     <key>NSBonjourServices</key>
     <array>
         <string>_lokal._tcp</string>
+        <string>_googlecast._tcp</string>
+        <string>_2060B9B3._googlecast._tcp</string>
     </array>
     <key>NSAppTransportSecurity</key>
     <dict>

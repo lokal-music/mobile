@@ -19,10 +19,16 @@ pub struct LyricsLine {
     #[serde(default)]
     pub is_backing: bool,
     #[serde(default)]
+    pub is_gap: bool,
+    #[serde(default)]
+    pub end_stated: bool,
+    #[serde(default)]
     pub background_text: Option<String>,
     #[serde(default)]
     pub background_words: Vec<LyricsWord>,
 }
+
+const MIN_INSTRUMENTAL_GAP_MS: i64 = 4_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricsSearchCandidate {
@@ -137,6 +143,24 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
         }
 
         let body = cursor.trim();
+        // Explicit bare LRC timestamp (e.g. "[01:12.50]" with no text) marks the end of the
+        // previous line and can open an instrumental break (1:1 Desktop Electron postprocess.js).
+        if body.is_empty() {
+            for ts in timestamps {
+                lines.push(LyricsLine {
+                    start_ms: ts,
+                    end_ms: None,
+                    text: String::new(),
+                    words: Vec::new(),
+                    is_backing: false,
+                    is_gap: true,
+                    end_stated: false,
+                    background_text: None,
+                    background_words: Vec::new(),
+                });
+            }
+            continue;
+        }
         let (is_backing, clean_body) = if let Some(rest) = body
             .strip_prefix("[bg:")
             .or_else(|| body.strip_prefix("[BG:"))
@@ -162,6 +186,8 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
                 text: clean_text.clone(),
                 words: words.clone(),
                 is_backing,
+                is_gap: false,
+                end_stated: false,
                 background_text: None,
                 background_words: Vec::new(),
             });
@@ -169,10 +195,14 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
     }
 
     lines.sort_by_key(|l| l.start_ms);
+    let mut explicit_gaps = resolve_explicit_lrc_gaps(&mut lines);
     attach_backing_and_split_adlibs(&mut lines);
     for i in 0..lines.len() {
-        if lines[i].end_ms.is_none() && i + 1 < lines.len() {
-            lines[i].end_ms = Some(lines[i + 1].start_ms);
+        let next_start = lines.get(i + 1).map(|l| l.start_ms);
+        if lines[i].end_ms.is_none() {
+            if let Some(ns) = next_start {
+                lines[i].end_ms = Some(ns);
+            }
         }
         let line_end = lines[i].end_ms;
         let words_len = lines[i].words.len();
@@ -185,13 +215,25 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
                 };
             }
         }
+        let bg_len = lines[i].background_words.len();
+        for w in 0..bg_len {
+            if lines[i].background_words[w].end_ms.is_none() {
+                lines[i].background_words[w].end_ms = if w + 1 < bg_len {
+                    Some(lines[i].background_words[w + 1].start_ms)
+                } else {
+                    line_end
+                };
+            }
+        }
     }
+    let lines = with_instrumental_gaps(lines, &mut explicit_gaps);
 
     let plain_text = if lines.is_empty() {
         raw.trim().to_string()
     } else {
         lines
             .iter()
+            .filter(|l| !l.is_gap && !l.text.is_empty())
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
@@ -416,6 +458,8 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
                     text: line_text,
                     words: if p_is_backing && words.is_empty() { bg_words.clone() } else { words },
                     is_backing: p_is_backing,
+                    is_gap: false,
+                    end_stated: p_end.is_some(),
                     background_text: bg_text_opt,
                     background_words: if p_is_backing { Vec::new() } else { bg_words },
                 });
@@ -427,8 +471,11 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
 
     lines.sort_by_key(|l| l.start_ms);
     attach_backing_and_split_adlibs(&mut lines);
+    let mut no_explicit = Vec::new();
+    let lines = with_instrumental_gaps(lines, &mut no_explicit);
     let plain_text = lines
         .iter()
+        .filter(|l| !l.is_gap && !l.text.is_empty())
         .map(|l| l.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
@@ -1379,6 +1426,118 @@ fn decode_xml_entities(input: &str) -> String {
         .replace("&#39;", "'")
 }
 
+/// Resolves bare LRC end-stamps (`is_gap == true` lines from empty timestamps):
+/// marks the preceding sung line's explicit `end_ms` and collects explicit gaps >= 4000ms.
+fn resolve_explicit_lrc_gaps(lines: &mut Vec<LyricsLine>) -> Vec<LyricsLine> {
+    let mut explicit_gaps = Vec::new();
+    let mut sung: Vec<LyricsLine> = Vec::with_capacity(lines.len());
+    for i in 0..lines.len() {
+        if lines[i].is_gap {
+            let stamp = lines[i].start_ms;
+            if let Some(prev) = sung.last_mut() {
+                if prev.words.is_empty() && !prev.end_stated && stamp > prev.start_ms {
+                    prev.end_ms = Some(stamp);
+                    prev.end_stated = true;
+                }
+            }
+            if let Some(next_sung) = lines[i + 1..].iter().find(|l| !l.is_gap && !l.text.trim().is_empty()) {
+                if next_sung.start_ms - stamp >= MIN_INSTRUMENTAL_GAP_MS {
+                    explicit_gaps.push(LyricsLine {
+                        start_ms: stamp,
+                        end_ms: Some(next_sung.start_ms),
+                        text: String::new(),
+                        words: Vec::new(),
+                        is_backing: false,
+                        is_gap: true,
+                        end_stated: true,
+                        background_text: None,
+                        background_words: Vec::new(),
+                    });
+                }
+            }
+        } else {
+            sung.push(lines[i].clone());
+        }
+    }
+    *lines = sung;
+    explicit_gaps
+}
+
+fn known_vocal_end_ms(line: &LyricsLine) -> Option<i64> {
+    let lead_end = if let Some(last_w) = line.words.last() {
+        last_w.end_ms.or(line.end_ms)
+    } else if line.end_stated {
+        line.end_ms
+    } else {
+        None
+    };
+    let bg_end = line.background_words.last().and_then(|w| w.end_ms);
+    match (lead_end, bg_end) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// 1:1 port of Desktop Electron `electron/lyrics/postprocess.js::withInstrumentalGaps`:
+/// - Intro break if first sung line starts at >= 4000ms
+/// - Explicit LRC bare-timestamp gaps preserved as given
+/// - Interlude break between sung lines when known vocal end to next start >= 4000ms
+fn with_instrumental_gaps(sung: Vec<LyricsLine>, explicit_gaps: &mut Vec<LyricsLine>) -> Vec<LyricsLine> {
+    if sung.is_empty() {
+        return sung;
+    }
+    let mut out = Vec::with_capacity(sung.len() + 4);
+    if sung[0].start_ms >= MIN_INSTRUMENTAL_GAP_MS {
+        out.push(LyricsLine {
+            start_ms: 0,
+            end_ms: Some(sung[0].start_ms),
+            text: String::new(),
+            words: Vec::new(),
+            is_backing: false,
+            is_gap: true,
+            end_stated: true,
+            background_text: None,
+            background_words: Vec::new(),
+        });
+    }
+    for i in 0..sung.len() {
+        let line = &sung[i];
+        out.push(line.clone());
+        let Some(next) = sung.get(i + 1) else {
+            continue;
+        };
+        // Skip gaps inside attached backing-only rows
+        if line.is_backing || next.is_backing {
+            continue;
+        }
+        if let Some(pos) = explicit_gaps
+            .iter()
+            .position(|g| g.start_ms >= line.start_ms && g.start_ms < next.start_ms && g.start_ms > 0)
+        {
+            out.push(explicit_gaps.remove(pos));
+            continue;
+        }
+        if let Some(end_ms) = known_vocal_end_ms(line) {
+            if end_ms > line.start_ms && next.start_ms - end_ms >= MIN_INSTRUMENTAL_GAP_MS {
+                out.push(LyricsLine {
+                    start_ms: end_ms,
+                    end_ms: Some(next.start_ms),
+                    text: String::new(),
+                    words: Vec::new(),
+                    is_backing: false,
+                    is_gap: true,
+                    end_stated: true,
+                    background_text: None,
+                    background_words: Vec::new(),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Attach standalone backing rows (`is_backing`) to the nearest preceding lead line
 /// and split trailing parenthesized replies like `"Line text (oh yeah)"` into
 /// `background_text` / `background_words` when no backing track is already attached.
@@ -1535,6 +1694,37 @@ mod tests {
         assert_eq!(doc.lines[0].text, "Main");
         assert_eq!(doc.lines[0].background_text.as_deref(), Some("echo"));
         assert_eq!(doc.lines[0].background_words.len(), 1);
+    }
+
+    #[test]
+    fn instrumental_gaps_match_desktop_electron_4s_threshold() {
+        // Intro >= 4s + interlude >= 4s in TTML
+        let ttml = r#"<tt><body><div>
+            <p begin="6.0s" end="8.0s"><span begin="6.0s" end="8.0s">First</span></p>
+            <p begin="14.5s" end="16.0s"><span begin="14.5s" end="16.0s">Second</span></p>
+            <p begin="18.0s" end="20.0s"><span begin="18.0s" end="20.0s">Third</span></p>
+        </div></body></tt>"#;
+        let doc = parse_ttml(ttml, "test");
+        assert_eq!(doc.lines.len(), 5);
+        assert!(doc.lines[0].is_gap);
+        assert_eq!(doc.lines[0].start_ms, 0);
+        assert_eq!(doc.lines[0].end_ms, Some(6_000));
+        assert_eq!(doc.lines[1].text, "First");
+        assert!(doc.lines[2].is_gap);
+        assert_eq!(doc.lines[2].start_ms, 8_000);
+        assert_eq!(doc.lines[2].end_ms, Some(14_500));
+        assert_eq!(doc.lines[3].text, "Second");
+        assert_eq!(doc.lines[4].text, "Third");
+
+        // Explicit bare LRC timestamp gap >= 4s
+        let lrc = "[00:01.00]Start\n[00:03.00]\n[00:08.50]Resume";
+        let lrc_doc = parse_lrc(lrc, "test");
+        assert_eq!(lrc_doc.lines.len(), 3);
+        assert_eq!(lrc_doc.lines[0].text, "Start");
+        assert!(lrc_doc.lines[1].is_gap);
+        assert_eq!(lrc_doc.lines[1].start_ms, 3_000);
+        assert_eq!(lrc_doc.lines[1].end_ms, Some(8_500));
+        assert_eq!(lrc_doc.lines[2].text, "Resume");
     }
 
     #[test]

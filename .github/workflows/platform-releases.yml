@@ -1,4 +1,4 @@
-name: Keep platform releases tidy
+name: Keep platform releases tidy (legacy Flutter — manual only)
 on:
   workflow_dispatch:
     inputs:
@@ -6,11 +6,6 @@ on:
         description: Refresh the published iOS store source and release guide without rebuilding the app
         type: boolean
         default: false
-  release:
-    types: [published]
-  workflow_run:
-    workflows: ['Release Lokal Mobile', 'iPhone build and sideload package']
-    types: [completed]
 
 permissions:
   contents: read

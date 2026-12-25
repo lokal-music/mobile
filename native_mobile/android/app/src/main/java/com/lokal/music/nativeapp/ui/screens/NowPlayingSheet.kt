@@ -24,6 +24,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -123,6 +124,7 @@ import com.lokal.music.nativeapp.audio.ResolvedNativeVideo
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
+import com.lokal.music.nativeapp.ui.components.LyricBreakDots
 import com.lokal.music.nativeapp.ui.components.LyricMotionLine
 import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
 import com.lokal.music.nativeapp.ui.components.rememberVsyncPositionMs
@@ -2335,25 +2337,39 @@ private fun SpaceModeOverlay(
                         label = "spaceActiveLine"
                     ) { shownLine ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            LyricMotionLine(
-                                line = shownLine,
-                                positionMs = vsyncPos,
-                                style = TextStyle(
-                                    fontFamily = CalSansFontFamily,
-                                    fontSize = LokalType.Hero,
-                                    lineHeight = 38.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    shadow = Shadow(color = Color.White.copy(alpha = 0.42f), blurRadius = 24f)
-                                ),
-                                sungColor = Color.White,
-                                unsungColor = Color.White.copy(alpha = 0.36f),
-                                textAlign = TextAlign.Center,
-                                timing = state.prioritizeSyllableLyrics,
-                                lightweight = state.renderingBudget != RenderingBudget.FULL,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
+                            if (shownLine.isGap) {
+                                val breakEnd = shownLine.endMs ?: nextLine?.startMs ?: (shownLine.startMs + 4000L)
+                                val exitLeadMs = if (nextLine == null) 50L else 340L
+                                LyricBreakDots(
+                                    startMs = shownLine.startMs,
+                                    endMs = (breakEnd - exitLeadMs).coerceAtLeast(shownLine.startMs + 200L),
+                                    positionMs = vsyncPos,
+                                    dotDiameter = 18.dp,
+                                    centered = true,
+                                    calm = LocalReducedMotion.current || state.renderingBudget == RenderingBudget.ULTRA,
+                                    tint = Color.White
+                                )
+                            } else {
+                                LyricMotionLine(
+                                    line = shownLine,
+                                    positionMs = vsyncPos,
+                                    style = TextStyle(
+                                        fontFamily = CalSansFontFamily,
+                                        fontSize = LokalType.Hero,
+                                        lineHeight = 38.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        shadow = Shadow(color = Color.White.copy(alpha = 0.42f), blurRadius = 24f)
+                                    ),
+                                    sungColor = Color.White,
+                                    unsungColor = Color.White.copy(alpha = 0.36f),
+                                    textAlign = TextAlign.Center,
+                                    timing = state.prioritizeSyllableLyrics,
+                                    lightweight = state.renderingBudget != RenderingBudget.FULL,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                )
+                            }
 
-                            val bgText = shownLine.backgroundText?.takeIf { it.isNotBlank() } ?: activeStandaloneBg?.text
+                            val bgText = if (shownLine.isGap) null else (shownLine.backgroundText?.takeIf { it.isNotBlank() } ?: activeStandaloneBg?.text)
                             val bgWords = if (shownLine.backgroundWords.isNotEmpty()) shownLine.backgroundWords else activeStandaloneBg?.words.orEmpty()
                             if (!bgText.isNullOrBlank()) {
                                 Spacer(Modifier.height(6.dp))
@@ -2412,7 +2428,7 @@ private fun SpaceModeOverlay(
                     }
                 }
 
-                if (nextLine != null) {
+                if (nextLine != null && !nextLine.isGap) {
                     Text(
                         text = nextLine.text,
                         fontFamily = CalSansFontFamily,
@@ -2663,13 +2679,14 @@ private fun LyricsStagePanel(
                 }
             }
         } else if (doc.lines.isNotEmpty() && doc.synced) {
+            val desktopEase = remember { CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f) }
             val rawActiveIdx = state.activeLyricLineIndex ?: -1
-            val displayLines = remember(doc.lines) {
+            val displayLines = remember(doc.lines, state.durationMs, state.crossfadeSec) {
                 val out = mutableListOf<Triple<Int, LyricsLine, LyricsLine?>>()
                 var i = 0
                 while (i < doc.lines.size) {
                     val l = doc.lines[i]
-                    if (l.isBacking && out.isNotEmpty()) {
+                    if (l.isBacking && !l.isGap && out.isNotEmpty() && !out.last().second.isGap) {
                         val prev = out.removeAt(out.lastIndex)
                         out.add(Triple(prev.first, prev.second, l))
                     } else {
@@ -2677,11 +2694,47 @@ private fun LyricsStagePanel(
                     }
                     i++
                 }
+                // 1:1 Desktop Electron `withOutroBreak`: append outro 3-dots gap when >= 4s remain after last known vocal end
+                val lastSung = out.lastOrNull { !it.second.isGap }?.second
+                if (lastSung != null && out.lastOrNull()?.second?.isGap != true && state.durationMs > 0L) {
+                    val hasKnownEnd = lastSung.words.isNotEmpty() || lastSung.backgroundWords.isNotEmpty() || lastSung.endStated
+                    if (hasKnownEnd) {
+                        val maxEnd = out.filter { !it.second.isGap }.maxOfOrNull { entry ->
+                            val l = entry.second
+                            maxOf(
+                                l.words.lastOrNull()?.endMs ?: (if (l.endStated) l.endMs else null) ?: -1L,
+                                l.backgroundWords.lastOrNull()?.endMs ?: -1L
+                            )
+                        } ?: -1L
+                        val fadeMs = if (state.crossfadeSec > 0) state.crossfadeSec * 1000L else 0L
+                        val outroEnd = state.durationMs - fadeMs
+                        if (maxEnd > lastSung.startMs && outroEnd - maxEnd >= 4_000L) {
+                            out.add(
+                                Triple(
+                                    doc.lines.size,
+                                    LyricsLine(
+                                        startMs = maxEnd,
+                                        endMs = outroEnd,
+                                        text = "",
+                                        words = emptyList(),
+                                        isGap = true,
+                                        endStated = true
+                                    ),
+                                    null
+                                )
+                            )
+                        }
+                    }
+                }
                 out
             }
-            val activeDisplayIdx = remember(displayLines, rawActiveIdx) {
-                if (rawActiveIdx < 0) -1
-                else {
+            val activeDisplayIdx = remember(displayLines, rawActiveIdx, state.positionMs) {
+                val lastEntry = displayLines.lastOrNull()
+                if (lastEntry != null && lastEntry.first == doc.lines.size && lastEntry.second.isGap && state.positionMs >= lastEntry.second.startMs) {
+                    displayLines.lastIndex
+                } else if (rawActiveIdx < 0) {
+                    -1
+                } else {
                     var best = 0
                     for (idx in displayLines.indices) {
                         if (displayLines[idx].first <= rawActiveIdx) best = idx
@@ -2695,10 +2748,11 @@ private fun LyricsStagePanel(
             }
             LaunchedEffect(activeDisplayIdx, autoFollow, lyricsViewportHeightPx) {
                 if (autoFollow && activeDisplayIdx >= 0 && activeDisplayIdx < displayLines.size) {
-                    val anchorOffset = -(lyricsViewportHeightPx * 0.30f).toInt()
+                    val anchorOffset = -(lyricsViewportHeightPx * 0.26f).toInt()
                     listState.animateScrollToItem(index = activeDisplayIdx, scrollOffset = anchorOffset)
                 }
             }
+            val isBrowsing = !autoFollow || isUserDragging
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -2723,32 +2777,97 @@ private fun LyricsStagePanel(
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(top = 96.dp, bottom = 260.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(displayLines, key = { _, entry -> "${entry.first}_${entry.second.startMs}" }) { displayIdx, entry ->
+                    itemsIndexed(displayLines, key = { _, entry -> "${entry.first}_${entry.second.startMs}_${entry.second.isGap}" }) { displayIdx, entry ->
                         val line = entry.second
                         val standaloneBg = entry.third
                         val d = if (activeDisplayIdx >= 0) abs(displayIdx - activeDisplayIdx) else displayIdx
                         val isCurrent = displayIdx == activeDisplayIdx
-                        val targetAlpha = when (d) {
-                            0 -> 1.0f
-                            1 -> 0.56f
-                            2 -> 0.36f
-                            3 -> 0.24f
-                            else -> 0.16f
+
+                        // 1:1 Desktop Electron collapsible 3-dots liquid metaball instrumental interlude row
+                        if (line.isGap) {
+                            val isOutro = displayIdx == displayLines.lastIndex && displayLines.none { it.first > entry.first && !it.second.isGap }
+                            val nextSungStart = displayLines.drop(displayIdx + 1).firstOrNull { !it.second.isGap }?.second?.startMs
+                            val breakEnd = line.endMs ?: nextSungStart ?: (line.startMs + 4000L)
+                            val exitLeadMs = if (isOutro) 50L else 340L
+                            val dotsEndMs = (breakEnd - exitLeadMs).coerceAtLeast(line.startMs + 200L)
+
+                            val gapHeight by animateDpAsState(
+                                targetValue = if (isCurrent) 42.dp else 0.dp,
+                                animationSpec = tween(420, easing = desktopEase),
+                                label = "gapRowHeight"
+                            )
+                            val gapAlpha by animateFloatAsState(
+                                targetValue = if (isCurrent) 1f else 0f,
+                                animationSpec = tween(360, easing = desktopEase),
+                                label = "gapRowAlpha"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(gapHeight)
+                                    .graphicsLayer { alpha = gapAlpha }
+                                    .clipToBounds(),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (gapAlpha > 0.01f) {
+                                    val gapVsyncPos = rememberVsyncPositionMs(
+                                        positionMs = state.positionMs,
+                                        anchorUptimeMs = state.positionAnchorUptimeMs,
+                                        isPlaying = state.isPlaying,
+                                        playbackSpeed = state.playbackSpeed,
+                                        enabled = !LocalReducedMotion.current
+                                    )
+                                    LyricBreakDots(
+                                        startMs = line.startMs,
+                                        endMs = dotsEndMs,
+                                        positionMs = gapVsyncPos,
+                                        dotDiameter = 14.dp,
+                                        centered = false,
+                                        calm = LocalReducedMotion.current || state.renderingBudget == RenderingBudget.ULTRA,
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            return@itemsIndexed
                         }
-                        val targetScale = when (d) {
+
+                        // 1:1 Desktop Electron distance falloff: alpha [1, 0.62, 0.50, 0.42, 0.34], blur [0, 0.7, 1.1, 1.6, 2.2]dp, scale 1.0 -> 0.965
+                        // Constant 28.sp font size across ALL lines prevents text re-wrapping/jump on line change!
+                        val targetAlpha = if (isBrowsing) 0.82f else when (d) {
                             0 -> 1.0f
-                            1 -> 0.94f
-                            else -> 0.91f
+                            1 -> 0.62f
+                            2 -> 0.50f
+                            3 -> 0.42f
+                            else -> 0.34f
                         }
-                        val lineAlpha by animateFloatAsState(targetAlpha, tween(340, easing = LokalSpringEasing), label = "lyricAlpha")
-                        val lineScale by animateFloatAsState(targetScale, tween(360, easing = LokalSpringEasing), label = "lyricScale")
+                        val targetScale = if (isCurrent || isBrowsing) 1.0f else 0.965f
+                        val targetBlur = if (isBrowsing || state.renderingBudget != RenderingBudget.FULL || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0f else when (d) {
+                            0 -> 0f
+                            1 -> 0.7f
+                            2 -> 1.1f
+                            3 -> 1.6f
+                            else -> 2.2f
+                        }
+                        val lineAlpha by animateFloatAsState(targetAlpha, tween(420, easing = desktopEase), label = "lyricAlpha")
+                        val lineScale by animateFloatAsState(targetScale, tween(420, easing = desktopEase), label = "lyricScale")
+                        val lineBlur by animateFloatAsState(targetBlur, tween(420, easing = desktopEase), label = "lyricBlur")
+                        val lineColor by animateColorAsState(
+                            targetValue = if (isCurrent) lyricSungColor else Color.White.copy(alpha = 0.88f),
+                            animationSpec = tween(420, easing = desktopEase),
+                            label = "lyricColor"
+                        )
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lineBlur > 0.05f) {
+                                        Modifier.blur(lineBlur.dp)
+                                    } else Modifier
+                                )
                                 .graphicsLayer {
                                     alpha = lineAlpha
                                     scaleX = lineScale
@@ -2778,13 +2897,13 @@ private fun LyricsStagePanel(
                                     positionMs = activeVsyncPos,
                                     style = TextStyle(
                                         fontFamily = CalSansFontFamily,
-                                        fontSize = 30.sp,
-                                        lineHeight = 36.sp,
+                                        fontSize = 28.sp,
+                                        lineHeight = 35.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        shadow = Shadow(color = lyricSungColor.copy(alpha = 0.42f), blurRadius = 22f)
+                                        shadow = Shadow(color = lyricSungColor.copy(alpha = 0.38f), blurRadius = 20f)
                                     ),
                                     sungColor = lyricSungColor,
-                                    unsungColor = Color(0x52FFFFFF),
+                                    unsungColor = Color(0x6BFFFFFF),
                                     timing = true,
                                     lightweight = state.renderingBudget != RenderingBudget.FULL
                                 )
@@ -2792,51 +2911,62 @@ private fun LyricsStagePanel(
                                 Text(
                                     text = line.text,
                                     fontFamily = CalSansFontFamily,
-                                    color = if (isCurrent) lyricSungColor else Color.White,
-                                    fontSize = if (isCurrent) 30.sp else 27.sp,
-                                    lineHeight = if (isCurrent) 36.sp else 33.sp,
+                                    color = lineColor,
+                                    fontSize = 28.sp,
+                                    lineHeight = 35.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    style = if (isCurrent) TextStyle(shadow = Shadow(color = lyricSungColor.copy(alpha = 0.36f), blurRadius = 18f)) else LocalTextStyle.current
+                                    style = if (isCurrent) TextStyle(shadow = Shadow(color = lyricSungColor.copy(alpha = 0.34f), blurRadius = 16f)) else LocalTextStyle.current
                                 )
                             }
 
-                            // Backing vocals / adlibs beneath active lead line (smooth expand + fade, italic)
+                            // Backing vocals / adlibs rendered smoothly in-place (zero vertical height jump on line handover!)
                             val bgText = line.backgroundText?.takeIf { it.isNotBlank() } ?: standaloneBg?.text
                             val bgWords = if (line.backgroundWords.isNotEmpty()) line.backgroundWords else standaloneBg?.words.orEmpty()
-                            AnimatedVisibility(
-                                visible = isCurrent && !bgText.isNullOrBlank(),
-                                enter = fadeIn(tween(260, easing = LokalSpringEasing)) + expandVertically(tween(260, easing = LokalSpringEasing)),
-                                exit = fadeOut(tween(180)) + shrinkVertically(tween(180))
-                            ) {
-                                if (!bgText.isNullOrBlank()) {
-                                    Box(modifier = Modifier.padding(top = 5.dp)) {
-                                        if (bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
-                                            LyricMotionLine(
-                                                line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
-                                                positionMs = activeVsyncPos,
-                                                style = TextStyle(
-                                                    fontFamily = CalSansFontFamily,
-                                                    fontSize = 17.sp,
-                                                    lineHeight = 22.sp,
-                                                    fontStyle = FontStyle.Italic,
-                                                    fontWeight = FontWeight.SemiBold
-                                                ),
-                                                sungColor = lyricSungColor.copy(alpha = 0.86f),
-                                                unsungColor = Color.White.copy(alpha = 0.34f),
-                                                timing = true,
-                                                lightweight = state.renderingBudget != RenderingBudget.FULL
-                                            )
-                                        } else {
-                                            Text(
-                                                text = bgText,
+                            if (!bgText.isNullOrBlank()) {
+                                val bgAlpha by animateFloatAsState(
+                                    targetValue = if (isCurrent) 0.88f else 0.44f,
+                                    animationSpec = tween(420, easing = desktopEase),
+                                    label = "bgVocalAlpha"
+                                )
+                                val bgShiftDp by animateDpAsState(
+                                    targetValue = if (isCurrent) 0.dp else 2.dp,
+                                    animationSpec = tween(420, easing = desktopEase),
+                                    label = "bgVocalShift"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 5.dp)
+                                        .graphicsLayer {
+                                            alpha = bgAlpha
+                                            translationY = bgShiftDp.toPx()
+                                        }
+                                ) {
+                                    if (isCurrent && bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
+                                        LyricMotionLine(
+                                            line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
+                                            positionMs = activeVsyncPos,
+                                            style = TextStyle(
                                                 fontFamily = CalSansFontFamily,
                                                 fontSize = 17.sp,
                                                 lineHeight = 22.sp,
                                                 fontStyle = FontStyle.Italic,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = lyricSungColor.copy(alpha = 0.84f)
-                                            )
-                                        }
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            sungColor = lyricSungColor,
+                                            unsungColor = Color.White.copy(alpha = 0.42f),
+                                            timing = true,
+                                            lightweight = state.renderingBudget != RenderingBudget.FULL
+                                        )
+                                    } else {
+                                        Text(
+                                            text = bgText,
+                                            fontFamily = CalSansFontFamily,
+                                            fontSize = 17.sp,
+                                            lineHeight = 22.sp,
+                                            fontStyle = FontStyle.Italic,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = lineColor
+                                        )
                                     }
                                 }
                             }

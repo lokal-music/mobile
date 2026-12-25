@@ -137,6 +137,8 @@ struct LyricsLine: Codable, Equatable, Identifiable {
     let text: String
     let words: [LyricsWord]
     var isBacking: Bool = false
+    var isGap: Bool = false
+    var endStated: Bool = false
     var backgroundText: String? = nil
     var backgroundWords: [LyricsWord] = []
     var translation: String? = nil
@@ -147,6 +149,8 @@ struct LyricsLine: Codable, Equatable, Identifiable {
         case endMs = "end_ms"
         case text, words
         case isBacking = "is_backing"
+        case isGap = "is_gap"
+        case endStated = "end_stated"
         case backgroundText = "background_text"
         case backgroundWords = "background_words"
         case translation, romanization
@@ -158,6 +162,8 @@ struct LyricsLine: Codable, Equatable, Identifiable {
         text: String,
         words: [LyricsWord],
         isBacking: Bool = false,
+        isGap: Bool = false,
+        endStated: Bool = false,
         backgroundText: String? = nil,
         backgroundWords: [LyricsWord] = [],
         translation: String? = nil,
@@ -168,6 +174,8 @@ struct LyricsLine: Codable, Equatable, Identifiable {
         self.text = text
         self.words = words
         self.isBacking = isBacking
+        self.isGap = isGap
+        self.endStated = endStated
         self.backgroundText = backgroundText
         self.backgroundWords = backgroundWords
         self.translation = translation
@@ -181,6 +189,8 @@ struct LyricsLine: Codable, Equatable, Identifiable {
         text = try c.decode(String.self, forKey: .text)
         words = (try? c.decode([LyricsWord].self, forKey: .words)) ?? []
         isBacking = (try? c.decode(Bool.self, forKey: .isBacking)) ?? false
+        isGap = (try? c.decode(Bool.self, forKey: .isGap)) ?? false
+        endStated = (try? c.decode(Bool.self, forKey: .endStated)) ?? false
         backgroundText = try? c.decodeIfPresent(String.self, forKey: .backgroundText)
         backgroundWords = (try? c.decode([LyricsWord].self, forKey: .backgroundWords)) ?? []
         translation = try? c.decodeIfPresent(String.self, forKey: .translation)

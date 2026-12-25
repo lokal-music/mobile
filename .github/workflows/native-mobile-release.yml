@@ -1,48 +1,40 @@
-name: Release Lokal Native (Side-by-Side prerelease)
+name: Release Lokal Native (Android & iOS)
 
 on:
   push:
-    branches:
-      - feat/native-rust-mobile
     tags:
       - 'native-v*'
+      - 'v*'
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish both Native assets to the rolling GitHub prerelease 'native' (never Flutter or app stores)
+        description: Publish unified Native release (Android APK + iOS IPA) to rolling tag 'mobile' as Latest
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: lokal-native-mobile-${{ github.ref }}
+  group: lokal-native-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   test-core:
-    name: Rust Core Unit Tests
+    name: Rust Core Unit Tests & Version Audit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       native_version: ${{ steps.resolve_version.outputs.version }}
+      android_version_code: ${{ steps.resolve_version.outputs.android_version_code }}
+      ios_build: ${{ steps.resolve_version.outputs.ios_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Resolve version from Cargo.toml
+      - name: Resolve and validate Native Android & iOS version metadata
         id: resolve_version
-        run: |
-          VER=$(sed -nE 's/^version\s*=\s*"([^"]+)"/\1/p' native_mobile/crates/lokal-mobile-core/Cargo.toml | head -n1)
-          test -n "$VER"
-          echo "Resolved NATIVE_VERSION=$VER"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-
-      - name: Verify Android and iOS version metadata
-        env:
-          NATIVE_VERSION: ${{ steps.resolve_version.outputs.version }}
         run: |
           python3 - <<'PY'
           import os
@@ -50,43 +42,59 @@ jobs:
           import sys
           from pathlib import Path
 
-          expected = os.environ["NATIVE_VERSION"]
+          cargo = Path("native_mobile/crates/lokal-mobile-core/Cargo.toml").read_text(encoding="utf-8")
+          m_ver = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.MULTILINE)
+          if not m_ver:
+              sys.exit("Could not resolve version from Cargo.toml")
+          expected = m_ver.group(1)
 
           def matches(path, pattern):
               return re.findall(pattern, Path(path).read_text(encoding="utf-8"), re.MULTILINE)
 
           android_gradle = "native_mobile/android/app/build.gradle.kts"
           ios_project = "native_mobile/ios/LokalNative.xcodeproj/project.pbxproj"
+
+          android_app_ids = matches(android_gradle, r'^\s*applicationId\s*=\s*"([^"]+)"\s*$')
           android_versions = matches(android_gradle, r'^\s*versionName\s*=\s*"([^"]+)"\s*$')
           android_codes = matches(android_gradle, r"^\s*versionCode\s*=\s*(\d+)\s*$")
+
+          ios_bundles = matches(ios_project, r"^\s*PRODUCT_BUNDLE_IDENTIFIER\s*=\s*([^;]+);$")
           ios_versions = matches(ios_project, r"^\s*MARKETING_VERSION\s*=\s*([^;]+);$")
           ios_codes = matches(ios_project, r"^\s*CURRENT_PROJECT_VERSION\s*=\s*(\d+);$")
 
+          if android_app_ids != ["com.lokalkonnekt.konnekted2"]:
+              sys.exit(f"Android applicationId must be com.lokalkonnekt.konnekted2, got {android_app_ids}")
           if android_versions != [expected] or len(android_codes) != 1:
-              sys.exit("Android version metadata must contain one versionName and versionCode")
-          if len(ios_versions) != 2 or set(ios_versions) != {expected}:
-              sys.exit("Both iOS configurations must use the Cargo.toml version")
-          if len(ios_codes) != 2 or len(set(ios_codes)) != 1 or android_codes[0] != ios_codes[0]:
-              sys.exit("Android and both iOS configurations must use the same build number")
-          print(f"Native Android/iOS metadata matches {expected} (build {android_codes[0]})")
-          PY
+              sys.exit("Android version metadata must contain one versionName matching Cargo.toml and one versionCode")
+          if int(android_codes[0]) <= 219589799:
+              sys.exit(f"Android versionCode ({android_codes[0]}) must exceed live Flutter 16.0.0 (219589799)")
 
-      - name: Verify Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
+          if len(ios_bundles) != 2 or set(ios_bundles) != {"app.lokal.mobile"}:
+              sys.exit(f"Both iOS configs must use PRODUCT_BUNDLE_IDENTIFIER = app.lokal.mobile, got {ios_bundles}")
+          if len(ios_versions) != 2 or set(ios_versions) != {expected}:
+              sys.exit(f"Both iOS configs must use MARKETING_VERSION = {expected}, got {ios_versions}")
+          if len(ios_codes) != 2 or len(set(ios_codes)) != 1 or int(ios_codes[0]) <= 267:
+              sys.exit(f"Both iOS configs must use one build number > 267, got {ios_codes}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={expected}\n")
+              out.write(f"android_version_code={android_codes[0]}\n")
+              out.write(f"ios_build={ios_codes[0]}\n")
+          print(f"Verified Native {expected} (Android code {android_codes[0]}, iOS build {ios_codes[0]})")
+          PY
 
       - name: Run lokal-mobile-core unit tests
         run: |
           cargo test --manifest-path native_mobile/crates/lokal-mobile-core/Cargo.toml -- --nocapture
 
   build-android:
-    name: Build Android Native ARM64 APK
+    name: Build Signed Android ARM64 APK
     needs: test-core
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       NATIVE_VERSION: ${{ needs.test-core.outputs.native_version }}
+      ANDROID_VERSION_CODE: ${{ needs.test-core.outputs.android_version_code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,60 +131,82 @@ jobs:
           readelf -l native_mobile/android/app/src/main/jniLibs/arm64-v8a/liblokal_mobile_core.so | grep LOAD
           ls -lh native_mobile/android/app/src/main/jniLibs/arm64-v8a/liblokal_mobile_core.so
 
-      - name: Prepare signing keystore (release secret or ephemeral CI preview key)
+      - name: Prepare production release keystore (fail closed)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          KEYSTORE_PATH="${{ runner.temp }}/lokal-native-signing.jks"
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-            echo "LOKAL_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "LOKAL_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "LOKAL_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "LOKAL_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass "lokal-native-preview" \
-              -alias "lokal-native-preview" \
-              -keypass "lokal-native-preview" \
-              -keyalg RSA -keysize 2048 -validity 3650 \
-              -dname "CN=Lokal Native Preview, OU=Mobile, O=Lokal Music, L=Internet, S=NA, C=US"
-            echo "LOKAL_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "LOKAL_KEYSTORE_PASSWORD=lokal-native-preview" >> "$GITHUB_ENV"
-            echo "LOKAL_KEY_ALIAS=lokal-native-preview" >> "$GITHUB_ENV"
-            echo "LOKAL_KEY_PASSWORD=lokal-native-preview" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is required so existing Flutter users can upgrade seamlessly." >&2
+            exit 1
           fi
+          KEYSTORE_PATH="${{ runner.temp }}/lokal-release-signing.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          echo "LOKAL_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "LOKAL_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "LOKAL_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "LOKAL_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build Android Release APK
+      - name: Build Signed Android Release APK & full-metadata.json
         working-directory: native_mobile/android
         run: |
+          set -euo pipefail
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
-          mkdir -p "${{ runner.temp }}/native-android-out"
-          APK_OUT="${{ runner.temp }}/native-android-out/Lokal-Native-${NATIVE_VERSION}-android-arm64.apk"
+          OUT_DIR="${{ runner.temp }}/native-android-out"
+          mkdir -p "$OUT_DIR"
+          APK_NAME="Lokal-${NATIVE_VERSION}-arm64.apk"
+          APK_OUT="$OUT_DIR/$APK_NAME"
           cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK_OUT"
-          ls -lh "$APK_OUT"
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_OUT")
+          echo "$VERIFY_OUT"
+          CERT_SHA256=$(printf '%s\n' "$VERIFY_OUT" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F]{64}).*/\1/p' | head -n1 | tr '[:upper:]' '[:lower:]')
+          test -n "$CERT_SHA256"
+
+          BADGING=$("$AAPT2" dump badging "$APK_OUT")
+          echo "$BADGING" | head -n 5
+          echo "$BADGING" | grep -Fq "package: name='com.lokalkonnekt.konnekted2'"
+
+          APK_SHA256=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          python3 - "$OUT_DIR/full-metadata.json" "$NATIVE_VERSION" "$ANDROID_VERSION_CODE" "$APK_SHA256" "$CERT_SHA256" "$GITHUB_SHA" <<'PY'
+          import json, sys
+          out, ver, code, sha, cert, commit = sys.argv[1:]
+          meta = {
+              "version": ver,
+              "versionCode": int(code),
+              "flavor": "full",
+              "abis": ["arm64-v8a"],
+              "sha256": sha,
+              "signingCertificateSha256": cert,
+              "commit": commit,
+          }
+          with open(out, "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+              f.write("\n")
+          print(json.dumps(meta, indent=2))
+          PY
+          ls -lh "$OUT_DIR"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lokal-native-android-apk
-          path: ${{ runner.temp }}/native-android-out/Lokal-Native-${{ needs.test-core.outputs.native_version }}-android-arm64.apk
+          path: ${{ runner.temp }}/native-android-out/
           if-no-files-found: error
 
   build-ios:
-    name: Build iOS Native Unsigned IPA
+    name: Build iOS Native Unsigned IPA & Store Feed
     needs: test-core
-    # An iOS failure must never block the Android release: the publish job ships whatever built.
-    continue-on-error: true
     runs-on: macos-15
     timeout-minutes: 35
     env:
       NATIVE_VERSION: ${{ needs.test-core.outputs.native_version }}
+      IOS_BUILD: ${{ needs.test-core.outputs.ios_build }}
       DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,9 +230,9 @@ jobs:
              native_mobile/ios/LokalNative/Libraries/
           ls -lh native_mobile/ios/LokalNative/Libraries/liblokal_mobile_core.a
 
-      - name: Build LokalNative.app for iphoneos and package unsigned IPA
+      - name: Build Lokal.ipa, Lokal.ipa.json, and altstore-source.json
         run: |
-          set -o pipefail
+          set -euo pipefail
           xcodebuild \
             -project native_mobile/ios/LokalNative.xcodeproj \
             -scheme LokalNative \
@@ -221,8 +251,36 @@ jobs:
           OUT_DIR="${{ runner.temp }}/native-ios-out"
           mkdir -p "$STAGE/Payload" "$OUT_DIR"
           cp -R "$APP_PATH" "$STAGE/Payload/LokalNative.app"
-          (cd "$STAGE" && zip -qry "$OUT_DIR/Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa" Payload)
-          ls -lh "$OUT_DIR/Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa"
+          (cd "$STAGE" && zip -qry "$OUT_DIR/Lokal.ipa" Payload)
+
+          IPA_SHA256=$(shasum -a 256 "$OUT_DIR/Lokal.ipa" | awk '{print $1}')
+          printf '%s  Lokal.ipa\n' "$IPA_SHA256" > "$OUT_DIR/Lokal.ipa.sha256"
+
+          python3 - "$OUT_DIR" "$NATIVE_VERSION" "$IOS_BUILD" "$IPA_SHA256" "$GITHUB_SHA" <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("tool").resolve()))
+          import ios_store_distribution as dist
+
+          out_dir = Path(sys.argv[1])
+          ver, build, sha, commit = sys.argv[2:]
+          meta = {
+              "bundle_id": "app.lokal.mobile",
+              "version": ver,
+              "build": str(build),
+              "minimum_ios": "16.0",
+              "source_commit": commit,
+              "sha256": sha,
+          }
+          (out_dir / "Lokal.ipa.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          dist.write_source(
+              out_dir,
+              description=f"Lokal Native {ver} — full native SwiftUI + Rust release replacing Flutter seamlessly.",
+          )
+          dist.validate_source(out_dir)
+          print("Validated Lokal.ipa.json and altstore-source.json")
+          PY
+          ls -lh "$OUT_DIR"
 
       - name: Show the first Xcode errors
         if: failure()
@@ -240,15 +298,15 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lokal-native-ios-ipa
-          path: ${{ runner.temp }}/native-ios-out/Lokal-Native-${{ needs.test-core.outputs.native_version }}-ios-unsigned.ipa
+          path: ${{ runner.temp }}/native-ios-out/
           if-no-files-found: error
 
   publish-native-release:
-    name: Publish Side-by-Side Prerelease (tag 'native')
+    name: Publish Unified Release (Native 1.0.0 on tag 'mobile')
     needs: [test-core, build-android, build-ios]
     if: >-
-      ${{ !cancelled() && needs.build-android.result == 'success' &&
-      (startsWith(github.ref, 'refs/tags/native-v') ||
+      ${{ !cancelled() && needs.build-android.result == 'success' && needs.build-ios.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/native-v') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -256,6 +314,8 @@ jobs:
       contents: write
     env:
       NATIVE_VERSION: ${{ needs.test-core.outputs.native_version }}
+      ANDROID_VERSION_CODE: ${{ needs.test-core.outputs.android_version_code }}
+      IOS_BUILD: ${{ needs.test-core.outputs.ios_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -267,129 +327,118 @@ jobs:
           path: release-stage
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true # absent when the iOS build failed
         with:
           name: lokal-native-ios-ipa
           path: release-stage
 
-      - name: Safety guard (never collide with Flutter Android/iOS release metadata)
+      - name: Assemble checksums and legal notices
         run: |
           set -euo pipefail
-          for forbidden in full-metadata.json play-metadata.json Lokal.ipa.json Lokal.ipa; do
-            if [ -e "release-stage/$forbidden" ]; then
-              echo "ERROR: Forbidden Flutter metadata/artifact detected: $forbidden"
-              exit 1
-            fi
-          done
+          cp LICENSE release-stage/LICENSE
+          cp THIRD_PARTY_NOTICES.md release-stage/THIRD_PARTY_NOTICES.md
+          (
+            cd release-stage
+            sha256sum "Lokal-${NATIVE_VERSION}-arm64.apk" Lokal.ipa full-metadata.json Lokal.ipa.json altstore-source.json > SHA256SUMS
+          )
+          cat release-stage/SHA256SUMS
           ls -lh release-stage
-          (cd release-stage && shopt -s nullglob && sha256sum Lokal-Native-*.apk Lokal-Native-*.ipa > "Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt")
-          cat "release-stage/Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt"
 
-      - name: Publish verified Native assets to the rolling prerelease
+      - name: Publish unified Android & iOS release on tag 'mobile' as Latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ANDROID_ASSET="Lokal-Native-${NATIVE_VERSION}-android-arm64.apk"
-          IOS_ASSET="Lokal-Native-${NATIVE_VERSION}-ios-unsigned.ipa"
-          CHECKSUM_ASSET="Lokal-Native-${NATIVE_VERSION}-SHA256SUMS.txt"
-          CHANGELOG_FILE="$RUNNER_TEMP/native-release-changes.md"
-          PREVIOUS_TAG=""
-
-          while IFS= read -r tag; do
-            if [ "$tag" != "$GITHUB_REF_NAME" ]; then
-              PREVIOUS_TAG="$tag"
-              break
-            fi
-          done < <(git tag --list 'native-v*' --sort=-v:refname)
-
-          if [ -n "$PREVIOUS_TAG" ]; then
-            git log --format='- %s' "$PREVIOUS_TAG..$GITHUB_SHA" > "$CHANGELOG_FILE"
-            CHANGELOG_HEADING="Changes since $PREVIOUS_TAG"
-          else
-            printf '%s\n' '- Initial Native side-by-side prerelease.' > "$CHANGELOG_FILE"
-            CHANGELOG_HEADING="Release changes"
-          fi
-          if [ ! -s "$CHANGELOG_FILE" ]; then
-            printf '%s\n' '- Native version metadata update.' > "$CHANGELOG_FILE"
-          fi
-
-          if [ -f "release-stage/$IOS_ASSET" ]; then
-            IOS_NOTE="unsigned IPA; signing and installation are handled outside this workflow."
-          else
-            IOS_NOTE="not included in this release (the iOS build did not succeed)."
-          fi
+          ANDROID_APK="Lokal-${NATIVE_VERSION}-arm64.apk"
+          TAG="mobile"
+          TITLE="Native ${NATIVE_VERSION}"
 
           NOTES=$(cat <<EOF
-          ## Lokal Native ${NATIVE_VERSION}
+          ## Native ${NATIVE_VERSION}
 
-          Side-by-side native apps using the shared Rust core, Kotlin/Jetpack Compose on Android, and SwiftUI on iOS.
+          Unified native release of **Lokal** for Android and iOS — powered by the shared Rust core, Kotlin + Jetpack Compose on Android, and SwiftUI on iOS.
 
-          - Android: ARM64 APK for the separate Native app identity.
-          - iOS: ${IOS_NOTE}
-          - This prerelease does not publish to Google Play, the App Store, or TestFlight.
+          ### Seamless Upgrade from Flutter
+          - **Android** (\`com.lokalkonnekt.konnekted2\`, build \`${ANDROID_VERSION_CODE}\`): Installs directly over existing Lokal Android (Flutter) installs with the same production signing certificate. Accounts, API keys, cookies, settings, playlists, liked songs, radio favorites, Morneye add-ons, and automatic backups migrate automatically on first launch.
+          - **iOS** (\`app.lokal.mobile\`, build \`${IOS_BUILD}\`): Unsigned IPA for sideloading (AltStore / SideStore / Sideloadly). Re-signing with the same Apple account upgrades in place over Flutter iOS and automatically migrates Keychain credentials, UserDefaults preferences, playlists, likes, Morneye add-ons, and backups.
+          - **AltStore / SideStore source**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/mobile/altstore-source.json\`
+            *(Note: existing AltStore/SideStore installs on Flutter 9.0.0 can tap \`Lokal.ipa\` directly to upgrade in place over 9.0.0 without losing data, since AltStore compares marketing version strings before build numbers.)*
+
+          ### Included Assets
+          - \`${ANDROID_APK}\` & \`full-metadata.json\` — Signed ARM64 Android APK + in-app updater manifest
+          - \`Lokal.ipa\`, \`Lokal.ipa.json\`, \`Lokal.ipa.sha256\`, \`altstore-source.json\` — Unsigned iOS IPA + sideload store feed
+          - \`SHA256SUMS\`, \`LICENSE\`, \`THIRD_PARTY_NOTICES.md\`
           - Source commit: \`${GITHUB_SHA}\`
-
-          ### ${CHANGELOG_HEADING}
-          $(cat "$CHANGELOG_FILE")
           EOF
           )
 
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+
           EXISTING_ASSETS=""
-          if gh release view native --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            EXISTING_ASSETS=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/native" --jq '.assets[].name')
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            EXISTING_ASSETS=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name')
           else
-            gh release create native \
+            gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Lokal Native ${NATIVE_VERSION}" \
+              --title "$TITLE" \
               --notes "$NOTES" \
-              --prerelease \
-              --latest=false
+              --latest
           fi
 
-          UPLOADS=("release-stage/$ANDROID_ASSET" "release-stage/$CHECKSUM_ASSET")
-          EXPECTED=("$ANDROID_ASSET" "$CHECKSUM_ASSET")
-          if [ -f "release-stage/$IOS_ASSET" ]; then
-            UPLOADS+=("release-stage/$IOS_ASSET")
-            EXPECTED+=("$IOS_ASSET")
-          fi
+          UPLOADS=(
+            "release-stage/$ANDROID_APK"
+            "release-stage/Lokal.ipa"
+            "release-stage/Lokal.ipa.sha256"
+            "release-stage/full-metadata.json"
+            "release-stage/Lokal.ipa.json"
+            "release-stage/altstore-source.json"
+            "release-stage/SHA256SUMS"
+            "release-stage/LICENSE"
+            "release-stage/THIRD_PARTY_NOTICES.md"
+          )
+          gh release upload "$TAG" "${UPLOADS[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
-          gh release upload native \
-            "${UPLOADS[@]}" \
-            --clobber \
-            --repo "$GITHUB_REPOSITORY"
-
-          PUBLISHED_ASSETS=$(gh release view native --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          EXPECTED=(
+            "$ANDROID_APK"
+            "Lokal.ipa"
+            "Lokal.ipa.sha256"
+            "full-metadata.json"
+            "Lokal.ipa.json"
+            "altstore-source.json"
+            "SHA256SUMS"
+            "LICENSE"
+            "THIRD_PARTY_NOTICES.md"
+          )
+          PUBLISHED_ASSETS=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           for expected in "${EXPECTED[@]}"; do
             if ! printf '%s\n' "$PUBLISHED_ASSETS" | grep -Fqx "$expected"; then
-              echo "ERROR: Native prerelease is missing required asset: $expected" >&2
+              echo "ERROR: Unified release is missing required asset: $expected" >&2
               exit 1
             fi
           done
 
-          gh release edit native \
+          gh release edit "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Lokal Native ${NATIVE_VERSION}" \
+            --title "$TITLE" \
             --notes "$NOTES" \
-            --prerelease \
-            --latest=false
+            --prerelease=false \
+            --draft=false \
+            --latest
 
           for asset in $EXISTING_ASSETS; do
-            case "$asset" in
-              "$ANDROID_ASSET"|"$IOS_ASSET"|"$CHECKSUM_ASSET")
-                ;;
-              Lokal-Native-*)
-                gh release delete-asset native "$asset" --repo "$GITHUB_REPOSITORY" --yes
-                ;;
-            esac
+            keep=false
+            for expected in "${EXPECTED[@]}"; do
+              if [ "$asset" = "$expected" ]; then
+                keep=true
+                break
+              fi
+            done
+            if [ "$keep" = false ]; then
+              gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+            fi
           done
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f native "$GITHUB_SHA"
-          git push -f origin refs/tags/native
-
-          echo "Native version: $NATIVE_VERSION" >> "$GITHUB_STEP_SUMMARY"
-          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          echo "Prerelease: $(gh release view native --repo "$GITHUB_REPOSITORY" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published ${TITLE} (Android ${ANDROID_VERSION_CODE}, iOS ${IOS_BUILD}): $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"

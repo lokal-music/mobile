@@ -365,13 +365,13 @@ struct SettingsView: View {
 
                 // About & Diagnostics
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Lokal Native 3.11.1")
+                    Text("Lokal Native 1.0.0")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(accent)
                     Text("Rust Core \(LokalCoreBridge.shared.version()) · Native SwiftUI + AVFoundation")
                         .font(.system(size: 12))
                         .foregroundColor(.gray)
-                    Text("License: GPL-3.0 · Bundle ID: app.lokal.mobile.native")
+                    Text("License: GPL-3.0 · Bundle ID: app.lokal.mobile")
                         .font(.system(size: 12))
                         .foregroundColor(.gray)
 

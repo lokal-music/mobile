@@ -164,6 +164,8 @@ data class LyricsLine(
     val text: String,
     val words: List<LyricsWord>,
     val isBacking: Boolean = false,
+    val isGap: Boolean = false,
+    val endStated: Boolean = false,
     val backgroundText: String? = null,
     val backgroundWords: List<LyricsWord> = emptyList(),
     val translation: String? = null,
