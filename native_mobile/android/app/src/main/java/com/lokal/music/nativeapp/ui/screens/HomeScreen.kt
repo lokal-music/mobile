@@ -807,8 +807,14 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 displayedStations.forEach { station ->
+                                    LaunchedEffect(station.id) {
+                                        controller?.loadRadioRowMetadata(station)
+                                    }
                                     val isFav = state.radioFavorites.any { it.id == station.id || it.url == station.url }
                                     val isPlayingThis = state.currentTrack?.id == "radio:${station.id}"
+                                    val liveMeta = state.radioRowMetadata[station.id]
+                                    val rowArt = liveMeta?.artworkUrl?.takeIf { it.isNotBlank() } ?: station.favicon
+                                    val hasLiveArt = !liveMeta?.artworkUrl.isNullOrBlank()
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -819,12 +825,31 @@ fun HomeScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        TrackArtwork(
-                                            artworkUri = station.favicon,
-                                            size = 44.dp,
-                                            cornerRadius = 10.dp,
-                                            seed = station.name
-                                        )
+                                        Box(modifier = Modifier.size(46.dp)) {
+                                            TrackArtwork(
+                                                artworkUri = rowArt,
+                                                size = 46.dp,
+                                                cornerRadius = 10.dp,
+                                                seed = liveMeta?.title?.ifBlank { station.name } ?: station.name
+                                            )
+                                            if (hasLiveArt && !station.favicon.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .size(18.dp)
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(Color.Black.copy(alpha = 0.72f))
+                                                        .padding(1.5.dp)
+                                                ) {
+                                                    TrackArtwork(
+                                                        artworkUri = station.favicon,
+                                                        size = 15.dp,
+                                                        cornerRadius = 4.dp,
+                                                        seed = station.name
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 station.name,
@@ -834,6 +859,16 @@ fun HomeScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            if (!liveMeta?.display.isNullOrBlank()) {
+                                                Text(
+                                                    liveMeta!!.display,
+                                                    fontSize = LokalType.Small,
+                                                    color = palette.accent.copy(alpha = 0.92f),
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
                                                     if (station.isLossless) "LOSSLESS · ${station.codec}" else "${station.codec} · ${station.bitrateKbps} kbps",

@@ -235,7 +235,31 @@ impl LibraryDb {
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0", []);
 
-        Ok(Self { conn })
+        let db = Self { conn };
+        let _ = db.cleanup_ghost_library_tracks();
+        Ok(db)
+    }
+
+    /// Removes synthetic / unplayable history-import ghost rows (e.g. `flutter_event:*`,
+    /// `flutter_song:*`, `codec = 'stream'`, or scheme-less invalid URIs) from `tracks`
+    /// while leaving `play_history` completely intact.
+    pub fn cleanup_ghost_library_tracks(&self) -> Result<usize, String> {
+        self.conn
+            .execute(
+                "DELETE FROM tracks
+                 WHERE id LIKE 'flutter_event:%'
+                    OR id LIKE 'flutter_song:%'
+                    OR uri LIKE 'flutter_event:%'
+                    OR uri LIKE 'flutter_song:%'
+                    OR lower(codec) = 'stream'
+                    OR (uri NOT LIKE 'content://%'
+                        AND uri NOT LIKE 'file://%'
+                        AND uri NOT LIKE 'http://%'
+                        AND uri NOT LIKE 'https://%'
+                        AND uri NOT LIKE '/%')",
+                [],
+            )
+            .map_err(|e| format!("failed to clean ghost tracks: {e}"))
     }
 
     pub fn connection(&self) -> &Connection {
@@ -1161,4 +1185,66 @@ fn infer_codec_from_uri(uri: &str) -> String {
         _ => "audio",
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_ghost_tracks_removes_synthetic_and_preserves_real_and_history() {
+        let mut db = LibraryDb::open(":memory:").unwrap();
+        db.upsert_tracks(&[
+            TrackInput {
+                id: Some("real-1".to_string()),
+                title: "Real Song".to_string(),
+                artist: "Real Artist".to_string(),
+                album: "Real Album".to_string(),
+                genre: None,
+                duration_ms: 210_000,
+                uri: "content://media/external/audio/media/42".to_string(),
+                artwork_uri: None,
+                codec: Some("flac".to_string()),
+                sample_rate_hz: Some(44100),
+                bit_depth: Some(16),
+                bitrate_kbps: None,
+                folder_path: None,
+                year: None,
+            },
+            TrackInput {
+                id: Some("flutter_event:abc".to_string()),
+                title: "Ghost Stream".to_string(),
+                artist: "Ghost".to_string(),
+                album: String::new(),
+                genre: None,
+                duration_ms: 180_000,
+                uri: "flutter_event:abc".to_string(),
+                artwork_uri: None,
+                codec: Some("stream".to_string()),
+                sample_rate_hz: None,
+                bit_depth: None,
+                bitrate_kbps: None,
+                folder_path: None,
+                year: None,
+            },
+        ])
+        .unwrap();
+        db.import_play_history_batch(&[PlayHistoryImportEntry {
+            track_id: "flutter_event:abc".to_string(),
+            title: "Ghost Stream".to_string(),
+            artist: "Ghost".to_string(),
+            duration_played_ms: 120_000,
+            played_at_ms: 1_700_000_000_000,
+        }])
+        .unwrap();
+
+        let removed = db.cleanup_ghost_library_tracks().unwrap();
+        assert_eq!(removed, 1);
+        let tracks = db.list_tracks(50, 0).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "real-1");
+        let hist = db.play_history_list(50, 0).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].title, "Ghost Stream");
+    }
 }

@@ -1,5 +1,6 @@
 package com.lokal.music.nativeapp.audio
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -28,14 +29,20 @@ import androidx.media3.session.SessionToken
 import com.lokal.music.nativeapp.cast.CastManager
 import com.lokal.music.nativeapp.core.LokalCoreClient
 import com.lokal.music.nativeapp.core.LokalDiagnostics
+import com.lokal.music.nativeapp.core.SpotifyWebSession
 import com.lokal.music.nativeapp.model.*
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -169,6 +176,7 @@ data class LokalUiState(
     val httpAddons: List<HttpAddon> = emptyList(),
     val networkServers: List<NetworkServer> = emptyList(),
     val radioStations: List<RadioStation> = emptyList(),
+    val radioRowMetadata: Map<String, RadioNowPlaying> = emptyMap(),
     val radioFavorites: List<RadioStation> = emptyList(),
     val radioCountryCode: String = "",
     val radioTag: String = "",
@@ -216,6 +224,11 @@ class PlayerController(
     private var radioNowPlayingJob: Job? = null
     private var motionCoverJob: Job? = null
     private var lastIcyRaw: String? = null
+    private var hostActivityRef: WeakReference<Activity>? = null
+    private val spotifyMintMutex = Mutex()
+    private var lastSpotifyMintFailUptimeMs: Long = 0L
+    private val radioRowSemaphore = Semaphore(2)
+    private val pendingRadioRowLookups = java.util.Collections.synchronizedSet(HashSet<String>())
     private val pendingPortraitLookups = java.util.Collections.synchronizedSet(HashSet<String>())
     private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val audioDeviceCallback = object : AudioDeviceCallback() {
@@ -1257,12 +1270,60 @@ class PlayerController(
         mediaController?.seekToNextMediaItem()
     }
 
+    fun attachActivity(activity: Activity) {
+        hostActivityRef = WeakReference(activity)
+    }
+
+    private fun hasFreshSpotifyWebTokens(): Boolean {
+        val raw = core.getSetting("spotify_web_tokens_v1") ?: return false
+        return runCatching {
+            val obj = JSONObject(raw)
+            val token = obj.optString("accessToken")
+            val exp = obj.optLong("expiresAtMs", 0L)
+            token.isNotBlank() && exp > System.currentTimeMillis() + 60_000L
+        }.getOrDefault(false)
+    }
+
+    suspend fun ensureSpotifyWebTokens(forceRefresh: Boolean = false): Boolean {
+        val spDc = core.getSetting("spotify_cookie")?.trim().orEmpty()
+        if (spDc.isEmpty()) return false
+        if (!forceRefresh && hasFreshSpotifyWebTokens()) return true
+        return spotifyMintMutex.withLock {
+            if (!forceRefresh && hasFreshSpotifyWebTokens()) return@withLock true
+            val now = SystemClock.uptimeMillis()
+            if (!forceRefresh && lastSpotifyMintFailUptimeMs > 0L && now - lastSpotifyMintFailUptimeMs < 45_000L) {
+                return@withLock false
+            }
+            val activity = hostActivityRef?.get() ?: return@withLock false
+            val minted = runCatching { SpotifyWebSession.mintTokens(activity, spDc) }.getOrNull()
+            if (minted != null) {
+                lastSpotifyMintFailUptimeMs = 0L
+                core.setSetting("spotify_web_tokens_v1", minted.toJsonString())
+                LokalDiagnostics.info("Spotify", "Minted WebPlayer session tokens (hashes=${minted.queryHashes.keys.joinToString()})")
+                true
+            } else {
+                lastSpotifyMintFailUptimeMs = SystemClock.uptimeMillis()
+                false
+            }
+        }
+    }
+
     fun previousTrack() {
         val st = _state.value
+        val cast = st.activeCastDevice
+        val livePosMs = if (cast != null) {
+            st.positionMs
+        } else {
+            mediaController?.currentPosition?.coerceAtLeast(0L) ?: st.positionMs
+        }
+        // Standard music player 10-second rule: pressing Previous after 10s restarts the current track.
+        if (livePosMs >= 10_000L) {
+            seekTo(0L)
+            return
+        }
         st.currentTrack?.let { cur ->
             scope.launch(Dispatchers.IO) { core.recordShuffleVisit(cur.id) }
         }
-        val cast = st.activeCastDevice
         if (cast != null && st.queue.isNotEmpty()) {
             val prevIdx = (st.currentIndex - 1).coerceAtLeast(0)
             val prevTrack = st.queue.getOrNull(prevIdx) ?: return
@@ -1523,23 +1584,24 @@ class PlayerController(
     fun loadLyricsForTrack(track: Track, forceNetwork: Boolean = false) {
         val expectedTrackId = track.id
         val allowNetwork = forceNetwork || _state.value.lyricsAutoFetch
-        _state.update { it.copy(lyricsLoading = true, lyricsDocument = null, activeLyricLineIndex = null) }
+        _state.update { it.copy(lyricsLoading = true, lyricsDocument = null, activeLyricLineIndex = null, lyricsProviderOverride = "auto") }
         scope.launch(Dispatchers.IO) {
-            // 1. Check local sidecar & embedded tags FIRST (matching Flutter priority order).
+            // 1. Check local sidecar & embedded tags FIRST (1:1 Flutter priority: local lyrics always win on auto-load).
             val localPair = LocalLyricsReader.readLocalLyrics(context, track.uri)
             val localDoc = localPair?.let { (raw, provider) ->
                 runCatching { core.parseLyrics(raw, provider) }.getOrNull()
             }?.takeIf { it.lines.isNotEmpty() || it.plainText.isNotBlank() }
 
             if (_state.value.currentTrack?.id != expectedTrackId) return@launch
-            val localRank = lyricsSyncRank(localDoc)
+            if (localDoc != null && !forceNetwork) {
+                _state.update { it.copy(lyricsLoading = false, lyricsDocument = localDoc, lyricsProviderOverride = "local") }
+                return@launch
+            }
             if (localDoc != null) {
                 _state.update { it.copy(lyricsDocument = localDoc) }
             }
 
-            // 2. Fetch online only if allowed AND local isn't already word-synced (unless user forces refresh).
-            val shouldFetchOnline = allowNetwork && (forceNetwork || localRank < 3)
-            if (!shouldFetchOnline) {
+            if (!allowNetwork) {
                 _state.update { it.copy(lyricsLoading = false) }
                 return@launch
             }
@@ -1552,14 +1614,7 @@ class PlayerController(
                 allowNetwork = true
             )
             if (_state.value.currentTrack?.id != expectedTrackId) return@launch
-            val onlineRank = lyricsSyncRank(onlineDoc)
-            val bestDoc = when {
-                localDoc == null -> onlineDoc
-                onlineDoc == null -> localDoc
-                onlineRank > localRank -> onlineDoc
-                forceNetwork && onlineRank >= localRank -> onlineDoc
-                else -> localDoc
-            }
+            val bestDoc = onlineDoc ?: localDoc
             _state.update { it.copy(lyricsLoading = false, lyricsDocument = bestDoc) }
         }
     }
@@ -1567,6 +1622,19 @@ class PlayerController(
     fun loadLyricsFromProvider(track: Track, provider: String, forceRefresh: Boolean = true) {
         _state.update { it.copy(lyricsLoading = true, lyricsProviderOverride = provider) }
         scope.launch(Dispatchers.IO) {
+            if (provider.equals("local", ignoreCase = true) || provider.startsWith("local:", ignoreCase = true)) {
+                val localPair = LocalLyricsReader.readLocalLyrics(context, track.uri)
+                val localDoc = localPair?.let { (raw, src) ->
+                    runCatching { core.parseLyrics(raw, src) }.getOrNull()
+                }?.takeIf { it.lines.isNotEmpty() || it.plainText.isNotBlank() }
+                _state.update { st ->
+                    st.copy(
+                        lyricsLoading = false,
+                        lyricsDocument = localDoc ?: st.lyricsDocument
+                    )
+                }
+                return@launch
+            }
             val doc = core.fetchLyricsFromProvider(
                 artist = track.artist,
                 title = track.title,
@@ -1575,7 +1643,12 @@ class PlayerController(
                 provider = provider,
                 forceRefresh = forceRefresh
             )
-            _state.update { it.copy(lyricsLoading = false, lyricsDocument = doc) }
+            _state.update { st ->
+                st.copy(
+                    lyricsLoading = false,
+                    lyricsDocument = doc ?: st.lyricsDocument
+                )
+            }
         }
     }
 
@@ -2473,6 +2546,13 @@ class PlayerController(
                 applyAccountsStatus(acc)
                 onDone(res)
             }
+            if (res.isSuccess) {
+                val minted = ensureSpotifyWebTokens(forceRefresh = true)
+                if (minted) {
+                    loadDiscoveryFeed("spotify", forceRefresh = true)
+                    _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+                }
+            }
         }
     }
 
@@ -2767,6 +2847,27 @@ class PlayerController(
         }
     }
 
+    fun loadRadioRowMetadata(station: RadioStation) {
+        if (station.url.isBlank()) return
+        if (_state.value.radioRowMetadata.containsKey(station.id) || !pendingRadioRowLookups.add(station.id)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                radioRowSemaphore.withPermit {
+                    val np = runCatching { core.radioNowPlaying(station.url, null) }.getOrNull()
+                    if (np != null && (np.display.isNotBlank() || !np.artworkUrl.isNullOrBlank())) {
+                        withContext(Dispatchers.Main) {
+                            _state.update { st ->
+                                st.copy(radioRowMetadata = st.radioRowMetadata + (station.id to np))
+                            }
+                        }
+                    }
+                }
+            } finally {
+                pendingRadioRowLookups.remove(station.id)
+            }
+        }
+    }
+
     // --- Real Online Personalized Discovery Feeds ---
 
     fun loadDiscoveryFeed(providerId: String, forceRefresh: Boolean = false) {
@@ -2779,10 +2880,25 @@ class PlayerController(
         }
         _state.update { it.copy(discoveryLoadingProvider = providerId) }
         scope.launch(Dispatchers.IO) {
-            val feed = runCatching {
+            if (normProv == "spotify" && _state.value.spotifyConnected) {
+                ensureSpotifyWebTokens(forceRefresh = forceRefresh && !hasFreshSpotifyWebTokens())
+            }
+            var feed = runCatching {
                 core.discoveryFetch(provider = normProv, forceRefresh = forceRefresh)
             }.getOrElse { err ->
                 DiscoveryFeed(normProv, "", emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), err.message ?: "Discovery unavailable")
+            }
+            // If Spotify tokens were missing/expired/rejected, mint via WebView and retry once immediately!
+            if (normProv == "spotify" && _state.value.spotifyConnected &&
+                (feed.error?.contains("SPOTIFY_NEEDS_WEB_SESSION") == true || (feed.mixes.isEmpty() && feed.quickPicks.isEmpty()))
+            ) {
+                if (ensureSpotifyWebTokens(forceRefresh = true)) {
+                    feed = runCatching {
+                        core.discoveryFetch(provider = normProv, forceRefresh = true)
+                    }.getOrDefault(feed)
+                } else if (feed.error?.startsWith("SPOTIFY_NEEDS_WEB_SESSION") == true) {
+                    feed = feed.copy(error = "Could not refresh Spotify Web Player session — re-paste your sp_dc cookie in Accounts.")
+                }
             }
             withContext(Dispatchers.Main) {
                 _state.update { st ->
@@ -2879,6 +2995,10 @@ class PlayerController(
             return
         }
         motionCoverJob = scope.launch(Dispatchers.IO) {
+            val wantsSpotify = st.spotifyConnected && "spotify" in st.motionCoverSources
+            if (wantsSpotify && !hasFreshSpotifyWebTokens()) {
+                ensureSpotifyWebTokens(forceRefresh = false)
+            }
             val res = runCatching {
                 core.motionCoverResolve(title = track.title, artist = track.artist, album = track.album)
             }.getOrNull()
@@ -3412,9 +3532,14 @@ class PlayerController(
             uriLower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
             else -> null
         }
+        val mediaUri = if (track.uri.startsWith("/")) {
+            Uri.fromFile(File(track.uri))
+        } else {
+            Uri.parse(track.uri)
+        }
         return MediaItem.Builder()
             .setMediaId(track.id)
-            .setUri(track.uri)
+            .setUri(mediaUri)
             .apply { if (mimeHint != null) setMimeType(mimeHint) }
             .setMediaMetadata(metadata)
             .build()

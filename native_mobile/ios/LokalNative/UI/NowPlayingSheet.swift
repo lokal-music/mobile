@@ -228,7 +228,7 @@ private struct AirPlayRoutePickerView: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-private struct MotionCoverAVPlayerView: UIViewRepresentable {
+struct MotionCoverAVPlayerView: UIViewRepresentable {
     let urlString: String
     let isPlaying: Bool
 
@@ -1767,6 +1767,7 @@ struct NowPlayingSheet: View {
                     }
                     Section("Source") {
                         ForEach([
+                            ("local", "Local (Embedded / Sidecar)"),
                             ("auto", "Automatic (All 8 sources)"),
                             ("binilyrics", "BiniLyrics"),
                             ("betterlyrics", "BetterLyrics"),
@@ -1784,7 +1785,7 @@ struct NowPlayingSheet: View {
                                 HStack {
                                     Text(label)
                                     Spacer()
-                                    if app.lyricsProviderOverride == pid {
+                                    if app.lyricsProviderOverride == pid || (pid == "local" && (app.lyricsDocument?.provider.lowercased().hasPrefix("local") ?? false)) {
                                         Image(systemName: "checkmark.circle.fill").foregroundColor(accent)
                                     }
                                 }

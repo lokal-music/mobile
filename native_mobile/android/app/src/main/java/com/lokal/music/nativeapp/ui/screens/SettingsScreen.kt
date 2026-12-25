@@ -51,8 +51,10 @@ import java.net.URL
 import org.json.JSONObject
 import com.lokal.music.nativeapp.audio.LokalUiState
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.core.AppUpdater
 import com.lokal.music.nativeapp.core.LokalCoreBridge
 import com.lokal.music.nativeapp.core.LokalDiagnostics
+import com.lokal.music.nativeapp.core.UpdateFlowState
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
@@ -902,10 +904,7 @@ fun SettingsScreen(
                                 val aboutScope = rememberCoroutineScope()
                                 var hasCrash by remember { mutableStateOf(LokalDiagnostics.hasCrashReport(aboutContext)) }
                                 var exportingLogs by remember { mutableStateOf(false) }
-                                var checkingUpdate by remember { mutableStateOf(false) }
-                                var updateStatus by remember { mutableStateOf<String?>(null) }
-                                var updateDownloadUrl by remember { mutableStateOf<String?>(null) }
-                                var updateVersionLabel by remember { mutableStateOf<String?>(null) }
+                                var updateState by remember { mutableStateOf<UpdateFlowState>(UpdateFlowState.Idle) }
 
                                 fun buildStateSummary(): String {
                                     val t = state.currentTrack
@@ -976,7 +975,7 @@ fun SettingsScreen(
                                         color = palette.textSecondary
                                     )
 
-                                    // App Updates Card (queries GitHub /releases/latest dynamically)
+                                    // App Updates Card (full in-app download + SHA-256 verify + FileProvider install)
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -991,92 +990,162 @@ fun SettingsScreen(
                                             Icon(Icons.Default.SystemUpdate, null, tint = palette.accent, modifier = Modifier.size(18.dp))
                                             Text("App Updates", fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                                         }
-                                        if (!updateStatus.isNullOrBlank()) {
-                                            Text(
-                                                updateStatus!!,
-                                                fontSize = LokalType.Small,
-                                                color = if (updateDownloadUrl != null) palette.accent else palette.textSecondary
-                                            )
+                                        when (val st = updateState) {
+                                            is UpdateFlowState.Idle -> {
+                                                Text(
+                                                    "Current: Native ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                                    fontSize = LokalType.Small,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                            is UpdateFlowState.Checking -> {
+                                                Text("Checking GitHub releases…", fontSize = LokalType.Small, color = palette.textSecondary)
+                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = palette.accent)
+                                            }
+                                            is UpdateFlowState.UpToDate -> {
+                                                Text(st.message, fontSize = LokalType.Small, color = palette.textSecondary)
+                                            }
+                                            is UpdateFlowState.Available -> {
+                                                Text(
+                                                    "Native ${st.release.version} (build ${st.release.versionCode}) is available",
+                                                    fontSize = LokalType.Small,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.accent
+                                                )
+                                                if (st.release.notes.isNotBlank()) {
+                                                    Text(
+                                                        st.release.notes.take(280),
+                                                        fontSize = LokalType.Caption,
+                                                        color = palette.textSecondary,
+                                                        maxLines = 4,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            is UpdateFlowState.Downloading -> {
+                                                val pct = if (st.progress >= 0f) "${(st.progress * 100).toInt()}%" else ""
+                                                val mb = if (st.totalMb > 0f) "%.1f / %.1f MB".format(st.downloadedMb, st.totalMb) else "%.1f MB".format(st.downloadedMb)
+                                                Text(
+                                                    "Downloading Native ${st.release.version}… $pct ($mb)",
+                                                    fontSize = LokalType.Small,
+                                                    color = palette.accent
+                                                )
+                                                if (st.progress >= 0f) {
+                                                    LinearProgressIndicator(
+                                                        progress = { st.progress },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        color = palette.accent
+                                                    )
+                                                } else {
+                                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = palette.accent)
+                                                }
+                                            }
+                                            is UpdateFlowState.Verifying -> {
+                                                Text("Verifying SHA-256 signature…", fontSize = LokalType.Small, color = palette.accent)
+                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = palette.accent)
+                                            }
+                                            is UpdateFlowState.NeedsPermission -> {
+                                                Text(
+                                                    "Allow Lokal to install app updates in Android settings, then tap Install.",
+                                                    fontSize = LokalType.Small,
+                                                    color = palette.accent
+                                                )
+                                            }
+                                            is UpdateFlowState.ReadyToInstall -> {
+                                                Text(
+                                                    "Native ${st.release.version} verified and ready to install.",
+                                                    fontSize = LokalType.Small,
+                                                    color = palette.accent,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            is UpdateFlowState.Error -> {
+                                                Text(st.message, fontSize = LokalType.Small, color = MaterialTheme.colorScheme.error)
+                                            }
                                         }
+
+                                        fun startDownloadAndInstall(release: com.lokal.music.nativeapp.core.LokalUpdateRelease) {
+                                            updateState = UpdateFlowState.Downloading(release, 0f, 0f, 0f)
+                                            aboutScope.launch {
+                                                val dl = AppUpdater.downloadAndVerify(aboutContext, release) { frac, dlMb, totMb ->
+                                                    aboutScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                                        updateState = UpdateFlowState.Downloading(release, frac, dlMb, totMb)
+                                                    }
+                                                }
+                                                dl.onSuccess { file ->
+                                                    if (AppUpdater.launchInstaller(aboutContext, file)) {
+                                                        updateState = UpdateFlowState.ReadyToInstall(release, file)
+                                                    } else {
+                                                        updateState = UpdateFlowState.NeedsPermission(release, file)
+                                                    }
+                                                }.onFailure { err ->
+                                                    updateState = UpdateFlowState.Error(err.message ?: "Download failed")
+                                                }
+                                            }
+                                        }
+
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
+                                            val busy = updateState is UpdateFlowState.Checking ||
+                                                updateState is UpdateFlowState.Downloading ||
+                                                updateState is UpdateFlowState.Verifying
                                             Button(
                                                 onClick = {
-                                                    checkingUpdate = true
-                                                    updateStatus = "Checking latest release…"
-                                                    updateDownloadUrl = null
-                                                    updateVersionLabel = null
+                                                    updateState = UpdateFlowState.Checking
                                                     aboutScope.launch {
-                                                        val res = withContext(Dispatchers.IO) {
-                                                            runCatching {
-                                                                fun fetchJson(urlStr: String): JSONObject {
-                                                                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                                                                        connectTimeout = 10_000
-                                                                        readTimeout = 10_000
-                                                                        setRequestProperty("Accept", "application/vnd.github+json")
-                                                                        setRequestProperty("User-Agent", "Lokal-Native-Android")
-                                                                    }
-                                                                    return try {
-                                                                        if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-                                                                        JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                                                                    } finally {
-                                                                        conn.disconnect()
-                                                                    }
-                                                                }
-                                                                val rel = fetchJson("https://api.github.com/repos/lokal-music/mobile/releases/latest")
-                                                                val assets = rel.optJSONArray("assets") ?: error("No release assets")
-                                                                var metaUrl: String? = null
-                                                                val assetMap = mutableMapOf<String, String>()
-                                                                for (i in 0 until assets.length()) {
-                                                                    val a = assets.getJSONObject(i)
-                                                                    val name = a.optString("name")
-                                                                    val dl = a.optString("browser_download_url")
-                                                                    if (dl.startsWith("https://github.com/lokal-music/mobile/releases/download/")) {
-                                                                        assetMap[name] = dl
-                                                                        if (name == "full-metadata.json") metaUrl = dl
-                                                                    }
-                                                                }
-                                                                val meta = fetchJson(metaUrl ?: error("Update metadata missing"))
-                                                                val remoteCode = meta.optInt("versionCode", 0)
-                                                                val remoteVer = meta.optString("version", "")
-                                                                val apkUrl = assetMap["Lokal-$remoteVer-arm64.apk"]
-                                                                    ?: rel.optString("html_url", "https://github.com/lokal-music/mobile/releases/latest")
-                                                                Triple(remoteCode, remoteVer, apkUrl)
-                                                            }
-                                                        }
-                                                        checkingUpdate = false
-                                                        res.onSuccess { (remoteCode, remoteVer, apkUrl) ->
-                                                            if (remoteCode > BuildConfig.VERSION_CODE) {
-                                                                updateVersionLabel = remoteVer
-                                                                updateDownloadUrl = apkUrl
-                                                                updateStatus = "Update available: Native $remoteVer (build $remoteCode)"
+                                                        AppUpdater.checkForUpdate().onSuccess { rel ->
+                                                            updateState = if (rel != null) {
+                                                                UpdateFlowState.Available(rel)
                                                             } else {
-                                                                updateStatus = "Up to date (Native ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE})"
+                                                                UpdateFlowState.UpToDate("Up to date (Native ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE})")
                                                             }
                                                         }.onFailure { err ->
-                                                            updateStatus = "Update check failed: ${err.message ?: "offline"}"
+                                                            updateState = UpdateFlowState.Error("Update check failed: ${err.message ?: "offline"}")
                                                         }
                                                     }
                                                 },
-                                                enabled = !checkingUpdate,
+                                                enabled = !busy,
                                                 modifier = Modifier.weight(1f),
                                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
                                             ) {
-                                                Text(if (checkingUpdate) "Checking…" else "Check for Updates", maxLines = 1)
+                                                Text(if (updateState is UpdateFlowState.Checking) "Checking…" else "Check for Updates", maxLines = 1)
                                             }
-                                            if (updateDownloadUrl != null) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        runCatching {
-                                                            aboutContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateDownloadUrl)))
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    Text("Download ${updateVersionLabel ?: "APK"}", maxLines = 1)
+
+                                            when (val st = updateState) {
+                                                is UpdateFlowState.Available -> {
+                                                    OutlinedButton(
+                                                        onClick = { startDownloadAndInstall(st.release) },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text("Update to ${st.release.version}", maxLines = 1)
+                                                    }
                                                 }
+                                                is UpdateFlowState.NeedsPermission -> {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            if (AppUpdater.canInstallPackages(aboutContext)) {
+                                                                AppUpdater.launchInstaller(aboutContext, st.apkFile)
+                                                                updateState = UpdateFlowState.ReadyToInstall(st.release, st.apkFile)
+                                                            } else {
+                                                                AppUpdater.openInstallPermissionSettings(aboutContext)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text(if (AppUpdater.canInstallPackages(aboutContext)) "Install Now" else "Allow Install", maxLines = 1)
+                                                    }
+                                                }
+                                                is UpdateFlowState.ReadyToInstall -> {
+                                                    OutlinedButton(
+                                                        onClick = { AppUpdater.launchInstaller(aboutContext, st.apkFile) },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text("Install ${st.release.version}", maxLines = 1)
+                                                    }
+                                                }
+                                                else -> {}
                                             }
                                         }
                                     }

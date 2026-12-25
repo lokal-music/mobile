@@ -2812,25 +2812,68 @@ pub fn radio_now_playing(station_url: &str, icy_title: Option<&str>) -> Option<R
 
     let mut found: Option<RadioNowPlaying> = None;
 
-    // 1. Radio Nova infomaniak endpoints
-    if host.contains("nova") || path.to_ascii_lowercase().contains("nova") {
-        if let Ok(resp) = fast_radio_agent().get("https://www.nova.fr/radios-data/www.nova.fr/all.json").call() {
-            if let Ok(val) = resp.into_json::<Value>() {
-                if let Some(arr) = val.as_array() {
-                    for entry in arr {
-                        if let Some(ct) = entry.get("currentTrack") {
-                            let t = ct.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            let a = ct.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            if !t.is_empty() {
-                                let img = ct.get("image").and_then(|v| v.as_str()).filter(|s| s.starts_with("http")).map(|s| s.to_string());
-                                found = Some(RadioNowPlaying {
-                                    display: if !a.is_empty() { format!("{a} — {t}") } else { t.to_string() },
-                                    artist: a.to_string(),
-                                    title: t.to_string(),
-                                    artwork_url: img,
-                                });
-                                break;
-                            }
+    // 1. Radio Nova infomaniak endpoints (exact 1:1 Flutter _novaHosts channel mapping + shared 45s cache)
+    let nova_code = match host.as_str() {
+        "radionova.ice.infomaniak.ch" => Some("radio-nova"),
+        "nova-vnt.ice.infomaniak.ch" => Some("nova-classics"),
+        "nova-ln.ice.infomaniak.ch" => Some("nova-lanuit"),
+        "nova-dance.ice.infomaniak.ch" => Some("nova-danse"),
+        "nova-odn.ice.infomaniak.ch" => Some("nova-hip-hop"),
+        "nova-reggae.ice.infomaniak.ch" => Some("nova-reggae"),
+        "nova-soul.ice.infomaniak.ch" => Some("nova-soul"),
+        "nova-nouvo.ice.infomaniak.ch" => Some("nouvo-nova"),
+        "novalaplage.ice.infomaniak.ch" => Some("nova-la-plage"),
+        _ => None,
+    };
+    if let Some(code) = nova_code {
+        static NOVA_ALL_CACHE: OnceLock<Mutex<Option<(std::time::Instant, Value)>>> = OnceLock::new();
+        let nova_val: Option<Value> = {
+            let lock = NOVA_ALL_CACHE.get_or_init(|| Mutex::new(None));
+            let cached = lock.lock().clone();
+            if let Some((_ts, v)) = cached.filter(|(ts, _)| ts.elapsed() < Duration::from_secs(45)) {
+                Some(v)
+            } else {
+                let fetched = fast_radio_agent()
+                    .get("https://www.nova.fr/radios-data/www.nova.fr/all.json")
+                    .call()
+                    .ok()
+                    .and_then(|r| r.into_json::<Value>().ok());
+                if let Some(ref v) = fetched {
+                    *lock.lock() = Some((std::time::Instant::now(), v.clone()));
+                }
+                fetched
+            }
+        };
+        if let Some(val) = nova_val {
+            let entries: Option<&Vec<Value>> = val
+                .as_array()
+                .or_else(|| val.get("radios").and_then(|r| r.as_array()));
+            if let Some(arr) = entries {
+                for entry in arr {
+                    let entry_code = entry
+                        .pointer("/radio/code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !entry_code.eq_ignore_ascii_case(code) {
+                        continue;
+                    }
+                    if let Some(ct) = entry.get("currentTrack") {
+                        let t = ct.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let a = ct.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if !t.is_empty() {
+                            let img = ct
+                                .get("image")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| s.starts_with("http"))
+                                .map(|s| s.to_string())
+                                .or_else(|| if !a.is_empty() { lookup_itunes_song_cover(a, t) } else { None });
+                            found = Some(RadioNowPlaying {
+                                display: if !a.is_empty() { format!("{a} — {t}") } else { t.to_string() },
+                                artist: a.to_string(),
+                                title: t.to_string(),
+                                artwork_url: img,
+                            });
+                            break;
                         }
                     }
                 }

@@ -85,6 +85,16 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, DiscoveryFeed)>> {
     DISCOVERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub fn clear_provider_cache(provider: &str) {
+    let prov = provider.trim().to_ascii_lowercase();
+    let mut g = cache().lock();
+    if prov.is_empty() || prov == "all" {
+        g.clear();
+    } else {
+        g.remove(&format!("disc:{prov}"));
+    }
+}
+
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(7))
@@ -444,23 +454,53 @@ fn fetch_listenbrainz(db: &LibraryDb) -> DiscoveryFeed {
 
 // ========================= LAST.FM =========================
 
-fn lfm_get(params: &[(&str, &str)]) -> Result<Value, String> {
+fn lfm_value_list(v: Option<&Value>) -> Vec<&Value> {
+    match v {
+        Some(Value::Array(arr)) => arr.iter().collect(),
+        Some(obj @ Value::Object(_)) => vec![obj],
+        _ => Vec::new(),
+    }
+}
+
+fn lfm_get(params: &[(&str, &str)]) -> Result<Value, (i64, String)> {
     let qs: String = params
         .iter()
         .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
         .collect::<Vec<_>>()
         .join("&");
     let url = format!("https://ws.audioscrobbler.com/2.0/?{qs}&format=json");
-    http_agent()
-        .get(&url)
-        .call()
-        .map_err(|e| format!("Last.fm request failed: {e}"))?
-        .into_json()
-        .map_err(|e| format!("Invalid Last.fm JSON: {e}"))
+    let val: Value = match http_agent().get(&url).call() {
+        Ok(resp) => resp
+            .into_json()
+            .map_err(|e| (0, format!("Invalid Last.fm JSON: {e}")))?,
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            if let Ok(j) = serde_json::from_str::<Value>(&body) {
+                let err_code = j.get("error").and_then(|v| v.as_i64()).unwrap_or(code as i64);
+                let msg = j
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Last.fm rejected the request")
+                    .to_string();
+                return Err((err_code, msg));
+            }
+            return Err((code as i64, format!("Last.fm returned HTTP {code}")));
+        }
+        Err(e) => return Err((0, format!("Last.fm network error: {e}"))),
+    };
+    if let Some(err_code) = val.get("error").and_then(|v| v.as_i64()) {
+        let msg = val
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown Last.fm error")
+            .to_string();
+        return Err((err_code, msg));
+    }
+    Ok(val)
 }
 
 fn lfm_best_image(v: &Value) -> Option<String> {
-    let arr = v.get("image").and_then(|x| x.as_array())?;
+    let arr = lfm_value_list(v.get("image"));
     for size in ["extralarge", "large", "medium"] {
         if let Some(u) = arr
             .iter()
@@ -468,37 +508,96 @@ fn lfm_best_image(v: &Value) -> Option<String> {
             .and_then(|img| img.get("#text").and_then(|t| t.as_str()))
             .filter(|u| u.starts_with("http") && !u.contains("2a96cbd8b46e442fc41c2b86b821562f"))
         {
-            return Some(u.to_string());
+            return Some(u.replacen("http://", "https://", 1));
         }
     }
     None
 }
 
+fn lfm_top_with_fallback(method: &str, user: &str, api_key: &str, limit: &str, pointer: &str) -> Result<Value, (i64, String)> {
+    let mut last_ok: Option<Value> = None;
+    let mut last_err: Option<(i64, String)> = None;
+    for period in ["1month", "3month", "overall"] {
+        match lfm_get(&[("method", method), ("user", user), ("api_key", api_key), ("period", period), ("limit", limit)]) {
+            Ok(val) => {
+                if !lfm_value_list(val.pointer(pointer)).is_empty() {
+                    return Ok(val);
+                }
+                last_ok = Some(val);
+            }
+            Err(e) => {
+                // Stop cascading immediately on auth / pro / user-not-found errors
+                if matches!(e.0, 6 | 10 | 17 | 26 | 33 | 403) {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    if let Some(v) = last_ok {
+        Ok(v)
+    } else {
+        Err(last_err.unwrap_or((0, "Last.fm request failed".to_string())))
+    }
+}
+
 fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
     let user = db.get_setting("lastfm_username").ok().flatten().unwrap_or_default().trim().to_string();
     let api_key = db.get_setting("lastfm_api_key").ok().flatten().unwrap_or_default().trim().to_string();
+    let session_key = db.get_setting("lastfm_session_key").ok().flatten().unwrap_or_default().trim().to_string();
     if user.is_empty() || api_key.is_empty() {
-        return DiscoveryFeed::empty("lastfm", &user, Some("Connect Last.fm in Accounts to load scrobble discovery.".to_string()));
+        return DiscoveryFeed::empty("lastfm", &user, Some("Connect Last.fm in Accounts (with your API key & username) to load scrobble discovery.".to_string()));
     }
 
     let (recent_res, top_tracks_res, top_artists_res, top_albums_res) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| lfm_get(&[("method", "user.getRecentTracks"), ("user", &user), ("api_key", &api_key), ("limit", "100"), ("extended", "1")]));
-        let h2 = s.spawn(|| lfm_get(&[("method", "user.getTopTracks"), ("user", &user), ("api_key", &api_key), ("period", "1month"), ("limit", "40")]));
-        let h3 = s.spawn(|| lfm_get(&[("method", "user.getTopArtists"), ("user", &user), ("api_key", &api_key), ("period", "1month"), ("limit", "20")]));
-        let h4 = s.spawn(|| lfm_get(&[("method", "user.getTopAlbums"), ("user", &user), ("api_key", &api_key), ("period", "1month"), ("limit", "20")]));
+        let h1 = s.spawn(|| {
+            let mut params = vec![
+                ("method", "user.getRecentTracks"),
+                ("user", user.as_str()),
+                ("api_key", api_key.as_str()),
+                ("limit", "100"),
+                ("extended", "1"),
+            ];
+            if !session_key.is_empty() {
+                params.push(("sk", session_key.as_str()));
+            }
+            match lfm_get(&params) {
+                Ok(v) if !lfm_value_list(v.pointer("/recenttracks/track")).is_empty() => Ok(v),
+                other => {
+                    // Retry without extended=1 if empty or transient error
+                    if matches!(&other, Err((33 | 403 | 10 | 6, _))) {
+                        return other;
+                    }
+                    let mut basic = vec![
+                        ("method", "user.getRecentTracks"),
+                        ("user", user.as_str()),
+                        ("api_key", api_key.as_str()),
+                        ("limit", "100"),
+                    ];
+                    if !session_key.is_empty() {
+                        basic.push(("sk", session_key.as_str()));
+                    }
+                    lfm_get(&basic).or(other)
+                }
+            }
+        });
+        let h2 = s.spawn(|| lfm_top_with_fallback("user.getTopTracks", &user, &api_key, "40", "/toptracks/track"));
+        let h3 = s.spawn(|| lfm_top_with_fallback("user.getTopArtists", &user, &api_key, "20", "/topartists/artist"));
+        let h4 = s.spawn(|| lfm_top_with_fallback("user.getTopAlbums", &user, &api_key, "20", "/topalbums/album"));
         (
-            h1.join().unwrap_or_else(|_| Err("join".into())),
-            h2.join().unwrap_or_else(|_| Err("join".into())),
-            h3.join().unwrap_or_else(|_| Err("join".into())),
-            h4.join().unwrap_or_else(|_| Err("join".into())),
+            h1.join().unwrap_or_else(|_| Err((0, "join".into()))),
+            h2.join().unwrap_or_else(|_| Err((0, "join".into()))),
+            h3.join().unwrap_or_else(|_| Err((0, "join".into()))),
+            h4.join().unwrap_or_else(|_| Err((0, "join".into()))),
         )
     });
 
+    let mut api_errors: Vec<(i64, String)> = Vec::new();
     let mut heard_keys = HashSet::new();
     let mut quick_counts: HashMap<String, (usize, DiscoveryTrack)> = HashMap::new();
-    if let Ok(val) = recent_res {
-        if let Some(arr) = val.pointer("/recenttracks/track").and_then(|v| v.as_array()) {
-            for (idx, t) in arr.iter().enumerate() {
+    match recent_res {
+        Ok(val) => {
+            for (idx, t) in lfm_value_list(val.pointer("/recenttracks/track")).into_iter().enumerate() {
                 if t.pointer("/@attr/nowplaying").and_then(|v| v.as_str()) == Some("true") {
                     continue;
                 }
@@ -524,17 +623,18 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
                 e.0 += 1;
             }
         }
+        Err(e) => api_errors.push(e),
     }
     let mut quick_ranked: Vec<(usize, DiscoveryTrack)> = quick_counts.into_values().collect();
     quick_ranked.sort_by(|a, b| b.0.cmp(&a.0));
     let quick_picks: Vec<DiscoveryTrack> = quick_ranked.into_iter().take(12).map(|(_, t)| t).collect();
 
     let mut top_tracks = Vec::new();
-    if let Ok(val) = top_tracks_res {
-        if let Some(arr) = val.pointer("/toptracks/track").and_then(|v| v.as_array()) {
-            for (idx, t) in arr.iter().enumerate() {
+    match top_tracks_res {
+        Ok(val) => {
+            for (idx, t) in lfm_value_list(val.pointer("/toptracks/track")).into_iter().enumerate() {
                 let title = t.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let artist = t.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = t.pointer("/artist/name").or_else(|| t.pointer("/artist/#text")).and_then(|v| v.as_str()).unwrap_or("").trim();
                 if title.is_empty() || artist.is_empty() { continue; }
                 let dur = t.get("duration").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) * 1000;
                 top_tracks.push(DiscoveryTrack {
@@ -549,12 +649,13 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
                 });
             }
         }
+        Err(e) => api_errors.push(e),
     }
 
     let mut artists = Vec::new();
-    if let Ok(val) = top_artists_res {
-        if let Some(arr) = val.pointer("/topartists/artist").and_then(|v| v.as_array()) {
-            for a in arr {
+    match top_artists_res {
+        Ok(val) => {
+            for a in lfm_value_list(val.pointer("/topartists/artist")) {
                 let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
                 if name.is_empty() { continue; }
                 let plays = a.get("playcount").and_then(|v| v.as_str()).unwrap_or("0");
@@ -565,14 +666,15 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
                 });
             }
         }
+        Err(e) => api_errors.push(e),
     }
 
     let mut albums = Vec::new();
-    if let Ok(val) = top_albums_res {
-        if let Some(arr) = val.pointer("/topalbums/album").and_then(|v| v.as_array()) {
-            for al in arr {
+    match top_albums_res {
+        Ok(val) => {
+            for al in lfm_value_list(val.pointer("/topalbums/album")) {
                 let title = al.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let artist = al.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = al.pointer("/artist/name").or_else(|| al.pointer("/artist/#text")).and_then(|v| v.as_str()).unwrap_or("").trim();
                 if title.is_empty() { continue; }
                 albums.push(DiscoveryAlbum {
                     title: title.to_string(),
@@ -582,6 +684,7 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
                 });
             }
         }
+        Err(e) => api_errors.push(e),
     }
 
     // Fresh Finds via track.getSimilar on top 4 distinct-artist seeds
@@ -611,25 +714,23 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
             .collect();
         for h in handles {
             if let Ok(Ok(val)) = h.join() {
-                if let Some(arr) = val.pointer("/similartracks/track").and_then(|v| v.as_array()) {
-                    for (idx, tr) in arr.iter().enumerate() {
-                        let title = tr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        let artist = tr.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        if title.is_empty() || artist.is_empty() { continue; }
-                        let key = norm_key(artist, title);
-                        if !seen_fresh.insert(key) { continue; }
-                        fresh_finds.push(DiscoveryTrack {
-                            id: format!("lfm:sim:{idx}:{}", fresh_finds.len()),
-                            title: title.to_string(),
-                            artist: artist.to_string(),
-                            album: String::new(),
-                            duration_ms: 0,
-                            artwork_url: lfm_best_image(tr),
-                            video_id: None,
-                            source_provider: "lastfm".to_string(),
-                        });
-                        if fresh_finds.len() >= 25 { break; }
-                    }
+                for (idx, tr) in lfm_value_list(val.pointer("/similartracks/track")).into_iter().enumerate() {
+                    let title = tr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let artist = tr.pointer("/artist/name").or_else(|| tr.pointer("/artist/#text")).and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if title.is_empty() || artist.is_empty() { continue; }
+                    let key = norm_key(artist, title);
+                    if !seen_fresh.insert(key) { continue; }
+                    fresh_finds.push(DiscoveryTrack {
+                        id: format!("lfm:sim:{idx}:{}", fresh_finds.len()),
+                        title: title.to_string(),
+                        artist: artist.to_string(),
+                        album: String::new(),
+                        duration_ms: 0,
+                        artwork_url: lfm_best_image(tr),
+                        video_id: None,
+                        source_provider: "lastfm".to_string(),
+                    });
+                    if fresh_finds.len() >= 25 { break; }
                 }
             }
         }
@@ -640,7 +741,7 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
         mixes.push(DiscoveryShelf {
             id: "lfm_top_month".to_string(),
             title: "Last.fm Top Tracks".to_string(),
-            subtitle: format!("Most scrobbled by {user} this month"),
+            subtitle: format!("Most scrobbled by {user}"),
             artwork_url: top_tracks.iter().find_map(|t| t.artwork_url.clone()),
             tracks: top_tracks.into_iter().take(25).collect(),
         });
@@ -655,8 +756,25 @@ fn fetch_lastfm(db: &LibraryDb) -> DiscoveryFeed {
         });
     }
 
-    let err = if mixes.is_empty() && quick_picks.is_empty() && artists.is_empty() {
-        Some("No Last.fm scrobbles found for this account yet.".to_string())
+    let err = if mixes.is_empty() && quick_picks.is_empty() && artists.is_empty() && albums.is_empty() {
+        let pro_req = api_errors.iter().any(|(code, msg)| {
+            *code == 33 || msg.to_ascii_lowercase().contains("pro subscription") || (*code == 403 && msg.to_ascii_lowercase().contains("pro"))
+        });
+        if pro_req {
+            Some("Last.fm Discovery now requires a Last.fm Pro subscription on the API key owner's account (scrobbling remains free). Switch to ListenBrainz, YouTube Music, or Spotify for free Discovery.".to_string())
+        } else if let Some((code, msg)) = api_errors.first() {
+            if *code == 17 {
+                Some(format!("Last.fm listening history for {user} is set to private. Make recent tracks public in Last.fm Privacy settings or reconnect."))
+            } else if *code == 10 {
+                Some("Invalid Last.fm API key. Check your key in Settings → Accounts → Last.fm.".to_string())
+            } else if *code == 6 {
+                Some(format!("Last.fm user '{user}' was not found. Check your username in Accounts."))
+            } else {
+                Some(format!("Last.fm error: {msg}"))
+            }
+        } else {
+            Some(format!("No Last.fm scrobbles found for '{user}' yet."))
+        }
     } else {
         None
     };
@@ -1043,24 +1161,42 @@ fn fetch_spotify(
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let cached_valid = cached_tokens
+        .get("expiresAtMs")
+        .and_then(|v| v.as_i64())
+        .map(|exp| exp > now_ms + 60_000)
+        .unwrap_or(false);
 
     let access_token = access_token_arg
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
-        .or_else(|| cached_tokens.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .or_else(|| {
+            if cached_valid {
+                cached_tokens.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
         .or_else(|| spotify_mint_token_direct(&sp_dc))
         .unwrap_or_default();
     let client_token = client_token_arg
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
-        .or_else(|| cached_tokens.get("clientToken").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .or_else(|| {
+            if cached_valid {
+                cached_tokens.get("clientToken").and_then(|v| v.as_str()).map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
         .unwrap_or_default();
 
     if access_token.is_empty() {
         return DiscoveryFeed::empty(
             "spotify",
             &username,
-            Some("Refreshing Spotify session token — pull to refresh in a moment or re-paste your sp_dc cookie.".to_string()),
+            Some("SPOTIFY_NEEDS_WEB_SESSION: Refreshing Spotify Web Player session…".to_string()),
         );
     }
 

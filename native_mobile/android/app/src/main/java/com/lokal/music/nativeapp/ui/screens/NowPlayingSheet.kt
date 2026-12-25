@@ -1624,7 +1624,7 @@ private fun CompactVolumeBar(
 }
 
 @Composable
-private fun MotionCoverVideo(
+internal fun MotionCoverVideo(
     url: String,
     playing: Boolean,
     modifier: Modifier = Modifier
@@ -3107,8 +3107,14 @@ private fun LyricsStagePanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("Lyrics source", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                val providerDisplay = when {
+                    doc?.provider == "local:sidecar" -> "Local (Sidecar)"
+                    doc?.provider == "local:embedded" -> "Local (Embedded)"
+                    doc?.provider.isNullOrBlank() -> "Auto"
+                    else -> doc!!.provider
+                }
                 Text(
-                    "${doc?.provider ?: "Auto"} · $timingLabel",
+                    "$providerDisplay · $timingLabel",
                     fontSize = LokalType.Small,
                     color = palette.accent,
                     fontWeight = FontWeight.SemiBold
@@ -3129,6 +3135,7 @@ private fun LyricsStagePanel(
                 }
                 HorizontalDivider(color = palette.border)
                 listOf(
+                    "local" to "Local (Embedded / Sidecar)",
                     "auto" to "Automatic (All 8 sources)",
                     "binilyrics" to "BiniLyrics",
                     "betterlyrics" to "BetterLyrics",
@@ -3139,7 +3146,9 @@ private fun LyricsStagePanel(
                     "kugou" to "Kugou",
                     "lyricsovh" to "Lyrics.ovh"
                 ).forEach { (id, label) ->
-                    val selected = state.lyricsProviderOverride == id || (id != "auto" && doc?.provider.equals(id, ignoreCase = true))
+                    val selected = state.lyricsProviderOverride == id ||
+                        (id == "local" && doc?.provider?.startsWith("local", ignoreCase = true) == true) ||
+                        (id != "auto" && id != "local" && doc?.provider.equals(id, ignoreCase = true))
                     ListItem(
                         headlineContent = { Text(label, color = palette.textPrimary, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
                         trailingContent = { if (selected) Icon(Icons.Default.CheckCircle, null, tint = palette.accent) },

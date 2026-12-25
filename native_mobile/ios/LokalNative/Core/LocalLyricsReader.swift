@@ -2,13 +2,14 @@ import Foundation
 import AVFoundation
 
 /// Local lyrics loader for iOS matching Flutter's sidecar + embedded tag resolution order:
-/// 1. Sibling sidecar files (`.ttml`, `.elrc`, `.lrc`, `.txt`, `.xml`, `.LRC`, `.TXT`, `.XML`)
-/// 2. Embedded metadata via AVURLAsset.lyrics + lightweight FLAC VORBIS_COMMENT & ID3v2 USLT readers
+/// 1. Sibling sidecar files (`.ttml`, `.elrc`, `.lrc`, `.txt`, `.xml`, `.LRC`, `.TXT`, `.XML`) with UTF-8 / UTF-16LE / UTF-16BE / Latin1 BOM decoding
+/// 2. Embedded metadata via AVURLAsset.lyrics + full FLAC VORBIS_COMMENT, ID3v2.3/2.4 USLT/SYLT/TXXX (with UTF-16 BOM inheritance, unsync, Data Length Indicator), and MP4 head+tail `©lyr` readers
 enum LocalLyricsReader {
     private static let sidecarExts = ["ttml", "elrc", "lrc", "txt", "xml", "LRC", "TXT", "XML"]
     private static let vorbisKeys = [
         "LOKAL_LYRICS", "SYNCEDLYRICS", "SYNCED_LYRICS", "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED_LYRICS"
     ]
+    private static let maxScanBytes = 2 * 1024 * 1024
 
     static func readLocalLyrics(uri: String) -> (raw: String, provider: String)? {
         guard !uri.isEmpty, !uri.hasPrefix("http://"), !uri.hasPrefix("https://") else {
@@ -30,27 +31,45 @@ enum LocalLyricsReader {
             let candidate = dir.appendingPathComponent("\(base).\(ext)")
             if FileManager.default.fileExists(atPath: candidate.path),
                let data = try? Data(contentsOf: candidate),
-               let text = decodeText(data),
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return (text.trimmingCharacters(in: .whitespacesAndNewlines), "local:sidecar")
+               let text = decodeText(data) {
+                let clean = sanitize(text)
+                if !clean.isEmpty {
+                    return (clean, "local:sidecar")
+                }
             }
         }
 
         // 2. AVURLAsset native lyrics (works cleanly for M4A / MP3 / ALAC)
         let asset = AVURLAsset(url: fileUrl)
-        if let native = asset.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines), !native.isEmpty {
-            return (native, "local:embedded")
+        if let native = asset.lyrics {
+            let clean = sanitize(native)
+            if !clean.isEmpty {
+                return (extractLokalJson(clean) ?? clean, "local:embedded")
+            }
         }
 
-        // 3. Lightweight header read for FLAC VORBIS_COMMENT or ID3v2 USLT
+        // 3. Direct tag header/tail reader for FLAC, ID3v2, MP4 (head + tail moov), Ogg/Opus
         if let handle = try? FileHandle(forReadingFrom: fileUrl) {
-            let data = handle.readData(ofLength: 2 * 1024 * 1024)
-            try? handle.close()
-            if let flac = parseFlacVorbis(data) {
-                return (flac, "local:embedded")
+            defer { try? handle.close() }
+            let head = handle.readData(ofLength: maxScanBytes)
+            if let flac = parseFlacVorbis(head) {
+                return (sanitize(flac), "local:embedded")
             }
-            if let id3 = parseId3v2Uslt(data) {
-                return (id3, "local:embedded")
+            if let id3 = parseId3v2(head) {
+                return (sanitize(id3), "local:embedded")
+            }
+            if head.count > 12 && head[4] == 0x66 && head[5] == 0x74 && head[6] == 0x79 && head[7] == 0x70 {
+                if let mp4 = parseMp4Lyrics(head) {
+                    return (sanitize(mp4), "local:embedded")
+                }
+                let endOffset = handle.seekToEndOfFile()
+                if endOffset > UInt64(maxScanBytes) {
+                    handle.seek(toFileOffset: endOffset - UInt64(maxScanBytes))
+                    let tail = handle.readData(ofLength: maxScanBytes)
+                    if let mp4Tail = parseMp4Lyrics(tail) {
+                        return (sanitize(mp4Tail), "local:embedded")
+                    }
+                }
             }
         }
 
@@ -58,8 +77,43 @@ enum LocalLyricsReader {
     }
 
     private static func decodeText(_ data: Data) -> String? {
+        if data.count >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+            return String(data: data.dropFirst(3), encoding: .utf8)
+        }
+        if data.count >= 2 && data[0] == 0xFF && data[1] == 0xFE {
+            return String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+        }
+        if data.count >= 2 && data[0] == 0xFE && data[1] == 0xFF {
+            return String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+        }
         if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
         return String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func sanitize(_ raw: String) -> String {
+        var out = String()
+        out.reserveCapacity(raw.count)
+        for ch in raw {
+            if ch == "\u{FEFF}" || ch == "\0" { continue }
+            if ch == "\r\n" || ch == "\r" {
+                out.append("\n")
+            } else if ch == "\n" || ch == "\t" || (ch.unicodeScalars.first?.value ?? 0) >= 32 {
+                out.append(ch)
+            }
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func extractLokalJson(_ raw: String) -> String? {
+        guard raw.trimmingCharacters(in: .whitespaces).hasPrefix("{"),
+              let d = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        for key in ["ttml", "lrc", "syncedLyrics", "plainLyrics"] {
+            if let s = obj[key] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return s
+            }
+        }
+        return nil
     }
 
     private static func parseFlacVorbis(_ data: Data) -> String? {
@@ -113,7 +167,7 @@ enum LocalLyricsReader {
             guard entryLen >= 0 && pos + entryLen <= end else { break }
             let slice = data.subdata(in: pos..<(pos + entryLen))
             pos += entryLen
-            if let str = String(data: slice, encoding: .utf8), let eq = str.firstIndex(of: "=") {
+            if let str = decodeText(slice), let eq = str.firstIndex(of: "=") {
                 let key = String(str[..<eq]).uppercased()
                 if vorbisKeys.contains(key) {
                     let val = String(str[str.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -121,11 +175,8 @@ enum LocalLyricsReader {
                 }
             }
         }
-        if let rawJson = found["LOKAL_LYRICS"],
-           let jd = rawJson.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: jd) as? [String: Any] {
-            if let lrc = obj["lrc"] as? String, !lrc.isEmpty { return lrc }
-            if let ttml = obj["ttml"] as? String, !ttml.isEmpty { return ttml }
+        if let rawJson = found["LOKAL_LYRICS"], let hit = extractLokalJson(rawJson) {
+            return hit
         }
         for k in vorbisKeys {
             if let v = found[k], !v.isEmpty { return v }
@@ -133,45 +184,194 @@ enum LocalLyricsReader {
         return nil
     }
 
-    private static func parseId3v2Uslt(_ data: Data) -> String? {
+    private static func removeUnsync(_ data: Data) -> Data {
+        var out = Data()
+        out.reserveCapacity(data.count)
+        let bytes = [UInt8](data)
+        var i = 0
+        while i < bytes.count {
+            out.append(bytes[i])
+            if bytes[i] == 0xFF && i + 1 < bytes.count && bytes[i + 1] == 0x00 {
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return out
+    }
+
+    private static func decodeId3String(_ data: Data, enc: UInt8, fallbackUtf16: String.Encoding? = nil) -> String {
+        guard !data.isEmpty else { return "" }
+        switch enc {
+        case 0:
+            return String(data: data, encoding: .isoLatin1) ?? ""
+        case 1:
+            if data.count >= 2 && data[data.startIndex] == 0xFF && data[data.startIndex + 1] == 0xFE {
+                return String(data: data.dropFirst(2), encoding: .utf16LittleEndian) ?? ""
+            } else if data.count >= 2 && data[data.startIndex] == 0xFE && data[data.startIndex + 1] == 0xFF {
+                return String(data: data.dropFirst(2), encoding: .utf16BigEndian) ?? ""
+            } else {
+                return String(data: data, encoding: fallbackUtf16 ?? .utf16LittleEndian) ?? ""
+            }
+        case 2:
+            return String(data: data, encoding: .utf16BigEndian) ?? ""
+        case 3:
+            return String(data: data, encoding: .utf8) ?? ""
+        default:
+            return decodeText(data) ?? ""
+        }
+    }
+
+    private static func parseId3v2(_ data: Data) -> String? {
         guard data.count >= 10,
               data[0] == 0x49, data[1] == 0x44, data[2] == 0x33 else {
             return nil
         }
         let major = data[3]
-        let flags = data[5]
+        let tagFlags = data[5]
         let tagSize = syncsafeInt(data, 6)
-        let end = min(data.count, 10 + tagSize)
-        var pos = 10
-        if (flags & 0x40) != 0 && pos + 4 <= end {
-            pos += (major == 4) ? syncsafeInt(data, pos) : beInt(data, pos)
+        let rawEnd = min(data.count, 10 + tagSize)
+        let tagUnsync = (tagFlags & 0x80) != 0
+        let slice = data.subdata(in: 10..<rawEnd)
+        let body = (major == 3 && tagUnsync) ? removeUnsync(slice) : slice
+
+        var pos = 0
+        if (tagFlags & 0x40) != 0 && pos + 4 <= body.count {
+            pos += (major == 4) ? syncsafeInt(body, pos) : (4 + beInt(body, pos))
         }
-        while pos + 10 <= end {
-            if data[pos] == 0 { break }
-            let fid = String(data: data.subdata(in: pos..<(pos + 4)), encoding: .isoLatin1) ?? ""
-            let fsize = (major == 4) ? syncsafeInt(data, pos + 4) : beInt(data, pos + 4)
+        var usltBest: String? = nil
+        var syltBest: String? = nil
+        var txxxBest: String? = nil
+
+        while pos + 10 <= body.count {
+            if body[pos] == 0 { break }
+            let fid = String(data: body.subdata(in: pos..<(pos + 4)), encoding: .isoLatin1) ?? ""
+            let fsize = (major == 4) ? syncsafeInt(body, pos + 4) : beInt(body, pos + 4)
+            let fflags2 = body[pos + 9]
             pos += 10
-            guard fsize > 0 && pos + fsize <= end else { break }
-            if fid == "USLT" {
-                let enc = data[pos]
-                var bp = pos + 4
-                let termLen = (enc == 1 || enc == 2) ? 2 : 1
-                while bp + termLen <= pos + fsize {
-                    let isNull = termLen == 2 ? (data[bp] == 0 && data[bp + 1] == 0) : (data[bp] == 0)
-                    bp += termLen
-                    if isNull { break }
+            guard fsize > 0 && pos + fsize <= body.count else { break }
+
+            if fid == "USLT" || fid == "SYLT" || fid == "TXXX" {
+                var frame = body.subdata(in: pos..<(pos + fsize))
+                if major == 4 && (tagUnsync || (fflags2 & 0x02) != 0) {
+                    frame = removeUnsync(frame)
                 }
-                if bp < pos + fsize {
-                    let sub = data.subdata(in: bp..<(pos + fsize))
-                    let encoding: String.Encoding = enc == 3 ? .utf8 : (enc == 1 || enc == 2 ? .utf16 : .isoLatin1)
-                    if let txt = String(data: sub, encoding: encoding)?
-                        .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0"))),
-                       !txt.isEmpty {
-                        return txt
+                if major == 4 && (fflags2 & 0x01) != 0 && frame.count > 4 {
+                    frame = frame.subdata(in: 4..<frame.count)
+                }
+                if fid == "SYLT", let hit = parseSylt(frame), syltBest == nil {
+                    syltBest = hit
+                } else if fid == "USLT", let hit = parseUslt(frame) {
+                    if usltBest == nil || (hit.contains("[0") && !(usltBest?.contains("[0") ?? false)) {
+                        usltBest = hit
+                    }
+                } else if fid == "TXXX", let hit = parseTxxx(frame) {
+                    if txxxBest == nil || (hit.contains("[0") && !(txxxBest?.contains("[0") ?? false)) {
+                        txxxBest = hit
                     }
                 }
             }
             pos += fsize
+        }
+        return syltBest ?? usltBest ?? txxxBest
+    }
+
+    private static func parseUslt(_ frame: Data) -> String? {
+        guard frame.count > 5 else { return nil }
+        let enc = frame[0]
+        let termLen = (enc == 1 || enc == 2) ? 2 : 1
+        var p = 4
+        var descEndian: String.Encoding? = nil
+        if enc == 1 && p + 2 <= frame.count {
+            if frame[p] == 0xFF && frame[p + 1] == 0xFE { descEndian = .utf16LittleEndian }
+            else if frame[p] == 0xFE && frame[p + 1] == 0xFF { descEndian = .utf16BigEndian }
+        }
+        while p + termLen <= frame.count {
+            let isNull = termLen == 2 ? (frame[p] == 0 && frame[p + 1] == 0) : (frame[p] == 0)
+            p += termLen
+            if isNull { break }
+        }
+        guard p < frame.count else { return nil }
+        let txt = decodeId3String(frame.subdata(in: p..<frame.count), enc: enc, fallbackUtf16: descEndian)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return extractLokalJson(txt) ?? (txt.isEmpty ? nil : txt)
+    }
+
+    private static func parseTxxx(_ frame: Data) -> String? {
+        guard frame.count > 3 else { return nil }
+        let enc = frame[0]
+        let termLen = (enc == 1 || enc == 2) ? 2 : 1
+        var p = 1
+        let start = p
+        while p + termLen <= frame.count {
+            let isNull = termLen == 2 ? (frame[p] == 0 && frame[p + 1] == 0) : (frame[p] == 0)
+            if isNull { break }
+            p += termLen
+        }
+        let desc = decodeId3String(frame.subdata(in: start..<p), enc: enc).trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard vorbisKeys.contains(desc) else { return nil }
+        let valStart = p + termLen
+        guard valStart < frame.count else { return nil }
+        let val = decodeId3String(frame.subdata(in: valStart..<frame.count), enc: enc).trimmingCharacters(in: .whitespacesAndNewlines)
+        return extractLokalJson(val) ?? (val.isEmpty ? nil : val)
+    }
+
+    private static func parseSylt(_ frame: Data) -> String? {
+        guard frame.count > 8, frame[4] == 2 else { return nil }
+        let enc = frame[0]
+        let termLen = (enc == 1 || enc == 2) ? 2 : 1
+        var p = 6
+        while p + termLen <= frame.count {
+            let isNull = termLen == 2 ? (frame[p] == 0 && frame[p + 1] == 0) : (frame[p] == 0)
+            p += termLen
+            if isNull { break }
+        }
+        var lines: [String] = []
+        while p + termLen + 4 <= frame.count {
+            let ts = p
+            while p + termLen <= frame.count {
+                let isNull = termLen == 2 ? (frame[p] == 0 && frame[p + 1] == 0) : (frame[p] == 0)
+                if isNull { break }
+                p += termLen
+            }
+            let text = decodeId3String(frame.subdata(in: ts..<p), enc: enc)
+                .replacingOccurrences(of: "\r", with: "")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            p += termLen
+            guard p + 4 <= frame.count else { break }
+            let ms = UInt32(beInt(frame, p))
+            p += 4
+            if !text.isEmpty {
+                let mins = ms / 60_000
+                let secs = (ms % 60_000) / 1000
+                let cs = (ms % 1000) / 10
+                lines.append(String(format: "[%02d:%02d.%02d]%@", mins, secs, cs, text))
+            }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    private static func parseMp4Lyrics(_ data: Data) -> String? {
+        let bytes = [UInt8](data)
+        var i = 4
+        while i + 24 < bytes.count {
+            if bytes[i] == 0xA9 && bytes[i + 1] == 0x6C && bytes[i + 2] == 0x79 && bytes[i + 3] == 0x72 {
+                let dStart = i + 4
+                if dStart + 16 < bytes.count &&
+                    bytes[dStart + 4] == 0x64 && bytes[dStart + 5] == 0x61 &&
+                    bytes[dStart + 6] == 0x74 && bytes[dStart + 7] == 0x61 {
+                    let dLen = beInt(data, dStart)
+                    let pStart = dStart + 16
+                    let pLen = dLen - 16
+                    if pLen > 0 && pStart + pLen <= bytes.count,
+                       let txt = decodeText(data.subdata(in: pStart..<(pStart + pLen)))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !txt.isEmpty {
+                        return extractLokalJson(txt) ?? txt
+                    }
+                }
+            }
+            i += 1
         }
         return nil
     }

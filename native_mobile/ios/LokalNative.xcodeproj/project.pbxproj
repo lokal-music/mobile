@@ -32,6 +32,7 @@
 		AA0100230001000100010001 /* LocalLyricsReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200250001000100010001 /* LocalLyricsReader.swift */; };
 		AA0100240001000100010001 /* LyricBreakDotsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200260001000100010001 /* LyricBreakDotsView.swift */; };
 		AA0100250001000100010001 /* FlutterMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200270001000100010001 /* FlutterMigration.swift */; };
+		AA0100260001000100010001 /* LokalSpotifySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0200280001000100010001 /* LokalSpotifySession.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +64,7 @@
 		AA0200250001000100010001 /* LocalLyricsReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalLyricsReader.swift; sourceTree = "<group>"; };
 		AA0200260001000100010001 /* LyricBreakDotsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricBreakDotsView.swift; sourceTree = "<group>"; };
 		AA0200270001000100010001 /* FlutterMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlutterMigration.swift; sourceTree = "<group>"; };
+		AA0200280001000100010001 /* LokalSpotifySession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LokalSpotifySession.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -108,6 +110,7 @@
 				AA0200240001000100010001 /* DiagnosticsLogger.swift */,
 				AA0200250001000100010001 /* LocalLyricsReader.swift */,
 				AA0200270001000100010001 /* FlutterMigration.swift */,
+				AA0200280001000100010001 /* LokalSpotifySession.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -251,6 +254,7 @@
 				AA0100230001000100010001 /* LocalLyricsReader.swift in Sources */,
 				AA0100240001000100010001 /* LyricBreakDotsView.swift in Sources */,
 				AA0100250001000100010001 /* FlutterMigration.swift in Sources */,
+				AA0100260001000100010001 /* LokalSpotifySession.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -300,7 +304,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 422;
+				CURRENT_PROJECT_VERSION = 423;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -316,7 +320,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/LokalNative/Libraries",
 				);
-				MARKETING_VERSION = 10.0.1;
+				MARKETING_VERSION = 10.0.2;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-llokal_mobile_core",
@@ -353,7 +357,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 422;
+				CURRENT_PROJECT_VERSION = 423;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -369,7 +373,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/LokalNative/Libraries",
 				);
-				MARKETING_VERSION = 10.0.1;
+				MARKETING_VERSION = 10.0.2;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-llokal_mobile_core",

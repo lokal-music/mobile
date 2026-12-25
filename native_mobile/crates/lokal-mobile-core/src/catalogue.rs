@@ -288,10 +288,25 @@ pub fn parse_apple_artist_visuals(html: &str) -> Option<AppleArtistVisuals> {
     } else {
         1.0
     };
-    let video_art = dict(header.get("videoArtwork"));
-    let motion_url = video_art
-        .and_then(|v| v.get("motionArtistSquare1x1"))
-        .and_then(|s| safe_https(s.get("video")));
+    let video_art = dict(header.get("videoArtwork"))
+        .or_else(|| header.get("videoArtwork").and_then(|v| v.as_object()))
+        .or_else(|| dict(header.get("editorialVideo")))
+        .or_else(|| header.get("editorialVideo").and_then(|v| v.as_object()));
+    let motion_url = video_art.and_then(|v| {
+        for key in [
+            "motionArtistSquare1x1",
+            "motionArtistWide16x9",
+            "motionArtistFullscreen16x9",
+            "motionArtistTall",
+            "motionDetailSquare",
+            "motionSquareVideo1x1",
+        ] {
+            if let Some(u) = v.get(key).and_then(|s| safe_https(s.get("video"))) {
+                return Some(u);
+            }
+        }
+        v.values().find_map(|s| safe_https(s.get("video")))
+    });
 
     if hero_url.is_none() && logo_url.is_none() {
         return None;

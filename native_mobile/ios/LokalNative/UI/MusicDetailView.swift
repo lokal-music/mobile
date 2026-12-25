@@ -210,7 +210,7 @@ struct MusicDetailView: View {
             ZStack(alignment: .top) {
                 bg.ignoresSafeArea()
 
-                // Stationary full-bleed hero artwork
+                // Stationary full-bleed hero artwork (+ Apple Music artist motion video when available)
                 ZStack {
                     if let h = heroUrl, let url = URL(string: h) {
                         AsyncImage(url: url) { phase in
@@ -222,6 +222,12 @@ struct MusicDetailView: View {
                         .clipped()
                     } else {
                         LinearGradient(colors: [app.accentTheme.elevatedColor, bg], startPoint: .top, endPoint: .bottom)
+                    }
+                    if isArtist, onlineEnabled, app.motionCoversEnabled,
+                       let motion = artistPage?.motionUrl, !motion.isEmpty {
+                        MotionCoverAVPlayerView(urlString: motion, isPlaying: true)
+                            .frame(width: geo.size.width, height: heroH)
+                            .clipped()
                     }
                     LinearGradient(
                         stops: [

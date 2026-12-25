@@ -132,6 +132,7 @@ final class AppState: ObservableObject {
     @Published var httpAddons: [HttpAddon] = []
     @Published var networkServers: [NetworkServer] = []
     @Published var radioStations: [RadioStation] = []
+    @Published var radioRowMetadata: [String: RadioNowPlaying] = [:]
     @Published var radioFavorites: [RadioStation] = []
     @Published var radioCountryCode: String = ""
     @Published var radioTag: String = ""
@@ -652,24 +653,110 @@ final class AppState: ObservableObject {
         if let cur = currentTrack { resolveMotionCover(for: cur) }
     }
 
+    private var spotifyMinting = false
+    private var lastSpotifyMintFail: Date? = nil
+    private var pendingRadioRows: Set<String> = []
+    private let radioRowQueue = DispatchQueue(label: "app.lokal.radioRowMeta", qos: .utility)
+
+    private func hasFreshSpotifyWebTokens() -> Bool {
+        guard let raw = core.getSetting("spotify_web_tokens_v1"),
+              let d = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let tok = obj["accessToken"] as? String, !tok.isEmpty,
+              let exp = (obj["expiresAtMs"] as? NSNumber)?.doubleValue else { return false }
+        return exp > (Date().timeIntervalSince1970 * 1000.0 + 60_000.0)
+    }
+
+    func ensureSpotifyWebTokens(forceRefresh: Bool = false, completion: @escaping (Bool) -> Void) {
+        bgQueue.async { [weak self] in
+            guard let self else { completion(false); return }
+            guard let cookie = self.core.getSetting("spotify_cookie")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !cookie.isEmpty else {
+                completion(false)
+                return
+            }
+            if !forceRefresh && self.hasFreshSpotifyWebTokens() {
+                completion(true)
+                return
+            }
+            DispatchQueue.main.async {
+                if self.spotifyMinting {
+                    completion(false)
+                    return
+                }
+                if !forceRefresh, let fail = self.lastSpotifyMintFail, Date().timeIntervalSince(fail) < 45 {
+                    completion(false)
+                    return
+                }
+                self.spotifyMinting = true
+                LokalSpotifySession.shared.mintTokens(rawSpDc: cookie) { [weak self] jsonStr in
+                    guard let self else { completion(false); return }
+                    self.spotifyMinting = false
+                    if let jsonStr, !jsonStr.isEmpty {
+                        self.lastSpotifyMintFail = nil
+                        self.bgQueue.async {
+                            _ = self.core.dispatchRaw(op: "set_setting", payload: ["key": "spotify_web_tokens_v1", "value": jsonStr])
+                            completion(true)
+                        }
+                    } else {
+                        self.lastSpotifyMintFail = Date()
+                        completion(false)
+                    }
+                }
+            }
+        }
+    }
+
+    func loadRadioRowMetadata(for station: RadioStation) {
+        guard !station.url.isEmpty, radioRowMetadata[station.id] == nil, !pendingRadioRows.contains(station.id) else { return }
+        pendingRadioRows.insert(station.id)
+        let stId = station.id
+        let url = station.url
+        radioRowQueue.async { [weak self] in
+            guard let self else { return }
+            let np = self.core.dispatchDecode(op: "radio_now_playing", payload: ["url": url], as: RadioNowPlaying.self)
+            DispatchQueue.main.async {
+                self.pendingRadioRows.remove(stId)
+                if let np, (!np.display.isEmpty || !(np.artworkUrl ?? "").isEmpty) {
+                    self.radioRowMetadata[stId] = np
+                }
+            }
+        }
+    }
+
     func resolveMotionCover(for track: Track) {
         guard motionCoversEnabled, !track.id.hasPrefix("radio:") else {
             activeMotionCover = nil
             return
         }
         let expectedId = track.id
-        bgQueue.async { [weak self] in
+        let wantsSpotify = accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
+        let runResolve = { [weak self] in
             guard let self else { return }
-            let res = self.core.dispatchDecode(
-                op: "motion_cover_resolve",
-                payload: ["title": track.title, "artist": track.artist, "album": track.album],
-                as: MotionCoverResult.self
-            )
-            DispatchQueue.main.async {
-                if self.currentTrack?.id == expectedId {
-                    self.activeMotionCover = res
+            self.bgQueue.async {
+                let res = self.core.dispatchDecode(
+                    op: "motion_cover_resolve",
+                    payload: ["title": track.title, "artist": track.artist, "album": track.album],
+                    as: MotionCoverResult.self
+                )
+                DispatchQueue.main.async {
+                    if self.currentTrack?.id == expectedId {
+                        self.activeMotionCover = res
+                    }
                 }
             }
+        }
+        if wantsSpotify {
+            bgQueue.async { [weak self] in
+                guard let self else { return }
+                if !self.hasFreshSpotifyWebTokens() {
+                    self.ensureSpotifyWebTokens(forceRefresh: false) { _ in runResolve() }
+                } else {
+                    runResolve()
+                }
+            }
+        } else {
+            runResolve()
         }
     }
 
@@ -737,19 +824,64 @@ final class AppState: ObservableObject {
         }()
         if !forceRefresh, let existing = discoveryFeeds[key], existing.error == nil { return }
         discoveryLoadingProvider = key
-        bgQueue.async { [weak self] in
+        let performFetch: (Bool, Bool) -> Void = { [weak self] force, allowRetryMint in
             guard let self else { return }
-            let feed = self.core.dispatchDecode(
-                op: "discovery_fetch",
-                payload: ["provider": rustProv, "force_refresh": forceRefresh],
-                as: DiscoveryFeed.self
-            ) ?? DiscoveryFeed(provider: rustProv, username: "", mixes: [], freshFinds: [], quickPicks: [], artists: [], albums: [], error: "Discovery unavailable")
-            DispatchQueue.main.async {
-                self.discoveryFeeds[key] = feed
-                if self.discoveryLoadingProvider == key {
-                    self.discoveryLoadingProvider = nil
+            self.bgQueue.async {
+                let feed = self.core.dispatchDecode(
+                    op: "discovery_fetch",
+                    payload: ["provider": rustProv, "force_refresh": force],
+                    as: DiscoveryFeed.self
+                ) ?? DiscoveryFeed(provider: rustProv, username: "", mixes: [], freshFinds: [], quickPicks: [], artists: [], albums: [], error: "Discovery unavailable")
+                let needsMint = rustProv == "spotify" && allowRetryMint && self.accountsStatus.spotifyConnected &&
+                    ((feed.error?.contains("SPOTIFY_NEEDS_WEB_SESSION") == true) || (feed.mixes.isEmpty && feed.quickPicks.isEmpty))
+                if needsMint {
+                    self.ensureSpotifyWebTokens(forceRefresh: true) { ok in
+                        if ok {
+                            self.bgQueue.async {
+                                let retried = self.core.dispatchDecode(
+                                    op: "discovery_fetch",
+                                    payload: ["provider": rustProv, "force_refresh": true],
+                                    as: DiscoveryFeed.self
+                                ) ?? feed
+                                DispatchQueue.main.async {
+                                    self.discoveryFeeds[key] = retried
+                                    if self.discoveryLoadingProvider == key { self.discoveryLoadingProvider = nil }
+                                }
+                            }
+                        } else {
+                            let cleanFeed = DiscoveryFeed(
+                                provider: feed.provider, username: feed.username,
+                                mixes: feed.mixes, freshFinds: feed.freshFinds, quickPicks: feed.quickPicks,
+                                artists: feed.artists, albums: feed.albums,
+                                error: "Could not refresh Spotify Web Player session — re-paste your sp_dc cookie in Accounts."
+                            )
+                            DispatchQueue.main.async {
+                                self.discoveryFeeds[key] = cleanFeed
+                                if self.discoveryLoadingProvider == key { self.discoveryLoadingProvider = nil }
+                            }
+                        }
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.discoveryFeeds[key] = feed
+                    if self.discoveryLoadingProvider == key {
+                        self.discoveryLoadingProvider = nil
+                    }
                 }
             }
+        }
+        if rustProv == "spotify" && accountsStatus.spotifyConnected {
+            bgQueue.async { [weak self] in
+                guard let self else { return }
+                if !self.hasFreshSpotifyWebTokens() {
+                    self.ensureSpotifyWebTokens(forceRefresh: forceRefresh) { _ in performFetch(forceRefresh, false) }
+                } else {
+                    performFetch(forceRefresh, true)
+                }
+            }
+        } else {
+            performFetch(forceRefresh, false)
         }
     }
 
@@ -976,7 +1108,7 @@ final class AppState: ObservableObject {
 
     func previousTrack() {
         guard !queue.isEmpty else { return }
-        if positionMs > 3000 {
+        if positionMs >= 10_000 {
             seek(to: 0)
             return
         }
@@ -1222,9 +1354,10 @@ final class AppState: ObservableObject {
         lyricsLoading = true
         lyricsDocument = nil
         activeLyricLineIndex = nil
+        lyricsProviderOverride = "auto"
         bgQueue.async { [weak self] in
             guard let self else { return }
-            // 1. Check local sidecar & embedded tags FIRST (matching Flutter priority order).
+            // 1. Check local sidecar & embedded tags FIRST (1:1 Flutter priority: local lyrics always win on auto-load).
             var localDoc: LyricsDocument? = nil
             if let local = LocalLyricsReader.readLocalLyrics(uri: track.uri) {
                 if let parsed = self.core.dispatchDecode(
@@ -1235,7 +1368,15 @@ final class AppState: ObservableObject {
                     localDoc = parsed
                 }
             }
-            let localRank = self.lyricsSyncRank(localDoc)
+            if let localDoc, !forceNetwork {
+                DispatchQueue.main.async {
+                    guard self.currentTrack?.id == expectedTrackId else { return }
+                    self.lyricsLoading = false
+                    self.lyricsDocument = localDoc
+                    self.lyricsProviderOverride = "local"
+                }
+                return
+            }
             if let localDoc {
                 DispatchQueue.main.async {
                     guard self.currentTrack?.id == expectedTrackId else { return }
@@ -1243,9 +1384,7 @@ final class AppState: ObservableObject {
                 }
             }
 
-            // 2. Fetch online only if allowed AND local isn't already word-synced (unless user forces refresh).
-            let shouldFetchOnline = allowNet && (forceNetwork || localRank < 3)
-            if !shouldFetchOnline {
+            if !allowNet {
                 DispatchQueue.main.async {
                     guard self.currentTrack?.id == expectedTrackId else { return }
                     self.lyricsLoading = false
@@ -1261,17 +1400,7 @@ final class AppState: ObservableObject {
             ]
             if track.durationMs > 0 { payload["duration_sec"] = Int(track.durationMs / 1000) }
             let onlineDoc = self.core.dispatchDecode(op: "fetch_lyrics", payload: payload, as: LyricsDocument.self)
-            let onlineRank = self.lyricsSyncRank(onlineDoc)
-            let bestDoc: LyricsDocument?
-            if localDoc == nil {
-                bestDoc = onlineDoc
-            } else if onlineDoc == nil {
-                bestDoc = localDoc
-            } else if onlineRank > localRank || (forceNetwork && onlineRank >= localRank) {
-                bestDoc = onlineDoc
-            } else {
-                bestDoc = localDoc
-            }
+            let bestDoc = onlineDoc ?? localDoc
             DispatchQueue.main.async {
                 guard self.currentTrack?.id == expectedTrackId else { return }
                 self.lyricsLoading = false
@@ -1285,6 +1414,23 @@ final class AppState: ObservableObject {
         lyricsProviderOverride = provider
         bgQueue.async { [weak self] in
             guard let self else { return }
+            if provider.lowercased() == "local" || provider.lowercased().hasPrefix("local:") {
+                var localDoc: LyricsDocument? = nil
+                if let local = LocalLyricsReader.readLocalLyrics(uri: track.uri) {
+                    if let parsed = self.core.dispatchDecode(
+                        op: "parse_lyrics",
+                        payload: ["raw": local.raw, "provider": local.provider],
+                        as: LyricsDocument.self
+                    ), (!parsed.lines.isEmpty || !parsed.plainText.isEmpty) {
+                        localDoc = parsed
+                    }
+                }
+                DispatchQueue.main.async {
+                    self.lyricsLoading = false
+                    if let localDoc { self.lyricsDocument = localDoc }
+                }
+                return
+            }
             var payload: [String: Any] = [
                 "artist": track.artist,
                 "title": track.title,
@@ -1896,7 +2042,17 @@ final class AppState: ObservableObject {
             let acc = self.core.dispatchDecode(op: "accounts_status", as: AccountsStatus.self) ?? .empty
             DispatchQueue.main.async {
                 self.accountsStatus = acc
-                if res.ok { completion(.success(())) }
+                if res.ok {
+                    completion(.success(()))
+                    self.ensureSpotifyWebTokens(forceRefresh: true) { ok in
+                        if ok {
+                            DispatchQueue.main.async {
+                                self.loadDiscoveryFeed(provider: "spotify", forceRefresh: true)
+                                if let cur = self.currentTrack { self.resolveMotionCover(for: cur) }
+                            }
+                        }
+                    }
+                }
                 else { completion(.failure(Self.simpleError(res.error ?? "Failed to save Spotify session"))) }
             }
         }

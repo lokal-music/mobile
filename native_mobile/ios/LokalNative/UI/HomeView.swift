@@ -793,10 +793,27 @@ struct HomeView: View {
                 ForEach(stations) { st in
                     let isFav = app.radioFavorites.contains(where: { $0.id == st.id || $0.url == st.url })
                     let isActive = app.currentTrack?.id == "radio:\(st.id)"
+                    let liveMeta = app.radioRowMetadata[st.id]
+                    let rowArt = (liveMeta?.artworkUrl?.isEmpty == false) ? liveMeta?.artworkUrl : st.favicon
+                    let hasLiveArt = (liveMeta?.artworkUrl?.isEmpty == false)
                     HStack(spacing: 12) {
-                        TrackArtworkView(urlString: st.favicon, size: 42, cornerRadius: 10, accent: accent, seed: st.name)
+                        ZStack(alignment: .bottomTrailing) {
+                            TrackArtworkView(urlString: rowArt, size: 44, cornerRadius: 10, accent: accent, seed: liveMeta?.title.isEmpty == false ? liveMeta!.title : st.name)
+                            if hasLiveArt, let fav = st.favicon, !fav.isEmpty {
+                                TrackArtworkView(urlString: fav, size: 16, cornerRadius: 4, accent: accent, seed: st.name)
+                                    .padding(1.5)
+                                    .background(Color.black.opacity(0.72))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(st.name).font(.system(size: 14, weight: .semibold)).foregroundColor(isActive ? accent : .white).lineLimit(1)
+                            if let disp = liveMeta?.display, !disp.isEmpty {
+                                Text(disp)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(accent.opacity(0.92))
+                                    .lineLimit(1)
+                            }
                             Text(st.isLossless ? "LOSSLESS · \(st.codec)" : "\(st.codec) · \(st.bitrateKbps) kbps")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(st.isLossless ? .cyan : .gray)
@@ -810,6 +827,7 @@ struct HomeView: View {
                     }
                     .padding(10)
                     .obsidianCard(cornerRadius: 14, fill: cardFill)
+                    .onAppear { app.loadRadioRowMetadata(for: st) }
                     .onTapGesture { app.playRadioStation(st) }
                 }
                 if radioMode != 1 && app.radioHasMore {

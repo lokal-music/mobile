@@ -490,8 +490,18 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
     }
 }
 
+fn sanitize_lyrics_input(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim_start_matches('\u{FEFF}')
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || (c >= ' ' && c != '\u{007F}'))
+        .collect();
+    cleaned.trim().to_string()
+}
+
 pub fn parse_auto(raw: &str, provider: &str) -> LyricsDocument {
-    let trimmed = raw.trim();
+    let cleaned = sanitize_lyrics_input(raw);
+    let trimmed = cleaned.as_str();
     if trimmed.contains("<tt") || (trimmed.contains("<p ") && trimmed.contains("</p>")) {
         parse_ttml(trimmed, provider)
     } else {

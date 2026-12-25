@@ -63,6 +63,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lokal.music.nativeapp.audio.PlayerController
+import com.lokal.music.nativeapp.core.AppUpdater
+import com.lokal.music.nativeapp.core.LokalUpdateRelease
+import com.lokal.music.nativeapp.core.UpdateFlowState
 import com.lokal.music.nativeapp.model.DetailDestination
 import com.lokal.music.nativeapp.model.HomeMode
 import com.lokal.music.nativeapp.model.LayoutMode
@@ -102,6 +105,7 @@ class MainActivity : ComponentActivity() {
         }
         val app = application as LokalNativeApplication
         controller = PlayerController(applicationContext, app.core)
+        controller.attachActivity(this)
 
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
@@ -165,6 +169,17 @@ private fun LokalNativeRoot(controller: PlayerController) {
     var detailStack by remember { mutableStateOf<List<DetailDestination>>(emptyList()) }
     var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
     var initialPlayerPanel by remember { mutableStateOf<String?>(null) }
+    var startupUpdateState by remember { mutableStateOf<UpdateFlowState?>(null) }
+    val updateScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(2500L)
+        AppUpdater.checkForUpdate().onSuccess { rel ->
+            if (rel != null) {
+                startupUpdateState = UpdateFlowState.Available(rel)
+            }
+        }
+    }
 
     fun pushDetail(dest: DetailDestination) {
         detailStack = detailStack + dest
@@ -673,5 +688,133 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 }
             }
         }
+    }
+
+    // Automatic In-App Update Dialog (download + SHA-256 verify + FileProvider install)
+    startupUpdateState?.let { st ->
+        fun beginUpdate(rel: LokalUpdateRelease) {
+            startupUpdateState = UpdateFlowState.Downloading(rel, 0f, 0f, 0f)
+            updateScope.launch {
+                val res = AppUpdater.downloadAndVerify(context, rel) { frac, dlMb, totMb ->
+                    updateScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                        startupUpdateState = UpdateFlowState.Downloading(rel, frac, dlMb, totMb)
+                    }
+                }
+                res.onSuccess { apk ->
+                    startupUpdateState = if (AppUpdater.launchInstaller(context, apk)) {
+                        UpdateFlowState.ReadyToInstall(rel, apk)
+                    } else {
+                        UpdateFlowState.NeedsPermission(rel, apk)
+                    }
+                }.onFailure { err ->
+                    startupUpdateState = UpdateFlowState.Error(err.message ?: "Update failed")
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = {
+                if (st !is UpdateFlowState.Downloading && st !is UpdateFlowState.Verifying) {
+                    startupUpdateState = null
+                }
+            },
+            containerColor = palette.surfaceCard,
+            title = {
+                Text(
+                    when (st) {
+                        is UpdateFlowState.Available -> "Update Available · Native ${st.release.version}"
+                        is UpdateFlowState.Downloading -> "Downloading Native ${st.release.version}…"
+                        is UpdateFlowState.Verifying -> "Verifying Update…"
+                        is UpdateFlowState.NeedsPermission -> "Allow App Installs"
+                        is UpdateFlowState.ReadyToInstall -> "Ready to Install"
+                        is UpdateFlowState.Error -> "Update Error"
+                        else -> "Lokal Update"
+                    },
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (st) {
+                        is UpdateFlowState.Available -> {
+                            Text(
+                                st.release.notes.ifBlank { "A new version of Lokal Native is ready to install." }.take(400),
+                                color = palette.textSecondary,
+                                fontSize = LokalType.Small
+                            )
+                        }
+                        is UpdateFlowState.Downloading -> {
+                            val pct = if (st.progress >= 0f) "${(st.progress * 100).toInt()}%" else ""
+                            val mb = if (st.totalMb > 0f) "%.1f / %.1f MB".format(st.downloadedMb, st.totalMb) else "%.1f MB".format(st.downloadedMb)
+                            Text("Downloading verified APK… $pct ($mb)", color = palette.textSecondary, fontSize = LokalType.Small)
+                            if (st.progress >= 0f) {
+                                LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth(), color = palette.accent)
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = palette.accent)
+                            }
+                        }
+                        is UpdateFlowState.NeedsPermission -> {
+                            Text(
+                                "Enable 'Allow from this source' in Android settings, then return here and tap Install.",
+                                color = palette.textSecondary,
+                                fontSize = LokalType.Small
+                            )
+                        }
+                        is UpdateFlowState.ReadyToInstall -> {
+                            Text(
+                                "Native ${st.release.version} passed SHA-256 verification and is ready to install.",
+                                color = palette.textSecondary,
+                                fontSize = LokalType.Small
+                            )
+                        }
+                        is UpdateFlowState.Error -> {
+                            Text(st.message, color = MaterialTheme.colorScheme.error, fontSize = LokalType.Small)
+                        }
+                        else -> {}
+                    }
+                }
+            },
+            confirmButton = {
+                when (st) {
+                    is UpdateFlowState.Available -> {
+                        Button(
+                            onClick = { beginUpdate(st.release) },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                        ) { Text("Download & Install") }
+                    }
+                    is UpdateFlowState.NeedsPermission -> {
+                        Button(
+                            onClick = {
+                                if (AppUpdater.canInstallPackages(context)) {
+                                    AppUpdater.launchInstaller(context, st.apkFile)
+                                    startupUpdateState = UpdateFlowState.ReadyToInstall(st.release, st.apkFile)
+                                } else {
+                                    AppUpdater.openInstallPermissionSettings(context)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                        ) { Text(if (AppUpdater.canInstallPackages(context)) "Install Now" else "Open Settings") }
+                    }
+                    is UpdateFlowState.ReadyToInstall -> {
+                        Button(
+                            onClick = { AppUpdater.launchInstaller(context, st.apkFile) },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                        ) { Text("Install") }
+                    }
+                    is UpdateFlowState.Error -> {
+                        Button(onClick = { startupUpdateState = null }) { Text("Close") }
+                    }
+                    else -> {}
+                }
+            },
+            dismissButton = {
+                if (st !is UpdateFlowState.Downloading && st !is UpdateFlowState.Verifying) {
+                    TextButton(onClick = { startupUpdateState = null }) {
+                        Text("Later", color = palette.textSecondary)
+                    }
+                }
+            }
+        )
     }
 }

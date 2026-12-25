@@ -240,6 +240,7 @@ fn decode_isar_id(key: &[u8]) -> Option<i64> {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct IsarSong {
     file_path: String,
     title: String,
@@ -333,7 +334,7 @@ pub fn import_flutter_isar_history(
         }
     }
 
-    let mut tracks_to_upsert: Vec<TrackInput> = Vec::new();
+    let tracks_to_upsert: Vec<TrackInput> = Vec::new();
     let mut history_entries: Vec<PlayHistoryImportEntry> = Vec::new();
     let mut seen_event_ids = std::collections::HashSet::new();
 
@@ -366,29 +367,11 @@ pub fn import_flutter_isar_history(
                 .or_else(|| existing_by_meta.get(&(song.artist.to_ascii_lowercase(), song.title.to_ascii_lowercase())))
                 .cloned()
                 .unwrap_or_else(|| {
-                    let tid = if !song.file_path.is_empty() {
+                    if !song.file_path.is_empty() {
                         song.file_path.clone()
                     } else {
                         format!("flutter_song:{sid}")
-                    };
-                    existing_by_uri.insert(tid.clone(), tid.clone());
-                    tracks_to_upsert.push(TrackInput {
-                        id: Some(tid.clone()),
-                        title: song.title.clone(),
-                        artist: song.artist.clone(),
-                        album: song.album.clone(),
-                        genre: Some(song.genre.clone()),
-                        duration_ms: song.duration_ms,
-                        uri: if !song.file_path.is_empty() { song.file_path.clone() } else { tid.clone() },
-                        artwork_uri: song.artwork_uri.clone(),
-                        codec: Some(song.codec.clone()),
-                        sample_rate_hz: None,
-                        bit_depth: None,
-                        bitrate_kbps: None,
-                        folder_path: None,
-                        year: Some(song.year),
-                    });
-                    tid
+                    }
                 });
 
             history_entries.push(PlayHistoryImportEntry {
@@ -428,37 +411,14 @@ pub fn import_flutter_isar_history(
             if title.is_empty() {
                 return;
             }
-            let album = tj.get("album").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-            let art = tj.get("artwork_url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
-            let dur_ms = (tj.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0) * 1000.0) as i64;
             let tkey = o_track_key.and_then(|o| obj.read_string(o)).unwrap_or_else(|| format!("{artist}|{title}"));
 
+            // Never insert synthetic history-only events into the playable `tracks` table;
+            // `play_history` stores title/artist directly and links to real library tracks when present.
             let resolved_id = existing_by_meta
                 .get(&(artist.to_ascii_lowercase(), title.to_ascii_lowercase()))
                 .cloned()
-                .unwrap_or_else(|| {
-                    let tid = format!("flutter_event:{tkey}");
-                    if !existing_by_uri.contains_key(&tid) {
-                        existing_by_uri.insert(tid.clone(), tid.clone());
-                        tracks_to_upsert.push(TrackInput {
-                            id: Some(tid.clone()),
-                            title: title.to_string(),
-                            artist: if artist.is_empty() { "Unknown Artist".to_string() } else { artist.to_string() },
-                            album,
-                            genre: None,
-                            duration_ms: dur_ms,
-                            uri: tid.clone(),
-                            artwork_uri: art,
-                            codec: Some("stream".to_string()),
-                            sample_rate_hz: None,
-                            bit_depth: None,
-                            bitrate_kbps: None,
-                            folder_path: None,
-                            year: None,
-                        });
-                    }
-                    tid
-                });
+                .unwrap_or_else(|| format!("flutter_event:{tkey}"));
 
             history_entries.push(PlayHistoryImportEntry {
                 track_id: resolved_id,
@@ -470,9 +430,7 @@ pub fn import_flutter_isar_history(
         });
     }
 
-    if !tracks_to_upsert.is_empty() {
-        let _ = db.upsert_tracks(&tracks_to_upsert);
-    }
+    let _ = (&existing_by_uri, &tracks_to_upsert);
     let imported = db.import_play_history_batch(&history_entries)?;
 
     Ok(serde_json::json!({

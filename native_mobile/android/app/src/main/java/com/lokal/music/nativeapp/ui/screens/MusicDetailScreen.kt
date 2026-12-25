@@ -52,6 +52,7 @@ import com.lokal.music.nativeapp.model.splitArtistCredits
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
+import com.lokal.music.nativeapp.ui.theme.LocalReducedMotion
 import com.lokal.music.nativeapp.ui.theme.lokalSurface
 import kotlinx.coroutines.launch
 
@@ -108,6 +109,7 @@ fun MusicDetailScreen(
     onAddToPlaylist: (Track) -> Unit
 ) {
     val palette = LocalLokalPalette.current
+    val reducedMotion = LocalReducedMotion.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
@@ -379,7 +381,10 @@ fun MusicDetailScreen(
             .fillMaxSize()
             .background(palette.obsidianBg)
     ) {
-        // Stationary full-bleed hero artwork behind scrolling content
+        // Stationary full-bleed hero artwork (+ Apple Music artist motion video when available)
+        val artistMotionUrl = if (isArtist && onlineEnabled && state.motionCoversEnabled && !state.ecoDataMode && !reducedMotion) {
+            artistPage?.motionUrl?.takeIf { it.isNotBlank() }
+        } else null
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -410,6 +415,13 @@ fun MusicDetailScreen(
                         modifier = Modifier.size(96.dp)
                     )
                 }
+            }
+            if (!artistMotionUrl.isNullOrBlank()) {
+                MotionCoverVideo(
+                    url = artistMotionUrl,
+                    playing = true,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
             // Smooth hero wash into page background
             Box(

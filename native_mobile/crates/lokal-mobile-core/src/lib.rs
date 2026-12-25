@@ -264,6 +264,25 @@ impl LokalCore {
                 let key = require_str(payload, "key")?;
                 let value = require_str(payload, "value")?;
                 self.db.lock().set_setting(key, value)?;
+                match key {
+                    "spotify_web_tokens_v1" | "spotify_cookie" => {
+                        discovery::clear_provider_cache("spotify");
+                        motion_art::clear_motion_cache();
+                    }
+                    "lastfm_api_key" | "lastfm_username" | "lastfm_session_key" => {
+                        discovery::clear_provider_cache("lastfm");
+                    }
+                    "lb_token" | "lb_username" => {
+                        discovery::clear_provider_cache("listenbrainz");
+                    }
+                    "ytm_cookies_json" => {
+                        discovery::clear_provider_cache("youtube");
+                    }
+                    "motion_covers_enabled" | "motion_cover_sources" | "motion_spotify_first" => {
+                        motion_art::clear_motion_cache();
+                    }
+                    _ => {}
+                }
                 Ok(json!({ "key": key, "value": value }))
             }
 

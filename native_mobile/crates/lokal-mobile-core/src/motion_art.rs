@@ -32,6 +32,10 @@ fn motion_cache() -> &'static Mutex<HashMap<String, (Instant, Option<MotionCover
     MOTION_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub fn clear_motion_cache() {
+    motion_cache().lock().clear();
+}
+
 fn fast_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
@@ -125,10 +129,28 @@ pub fn resolve_motion_cover(
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let cached_sp_valid = cached_sp
+        .get("expiresAtMs")
+        .and_then(|v| v.as_i64())
+        .map(|exp| exp > now_ms + 60_000)
+        .unwrap_or(false);
+    let has_sp_cookie = db
+        .get_setting("spotify_cookie")
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     let sp_access = spotify_access_token
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
-        .or_else(|| cached_sp.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .or_else(|| {
+            if cached_sp_valid {
+                cached_sp.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
         .or_else(|| {
             let cookie = db.get_setting("spotify_cookie").ok().flatten().unwrap_or_default();
             if cookie.trim().is_empty() {
@@ -140,7 +162,13 @@ pub fn resolve_motion_cover(
     let sp_client = spotify_client_token
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
-        .or_else(|| cached_sp.get("clientToken").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .or_else(|| {
+            if cached_sp_valid {
+                cached_sp.get("clientToken").and_then(|v| v.as_str()).map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
         .unwrap_or_default();
     let sp_canvas_h = spotify_canvas_hash
         .filter(|s| s.len() == 64)
@@ -169,11 +197,18 @@ pub fn resolve_motion_cover(
         }
     }
 
-    let mut guard = motion_cache().lock();
-    if guard.len() > 500 {
-        guard.clear();
+    // Never poison the negative cache if Spotify is connected & enabled but waiting on WebView token minting.
+    let waiting_on_spotify_mint = found.is_none()
+        && has_sp_cookie
+        && sp_access.is_none()
+        && order.iter().any(|s| s == "spotify");
+    if !waiting_on_spotify_mint {
+        let mut guard = motion_cache().lock();
+        if guard.len() > 500 {
+            guard.clear();
+        }
+        guard.insert(cache_key, (Instant::now(), found.clone()));
     }
-    guard.insert(cache_key, (Instant::now(), found.clone()));
     found
 }
 
