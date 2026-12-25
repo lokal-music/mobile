@@ -659,7 +659,7 @@ final class AppState: ObservableObject {
     private let radioRowQueue = DispatchQueue(label: "app.lokal.radioRowMeta", qos: .utility)
 
     private func hasFreshSpotifyWebTokens() -> Bool {
-        guard let raw = core.getSetting("spotify_web_tokens_v1"),
+        guard let raw = Self.getSettingSync("spotify_web_tokens_v1"),
               let d = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let tok = obj["accessToken"] as? String, !tok.isEmpty,
@@ -670,7 +670,7 @@ final class AppState: ObservableObject {
     func ensureSpotifyWebTokens(forceRefresh: Bool = false, completion: @escaping (Bool) -> Void) {
         bgQueue.async { [weak self] in
             guard let self else { completion(false); return }
-            guard let cookie = self.core.getSetting("spotify_cookie")?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let cookie = Self.getSettingSync("spotify_cookie")?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !cookie.isEmpty else {
                 completion(false)
                 return
