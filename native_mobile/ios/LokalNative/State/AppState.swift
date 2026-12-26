@@ -3,6 +3,14 @@ import Foundation
 import SwiftUI
 import UIKit
 
+struct MediaBatchScanState {
+    var running: Bool = false
+    var done: Int = 0
+    var total: Int = 0
+    var found: Int = 0
+    var status: String? = nil
+}
+
 @MainActor
 final class AppState: ObservableObject {
     private nonisolated let core = LokalCoreBridge.shared
@@ -120,6 +128,9 @@ final class AppState: ObservableObject {
     @Published var activeMotionCover: MotionCoverResult? = nil
     @Published var librarySortOrder: LibrarySortOrder = .mostRecent
     @Published var minTrackDurationSec: Int = 30
+    @Published var lyricsBatchScan = MediaBatchScanState()
+    @Published var motionBatchScan = MediaBatchScanState()
+    @Published var videoBatchScan = MediaBatchScanState()
     @Published var discoveryFeeds: [String: DiscoveryFeed] = [:]
     @Published var discoveryLoadingProvider: String? = nil
     @Published var artistPortraits: [String: String] = [:]
@@ -378,6 +389,177 @@ final class AppState: ObservableObject {
     }
 
     // --- Library & Files Import ---
+
+    func startOrCancelLyricsBatchScan() {
+        if lyricsBatchScan.running {
+            lyricsBatchGen += 1
+            lyricsBatchScan.running = false
+            lyricsBatchScan.status = "Stopped (\(lyricsBatchScan.found) found)"
+            return
+        }
+        let list = tracks.filter { !$0.id.hasPrefix("radio:") }
+        guard !list.isEmpty else {
+            lyricsBatchScan = MediaBatchScanState(status: "Import or scan your library first")
+            return
+        }
+        lyricsBatchGen += 1
+        let gen = lyricsBatchGen
+        lyricsBatchScan = MediaBatchScanState(running: true, done: 0, total: list.count, found: 0, status: "Scanning lyrics…")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            var found = 0
+            for (idx, tr) in list.enumerated() {
+                if DispatchQueue.main.sync(execute: { self.lyricsBatchGen != gen }) { return }
+                let localPair = LocalLyricsReader.readLocalLyrics(uri: tr.uri)
+                var hasHit = !(localPair?.0 ?? "").isEmpty
+                if !hasHit {
+                    var payload: [String: Any] = [
+                        "artist": tr.artist,
+                        "title": tr.title,
+                        "allow_network": true
+                    ]
+                    if !tr.album.isEmpty { payload["album"] = tr.album }
+                    if tr.durationMs > 0 { payload["duration_sec"] = tr.durationMs / 1000 }
+                    if let doc = self.core.dispatchDecode(op: "fetch_lyrics", payload: payload, as: LyricsDocument.self),
+                       (!doc.lines.isEmpty || !doc.plainText.isEmpty) {
+                        hasHit = true
+                    }
+                }
+                if hasHit { found += 1 }
+                let done = idx + 1
+                if done == list.count || done % 3 == 0 {
+                    let f = found
+                    DispatchQueue.main.async {
+                        guard self.lyricsBatchGen == gen else { return }
+                        self.lyricsBatchScan = MediaBatchScanState(running: true, done: done, total: list.count, found: f, status: "\(done) / \(list.count) · \(f) found")
+                    }
+                }
+            }
+            let finalFound = found
+            DispatchQueue.main.async {
+                guard self.lyricsBatchGen == gen else { return }
+                self.lyricsBatchScan = MediaBatchScanState(running: false, done: list.count, total: list.count, found: finalFound, status: "Done · \(finalFound) / \(list.count) lyrics cached")
+            }
+        }
+    }
+
+    func startOrCancelMotionBatchScan() {
+        if motionBatchScan.running {
+            motionBatchGen += 1
+            motionBatchScan.running = false
+            motionBatchScan.status = "Stopped (\(motionBatchScan.found) found)"
+            return
+        }
+        let list = tracks.filter { !$0.id.hasPrefix("radio:") }
+        guard !list.isEmpty else {
+            motionBatchScan = MediaBatchScanState(status: "Import or scan your library first")
+            return
+        }
+        motionBatchGen += 1
+        let gen = motionBatchGen
+        let offlineDir = Self.motionOfflineDirPath()
+        let wantsSpotify = accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
+        motionBatchScan = MediaBatchScanState(running: true, done: 0, total: list.count, found: 0, status: "Preparing Spotify & motion sources…")
+
+        let runBatch = { [weak self] in
+            guard let self else { return }
+            DispatchQueue.global(qos: .utility).async {
+                var found = 0
+                for (idx, tr) in list.enumerated() {
+                    if DispatchQueue.main.sync(execute: { self.motionBatchGen != gen }) { return }
+                    let hit = self.core.dispatchDecode(
+                        op: "motion_cover_resolve",
+                        payload: [
+                            "title": tr.title,
+                            "artist": tr.artist,
+                            "album": tr.album,
+                            "offline_dir": offlineDir
+                        ],
+                        as: MotionCoverResult.self
+                    )
+                    if let hit {
+                        found += 1
+                        let k = "\(tr.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(tr.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(tr.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+                        DispatchQueue.main.async { self.motionCoverMemoryCache[k] = hit }
+                    }
+                    let done = idx + 1
+                    if done == list.count || done % 2 == 0 {
+                        let f = found
+                        DispatchQueue.main.async {
+                            guard self.motionBatchGen == gen else { return }
+                            self.motionBatchScan = MediaBatchScanState(running: true, done: done, total: list.count, found: f, status: "\(done) / \(list.count) · \(f) found")
+                        }
+                    }
+                }
+                let finalFound = found
+                DispatchQueue.main.async {
+                    guard self.motionBatchGen == gen else { return }
+                    self.motionBatchScan = MediaBatchScanState(running: false, done: list.count, total: list.count, found: finalFound, status: "Done · \(finalFound) / \(list.count) canvases/covers cached")
+                }
+            }
+        }
+
+        if wantsSpotify {
+            bgQueue.async { [weak self] in
+                guard let self else { return }
+                if !self.hasFreshSpotifyWebTokens() {
+                    self.ensureSpotifyWebTokens(forceRefresh: false) { _ in runBatch() }
+                } else {
+                    runBatch()
+                }
+            }
+        } else {
+            runBatch()
+        }
+    }
+
+    func startOrCancelVideoBatchScan() {
+        if videoBatchScan.running {
+            videoBatchGen += 1
+            videoBatchScan.running = false
+            videoBatchScan.status = "Stopped (\(videoBatchScan.found) found)"
+            return
+        }
+        let list = tracks.filter { !$0.id.hasPrefix("radio:") }
+        guard !list.isEmpty else {
+            videoBatchScan = MediaBatchScanState(status: "Import or scan your library first")
+            return
+        }
+        videoBatchGen += 1
+        let gen = videoBatchGen
+        videoBatchScan = MediaBatchScanState(running: true, done: 0, total: list.count, found: 0, status: "Scanning music videos…")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            var found = 0
+            for (idx, tr) in list.enumerated() {
+                if DispatchQueue.main.sync(execute: { self.videoBatchGen != gen }) { return }
+                let payload: [String: Any] = [
+                    "track_id": tr.id,
+                    "artist": tr.artist,
+                    "title": tr.title,
+                    "duration_ms": tr.durationMs,
+                    "force": false
+                ]
+                if let m = self.core.dispatchDecode(op: "find_music_video", payload: payload, as: MusicVideoMatch.self),
+                   let vid = m.videoId, !vid.isEmpty {
+                    found += 1
+                }
+                let done = idx + 1
+                if done == list.count || done % 3 == 0 {
+                    let f = found
+                    DispatchQueue.main.async {
+                        guard self.videoBatchGen == gen else { return }
+                        self.videoBatchScan = MediaBatchScanState(running: true, done: done, total: list.count, found: f, status: "\(done) / \(list.count) · \(f) found")
+                    }
+                }
+            }
+            let finalFound = found
+            DispatchQueue.main.async {
+                guard self.videoBatchGen == gen else { return }
+                self.videoBatchScan = MediaBatchScanState(running: false, done: list.count, total: list.count, found: finalFound, status: "Done · \(finalFound) / \(list.count) music videos cached")
+            }
+        }
+    }
 
     func scanDocumentsLibrary() {
         guard !isScanning else { return }
@@ -709,6 +891,9 @@ final class AppState: ObservableObject {
     private var pendingDiscoveryTracks: [String: DiscoveryTrack] = [:]
     private var prefetchGeneration: Int = 0
     private var resolvingQueueIds: Set<String> = []
+    private var lyricsBatchGen: Int = 0
+    private var motionBatchGen: Int = 0
+    private var videoBatchGen: Int = 0
 
     nonisolated private static func motionOfflineDirPath() -> String {
         let fm = FileManager.default

@@ -623,6 +623,108 @@ fun SettingsScreen(
                                     state.scanStatus?.let {
                                         Text(it, fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.secondaryAccent)
                                     }
+
+                                    // 3 Dedicated Library Media Pre-Scanners (Lyrics · Canvases & Moving Covers · Music Videos)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .lokalSurface2(cornerRadius = LokalRadius.Lg)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                "Library Media Pre-Scan",
+                                                fontSize = LokalType.BodyLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary
+                                            )
+                                            Text(
+                                                "Pre-fetch and cache metadata across your library so lyrics, Canvases, moving covers, and music videos load instantaneously.",
+                                                fontSize = LokalType.Small,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+
+                                        @Composable
+                                        fun BatchScanRow(
+                                            icon: ImageVector,
+                                            title: String,
+                                            subtitle: String,
+                                            scan: com.lokal.music.nativeapp.audio.MediaBatchScanState,
+                                            onToggle: () -> Unit
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(icon, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(title, fontSize = LokalType.Body, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                                        Text(
+                                                            scan.status ?: subtitle,
+                                                            fontSize = LokalType.Caption,
+                                                            color = if (scan.running) palette.accent else palette.textSecondary
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(50))
+                                                            .background(if (scan.running) palette.danger.copy(alpha = 0.20f) else palette.accent)
+                                                            .border(
+                                                                1.dp,
+                                                                if (scan.running) palette.danger.copy(alpha = 0.55f) else palette.accent,
+                                                                RoundedCornerShape(50)
+                                                            )
+                                                            .clickable(onClick = onToggle)
+                                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(
+                                                            if (scan.running) "Stop" else "Scan",
+                                                            fontSize = LokalType.Small,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (scan.running) palette.danger else palette.onAccent
+                                                        )
+                                                    }
+                                                }
+                                                if (scan.running && scan.total > 0) {
+                                                    LinearProgressIndicator(
+                                                        progress = { (scan.done.toFloat() / scan.total.toFloat()).coerceIn(0f, 1f) },
+                                                        color = palette.accent,
+                                                        trackColor = Color.White.copy(alpha = 0.10f),
+                                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50))
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = palette.border)
+                                        BatchScanRow(
+                                            icon = Icons.Default.Lyrics,
+                                            title = "Scan Lyrics",
+                                            subtitle = "Cache synced & plain lyrics for all library songs",
+                                            scan = state.lyricsBatchScan,
+                                            onToggle = { controller.startOrCancelLyricsBatchScan() }
+                                        )
+                                        HorizontalDivider(color = palette.border)
+                                        BatchScanRow(
+                                            icon = Icons.Default.AutoAwesome,
+                                            title = "Scan Canvases & Moving Covers",
+                                            subtitle = "Pre-fetch Spotify Canvases & moving covers to offline cache",
+                                            scan = state.motionBatchScan,
+                                            onToggle = { controller.startOrCancelMotionBatchScan() }
+                                        )
+                                        HorizontalDivider(color = palette.border)
+                                        BatchScanRow(
+                                            icon = Icons.Default.OndemandVideo,
+                                            title = "Scan Music Videos",
+                                            subtitle = "Match official YouTube music videos for all library songs",
+                                            scan = state.videoBatchScan,
+                                            onToggle = { controller.startOrCancelVideoBatchScan() }
+                                        )
+                                    }
                                 }
                             }
                         }

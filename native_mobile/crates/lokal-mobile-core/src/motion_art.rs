@@ -556,69 +556,79 @@ fn mint_spotify_access_direct(sp_dc: &str) -> Option<String> {
     val.get("accessToken").and_then(|v| v.as_str()).map(|s| s.to_string())
 }
 
-fn resolve_spotify_track_uri(
+fn strip_dash_suffix(s: &str) -> String {
+    if let Some((head, _)) = s.split_once(" - ") {
+        head.trim().to_string()
+    } else {
+        s.trim().to_string()
+    }
+}
+
+/// Resolves up to 5 matching Spotify track URIs (album match first, then single/deluxe/explicit editions)
+/// using Pathfinder GraphQL `searchTracks` first (1 fast call with client-token, matching Flutter 1:1),
+/// with REST `/v1/search` fallback only if Pathfinder returns no hits.
+fn resolve_spotify_track_uris(
     title: &str,
     artist: &str,
     album: &str,
     access_token: &str,
     client_token: &str,
     search_hash: &str,
-) -> Option<String> {
+) -> Vec<String> {
     let target_title = norm(title);
+    let target_title_nodash = norm(&strip_dash_suffix(title));
     let target_artist = norm(artist);
     let target_album = norm(album);
 
-    // 1. REST search (fielded first, then plain fallback; matches ANY artist in credits!)
-    for raw_q in [format!("track:{title} artist:{artist}"), format!("{title} {artist}")] {
-        let q = percent_encode(&raw_q);
-        let rest_url = format!("https://api.spotify.com/v1/search?type=track&limit=10&q={q}");
-        if let Ok(resp) = fast_agent()
-            .get(&rest_url)
-            .set("Authorization", &format!("Bearer {access_token}"))
-            .call()
-        {
-            if let Ok(val) = resp.into_json::<Value>() {
-                if let Some(items) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
-                    let mut best: Option<(i32, String)> = None;
-                    for item in items {
-                        let uri = item.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-                        if !uri.starts_with("spotify:track:") { continue; }
-                        let t = norm(item.get("name").and_then(|v| v.as_str()).unwrap_or(""));
-                        let artists_norm: Vec<String> = item
-                            .get("artists")
-                            .and_then(|v| v.as_array())
-                            .map(|arr| arr.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str())).map(norm).collect())
-                            .unwrap_or_default();
-                        let al = norm(item.pointer("/album/name").and_then(|v| v.as_str()).unwrap_or(""));
-                        if t.is_empty() || artists_norm.is_empty() { continue; }
-                        let mut score = 0;
-                        if t == target_title { score += 5; } else if t.contains(&target_title) || target_title.contains(&t) { score += 2; }
-                        if artists_norm.iter().any(|a| a == &target_artist) {
-                            score += 5;
-                        } else if artists_norm.iter().any(|a| a.contains(&target_artist) || target_artist.contains(a.as_str())) {
-                            score += 2;
-                        }
-                        if !target_album.is_empty() && (al == target_album || al.contains(&target_album)) { score += 2; }
-                        if score >= 6 && best.as_ref().map(|b| score > b.0).unwrap_or(true) {
-                            best = Some((score, uri.to_string()));
-                        }
-                    }
-                    if let Some((_, uri)) = best {
-                        return Some(uri);
-                    }
-                }
-            }
+    let score_candidate = |raw_name: &str, artists_norm: &[String], raw_album: &str| -> i32 {
+        let t = norm(raw_name);
+        let t_nodash = norm(&strip_dash_suffix(raw_name));
+        let al = norm(raw_album);
+        if t.is_empty() || artists_norm.is_empty() {
+            return 0;
+        }
+        let mut score = 0;
+        if t == target_title || t_nodash == target_title || t_nodash == target_title_nodash {
+            score += 6;
+        } else if t.contains(&target_title) || target_title.contains(&t) {
+            score += 3;
+        } else {
+            return 0;
+        }
+        if artists_norm.iter().any(|a| a == &target_artist) {
+            score += 6;
+        } else if artists_norm.iter().any(|a| a.contains(&target_artist) || target_artist.contains(a.as_str())) {
+            score += 3;
+        } else {
+            return 0;
+        }
+        if !target_album.is_empty() && (al == target_album || al.contains(&target_album) || target_album.contains(&al)) {
+            score += 3;
+        }
+        score
+    };
+
+    let mut ranked: Vec<(i32, String)> = Vec::new();
+    fn push_unique(ranked: &mut Vec<(i32, String)>, score: i32, uri: &str) {
+        if score >= 6 && uri.starts_with("spotify:track:") && !ranked.iter().any(|(_, u)| u == uri) {
+            ranked.push((score, uri.to_string()));
         }
     }
 
-    // 2. Pathfinder GraphQL searchTracks fallback (matches ANY artist in credits)
+    // 1. Pathfinder GraphQL searchTracks FIRST (fast & works reliably with WebPlayer tokens + client-token)
+    let search_term = if album.trim().is_empty() {
+        format!("{title} {artist}")
+    } else {
+        format!("{title} {artist} {album}")
+    };
     let body = json!({
         "variables": {
-            "searchTerm": format!("{artist} {title}"),
+            "searchTerm": search_term,
             "offset": 0,
-            "limit": 10,
+            "limit": 12,
             "numberOfTopResults": 5,
-            "includeAudiobooks": false
+            "includeAudiobooks": false,
+            "includePreReleases": false
         },
         "operationName": "searchTracks",
         "extensions": { "persistedQuery": { "version": 1, "sha256Hash": search_hash } }
@@ -632,27 +642,62 @@ fn resolve_spotify_track_uri(
     if !client_token.is_empty() {
         req = req.set("client-token", client_token);
     }
-    let val: Value = req.send_json(body).ok()?.into_json().ok()?;
-    let items = val.pointer("/data/searchV2/tracksV2/items").and_then(|v| v.as_array())?;
-    for item in items {
-        let Some(d) = item.pointer("/item/data") else { continue };
-        let uri = d.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-        if !uri.starts_with("spotify:track:") { continue; }
-        let t = norm(d.get("name").and_then(|v| v.as_str()).unwrap_or(""));
-        let artists_norm: Vec<String> = d
-            .pointer("/artists/items")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|x| x.pointer("/profile/name").and_then(|n| n.as_str())).map(norm).collect())
-            .unwrap_or_default();
-        let artist_ok = artists_norm.iter().any(|a| a == &target_artist || a.contains(&target_artist) || target_artist.contains(a.as_str()));
-        if (t == target_title || t.contains(&target_title)) && artist_ok {
-            return Some(uri.to_string());
+    if let Ok(resp) = req.send_json(body) {
+        if let Ok(val) = resp.into_json::<Value>() {
+            if let Some(items) = val.pointer("/data/searchV2/tracksV2/items").and_then(|v| v.as_array()) {
+                for item in items {
+                    let Some(d) = item.pointer("/item/data") else { continue };
+                    let uri = d.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = d.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let al = d.pointer("/albumOfTrack/name").and_then(|v| v.as_str()).unwrap_or("");
+                    let artists_norm: Vec<String> = d
+                        .pointer("/artists/items")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| arr.iter().filter_map(|x| x.pointer("/profile/name").and_then(|n| n.as_str())).map(norm).collect())
+                        .unwrap_or_default();
+                    let s = score_candidate(name, &artists_norm, al);
+                    push_unique(&mut ranked, s, uri);
+                }
+            }
         }
     }
-    None
+
+    // 2. REST /v1/search fallback (only if Pathfinder returned 0 hits; includes client-token!)
+    if ranked.is_empty() {
+        let q = percent_encode(&format!("{title} {artist}"));
+        let rest_url = format!("https://api.spotify.com/v1/search?type=track&limit=10&q={q}");
+        let mut rreq = fast_agent()
+            .get(&rest_url)
+            .set("Authorization", &format!("Bearer {access_token}"))
+            .set("App-Platform", "WebPlayer");
+        if !client_token.is_empty() {
+            rreq = rreq.set("client-token", client_token);
+        }
+        if let Ok(resp) = rreq.call() {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(items) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
+                    for item in items {
+                        let uri = item.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let al = item.pointer("/album/name").and_then(|v| v.as_str()).unwrap_or("");
+                        let artists_norm: Vec<String> = item
+                            .get("artists")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| arr.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str())).map(norm).collect())
+                            .unwrap_or_default();
+                        let s = score_candidate(name, &artists_norm, al);
+                        push_unique(&mut ranked, s, uri);
+                    }
+                }
+            }
+        }
+    }
+
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    ranked.into_iter().take(5).map(|(_, u)| u).collect()
 }
 
-pub fn encode_canvas_protobuf_request(track_uri: &str) -> Vec<u8> {
+pub fn encode_canvas_protobuf_batch(track_uris: &[String]) -> Vec<u8> {
     fn write_varint(buf: &mut Vec<u8>, mut n: usize) {
         loop {
             let mut b = (n & 0x7F) as u8;
@@ -666,17 +711,23 @@ pub fn encode_canvas_protobuf_request(track_uri: &str) -> Vec<u8> {
             }
         }
     }
-    let uri_bytes = track_uri.as_bytes();
-    let mut inner = Vec::with_capacity(uri_bytes.len() + 4);
-    inner.push(0x0A); // field 1, wire type 2 (string)
-    write_varint(&mut inner, uri_bytes.len());
-    inner.extend_from_slice(uri_bytes);
+    let mut outer = Vec::with_capacity(track_uris.len() * 44);
+    for uri in track_uris {
+        let uri_bytes = uri.as_bytes();
+        let mut inner = Vec::with_capacity(uri_bytes.len() + 4);
+        inner.push(0x0A); // field 1, wire type 2 (string)
+        write_varint(&mut inner, uri_bytes.len());
+        inner.extend_from_slice(uri_bytes);
 
-    let mut outer = Vec::with_capacity(inner.len() + 4);
-    outer.push(0x0A); // field 1, wire type 2 (EntityCanvasRequest)
-    write_varint(&mut outer, inner.len());
-    outer.extend_from_slice(&inner);
+        outer.push(0x0A); // repeated field 1 (EntityCanvasRequest)
+        write_varint(&mut outer, inner.len());
+        outer.extend_from_slice(&inner);
+    }
     outer
+}
+
+pub fn encode_canvas_protobuf_request(track_uri: &str) -> Vec<u8> {
+    encode_canvas_protobuf_batch(&[track_uri.to_string()])
 }
 
 pub fn extract_canvas_mp4_from_protobuf(bytes: &[u8]) -> Option<String> {
@@ -709,41 +760,14 @@ fn fetch_spotify_canvas(
     canvas_hash: &str,
     search_hash: &str,
 ) -> Option<MotionCoverResult> {
-    let track_uri = resolve_spotify_track_uri(title, artist, album, access_token, client_token, search_hash)?;
-
-    // 1. Pathfinder GraphQL canvas
-    let body = json!({
-        "variables": { "trackUri": track_uri },
-        "operationName": "canvas",
-        "extensions": { "persistedQuery": { "version": 1, "sha256Hash": canvas_hash } }
-    });
-    let mut req = fast_agent()
-        .post("https://api-partner.spotify.com/pathfinder/v2/query")
-        .set("Authorization", &format!("Bearer {access_token}"))
-        .set("App-Platform", "WebPlayer")
-        .set("Origin", "https://open.spotify.com")
-        .set("Referer", "https://open.spotify.com/");
-    if !client_token.is_empty() {
-        req = req.set("client-token", client_token);
-    }
-    if let Ok(resp) = req.send_json(body) {
-        if let Ok(val) = resp.into_json::<Value>() {
-            if let Some(url) = val.pointer("/data/trackUnion/canvas/url").and_then(|v| v.as_str()) {
-                if url.starts_with("https://") && url.contains(".mp4") {
-                    return Some(MotionCoverResult {
-                        url: url.to_string(),
-                        vertical_url: Some(url.to_string()),
-                        source: "spotify".to_string(),
-                        is_spotify_canvas: true,
-                        is_hls: false,
-                    });
-                }
-            }
-        }
+    let uris = resolve_spotify_track_uris(title, artist, album, access_token, client_token, search_hash);
+    if uris.is_empty() {
+        return None;
     }
 
-    // 2. spclient protobuf fallback
-    let pb_body = encode_canvas_protobuf_request(&track_uri);
+    // 1. Batched spclient protobuf FIRST: checks up to 5 matching editions (Album, Deluxe, Single, Explicit, Clean)
+    // in ONE single ~150ms HTTP round-trip!
+    let pb_body = encode_canvas_protobuf_batch(&uris);
     let mut pbreq = fast_agent()
         .post("https://spclient.wg.spotify.com/canvaz-cache/v0/canvases")
         .set("Accept", "application/protobuf")
@@ -753,17 +777,54 @@ fn fetch_spotify_canvas(
     if !client_token.is_empty() {
         pbreq = pbreq.set("client-token", client_token);
     }
-    let resp = pbreq.send_bytes(&pb_body).ok()?;
-    let mut raw = Vec::new();
-    std::io::Read::read_to_end(&mut resp.into_reader(), &mut raw).ok()?;
-    let url = extract_canvas_mp4_from_protobuf(&raw)?;
-    Some(MotionCoverResult {
-        url: url.clone(),
-        vertical_url: Some(url),
-        source: "spotify".to_string(),
-        is_spotify_canvas: true,
-        is_hls: false,
-    })
+    if let Ok(resp) = pbreq.send_bytes(&pb_body) {
+        let mut raw = Vec::new();
+        if std::io::Read::read_to_end(&mut resp.into_reader(), &mut raw).is_ok() {
+            if let Some(url) = extract_canvas_mp4_from_protobuf(&raw) {
+                return Some(MotionCoverResult {
+                    url: url.clone(),
+                    vertical_url: Some(url),
+                    source: "spotify".to_string(),
+                    is_spotify_canvas: true,
+                    is_hls: false,
+                });
+            }
+        }
+    }
+
+    // 2. Pathfinder GraphQL canvas fallback on top 2 candidate URIs
+    for track_uri in uris.iter().take(2) {
+        let body = json!({
+            "variables": { "trackUri": track_uri },
+            "operationName": "canvas",
+            "extensions": { "persistedQuery": { "version": 1, "sha256Hash": canvas_hash } }
+        });
+        let mut req = fast_agent()
+            .post("https://api-partner.spotify.com/pathfinder/v2/query")
+            .set("Authorization", &format!("Bearer {access_token}"))
+            .set("App-Platform", "WebPlayer")
+            .set("Origin", "https://open.spotify.com")
+            .set("Referer", "https://open.spotify.com/");
+        if !client_token.is_empty() {
+            req = req.set("client-token", client_token);
+        }
+        if let Ok(resp) = req.send_json(body) {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(url) = val.pointer("/data/trackUnion/canvas/url").and_then(|v| v.as_str()) {
+                    if url.starts_with("https://") && url.contains(".mp4") {
+                        return Some(MotionCoverResult {
+                            url: url.to_string(),
+                            vertical_url: Some(url.to_string()),
+                            source: "spotify".to_string(),
+                            is_spotify_canvas: true,
+                            is_hls: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 // ========================= APPLE MUSIC MOVING COVERS =========================

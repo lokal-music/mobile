@@ -57,6 +57,14 @@ enum class OutputRouteType {
     CAST_REMOTE
 }
 
+data class MediaBatchScanState(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val found: Int = 0,
+    val status: String? = null
+)
+
 data class LokalUiState(
     val tracks: List<Track> = emptyList(),
     val filteredTracks: List<Track> = emptyList(),
@@ -129,6 +137,9 @@ data class LokalUiState(
     val perSongDisabledMotionIds: Set<String> = emptySet(),
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.MOST_RECENT,
     val minTrackDurationSec: Int = 30,
+    val lyricsBatchScan: MediaBatchScanState = MediaBatchScanState(),
+    val motionBatchScan: MediaBatchScanState = MediaBatchScanState(),
+    val videoBatchScan: MediaBatchScanState = MediaBatchScanState(),
     val discoveryFeeds: Map<String, DiscoveryFeed> = emptyMap(),
     val discoveryLoadingProvider: String? = null,
     val artistPortraits: Map<String, String?> = emptyMap(),
@@ -229,6 +240,9 @@ class PlayerController(
     private var prefetchJob: Job? = null
     private val pendingDiscoveryMeta = java.util.concurrent.ConcurrentHashMap<String, DiscoveryTrack>()
     private val resolvedPendingCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Track>>()
+    private var lyricsBatchJob: Job? = null
+    private var motionBatchJob: Job? = null
+    private var videoBatchJob: Job? = null
     private var lastIcyRaw: String? = null
     private var hostActivityRef: WeakReference<Activity>? = null
     private val spotifyMintMutex = Mutex()
@@ -776,6 +790,198 @@ class PlayerController(
             }
             if (clamped < previous) {
                 scanDeviceLibrary()
+            }
+        }
+    }
+
+    fun startOrCancelLyricsBatchScan() {
+        if (_state.value.lyricsBatchScan.running) {
+            lyricsBatchJob?.cancel()
+            lyricsBatchJob = null
+            _state.update { it.copy(lyricsBatchScan = it.lyricsBatchScan.copy(running = false, status = "Stopped (${it.lyricsBatchScan.found} found)")) }
+            return
+        }
+        val list = _state.value.tracks.filter { !it.id.startsWith("radio:") }
+        if (list.isEmpty()) {
+            _state.update { it.copy(lyricsBatchScan = MediaBatchScanState(status = "Scan your library first")) }
+            return
+        }
+        lyricsBatchJob?.cancel()
+        _state.update { it.copy(lyricsBatchScan = MediaBatchScanState(running = true, done = 0, total = list.size, found = 0, status = "Scanning lyrics…")) }
+        lyricsBatchJob = scope.launch(Dispatchers.IO) {
+            val sem = Semaphore(3)
+            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val foundCount = java.util.concurrent.atomic.AtomicInteger(0)
+            try {
+                coroutineScope {
+                    list.map { tr ->
+                        async {
+                            sem.withPermit {
+                                if (!isActive) return@withPermit
+                                val localPair = runCatching { LocalLyricsReader.readLocalLyrics(context, tr.uri) }.getOrNull()
+                                val hasHit = if (localPair != null && localPair.first.isNotBlank()) {
+                                    true
+                                } else {
+                                    val doc = runCatching {
+                                        core.fetchLyrics(
+                                            artist = tr.artist,
+                                            title = tr.title,
+                                            album = tr.album.takeIf { it.isNotBlank() },
+                                            durationSec = (tr.durationMs / 1000L).takeIf { it > 0L },
+                                            allowNetwork = true
+                                        )
+                                    }.getOrNull()
+                                    doc != null && (doc.lines.isNotEmpty() || doc.plainText.isNotBlank())
+                                }
+                                if (hasHit) foundCount.incrementAndGet()
+                                val d = doneCount.incrementAndGet()
+                                val f = foundCount.get()
+                                if (d == list.size || d % 4 == 0) {
+                                    _state.update {
+                                        it.copy(lyricsBatchScan = MediaBatchScanState(running = true, done = d, total = list.size, found = f, status = "$d / ${list.size} · $f found"))
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val f = foundCount.get()
+                _state.update {
+                    it.copy(lyricsBatchScan = MediaBatchScanState(running = false, done = list.size, total = list.size, found = f, status = "Done · $f / ${list.size} lyrics cached"))
+                }
+            } catch (_: CancellationException) {
+                val d = doneCount.get()
+                val f = foundCount.get()
+                _state.update {
+                    it.copy(lyricsBatchScan = MediaBatchScanState(running = false, done = d, total = list.size, found = f, status = "Stopped at $d / ${list.size} ($f found)"))
+                }
+            }
+        }
+    }
+
+    fun startOrCancelMotionBatchScan() {
+        if (_state.value.motionBatchScan.running) {
+            motionBatchJob?.cancel()
+            motionBatchJob = null
+            _state.update { it.copy(motionBatchScan = it.motionBatchScan.copy(running = false, status = "Stopped (${it.motionBatchScan.found} found)")) }
+            return
+        }
+        val list = _state.value.tracks.filter { !it.id.startsWith("radio:") }
+        if (list.isEmpty()) {
+            _state.update { it.copy(motionBatchScan = MediaBatchScanState(status = "Scan your library first")) }
+            return
+        }
+        val offlineDir = File(context.filesDir, "motion_art_offline").apply { mkdirs() }.absolutePath
+        motionBatchJob?.cancel()
+        _state.update { it.copy(motionBatchScan = MediaBatchScanState(running = true, done = 0, total = list.size, found = 0, status = "Preparing Spotify & motion sources…")) }
+        motionBatchJob = scope.launch(Dispatchers.IO) {
+            val st = _state.value
+            if (st.spotifyConnected && "spotify" in st.motionCoverSources && !hasFreshSpotifyWebTokens()) {
+                ensureSpotifyWebTokens(forceRefresh = false)
+            }
+            val sem = Semaphore(3)
+            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val foundCount = java.util.concurrent.atomic.AtomicInteger(0)
+            try {
+                coroutineScope {
+                    list.map { tr ->
+                        async {
+                            sem.withPermit {
+                                if (!isActive) return@withPermit
+                                val hit = runCatching {
+                                    core.motionCoverResolve(
+                                        title = tr.title,
+                                        artist = tr.artist,
+                                        album = tr.album,
+                                        offlineDir = offlineDir
+                                    )
+                                }.getOrNull()
+                                if (hit != null) {
+                                    motionCoverMemoryCache[motionSongKey(tr)] = hit
+                                    foundCount.incrementAndGet()
+                                }
+                                val d = doneCount.incrementAndGet()
+                                val f = foundCount.get()
+                                if (d == list.size || d % 3 == 0) {
+                                    _state.update {
+                                        it.copy(motionBatchScan = MediaBatchScanState(running = true, done = d, total = list.size, found = f, status = "$d / ${list.size} · $f found"))
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val f = foundCount.get()
+                _state.update {
+                    it.copy(motionBatchScan = MediaBatchScanState(running = false, done = list.size, total = list.size, found = f, status = "Done · $f / ${list.size} canvases/covers cached"))
+                }
+            } catch (_: CancellationException) {
+                val d = doneCount.get()
+                val f = foundCount.get()
+                _state.update {
+                    it.copy(motionBatchScan = MediaBatchScanState(running = false, done = d, total = list.size, found = f, status = "Stopped at $d / ${list.size} ($f found)"))
+                }
+            }
+        }
+    }
+
+    fun startOrCancelVideoBatchScan() {
+        if (_state.value.videoBatchScan.running) {
+            videoBatchJob?.cancel()
+            videoBatchJob = null
+            _state.update { it.copy(videoBatchScan = it.videoBatchScan.copy(running = false, status = "Stopped (${it.videoBatchScan.found} found)")) }
+            return
+        }
+        val list = _state.value.tracks.filter { !it.id.startsWith("radio:") }
+        if (list.isEmpty()) {
+            _state.update { it.copy(videoBatchScan = MediaBatchScanState(status = "Scan your library first")) }
+            return
+        }
+        videoBatchJob?.cancel()
+        _state.update { it.copy(videoBatchScan = MediaBatchScanState(running = true, done = 0, total = list.size, found = 0, status = "Scanning music videos…")) }
+        videoBatchJob = scope.launch(Dispatchers.IO) {
+            val sem = Semaphore(3)
+            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val foundCount = java.util.concurrent.atomic.AtomicInteger(0)
+            try {
+                coroutineScope {
+                    list.map { tr ->
+                        async {
+                            sem.withPermit {
+                                if (!isActive) return@withPermit
+                                val m = runCatching {
+                                    core.findMusicVideo(
+                                        trackId = tr.id,
+                                        artist = tr.artist,
+                                        title = tr.title,
+                                        durationMs = tr.durationMs,
+                                        force = false
+                                    )
+                                }.getOrNull()
+                                if (!m?.videoId.isNullOrBlank()) {
+                                    foundCount.incrementAndGet()
+                                }
+                                val d = doneCount.incrementAndGet()
+                                val f = foundCount.get()
+                                if (d == list.size || d % 4 == 0) {
+                                    _state.update {
+                                        it.copy(videoBatchScan = MediaBatchScanState(running = true, done = d, total = list.size, found = f, status = "$d / ${list.size} · $f found"))
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val f = foundCount.get()
+                _state.update {
+                    it.copy(videoBatchScan = MediaBatchScanState(running = false, done = list.size, total = list.size, found = f, status = "Done · $f / ${list.size} music videos cached"))
+                }
+            } catch (_: CancellationException) {
+                val d = doneCount.get()
+                val f = foundCount.get()
+                _state.update {
+                    it.copy(videoBatchScan = MediaBatchScanState(running = false, done = d, total = list.size, found = f, status = "Stopped at $d / ${list.size} ($f found)"))
+                }
             }
         }
     }

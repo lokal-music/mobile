@@ -455,6 +455,46 @@ struct SettingsView: View {
 
                     Divider().background(Color.white.opacity(0.08))
 
+                    // 3 Dedicated Library Media Pre-Scanners (Lyrics · Canvases & Moving Covers · Music Videos)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Library Media Pre-Scan")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text("Pre-fetch and cache metadata across your library so lyrics, Canvases, moving covers, and music videos load instantaneously.")
+                            .font(.system(size: 11))
+                            .foregroundColor(.gray)
+
+                        batchScanRow(
+                            symbol: "quote.bubble.fill",
+                            title: "Scan Lyrics",
+                            subtitle: "Cache synced & plain lyrics for all library songs",
+                            scan: app.lyricsBatchScan,
+                            accent: accent
+                        ) { app.startOrCancelLyricsBatchScan() }
+
+                        Divider().background(Color.white.opacity(0.06))
+
+                        batchScanRow(
+                            symbol: "sparkles",
+                            title: "Scan Canvases & Moving Covers",
+                            subtitle: "Pre-fetch Spotify Canvases & moving covers to offline cache",
+                            scan: app.motionBatchScan,
+                            accent: accent
+                        ) { app.startOrCancelMotionBatchScan() }
+
+                        Divider().background(Color.white.opacity(0.06))
+
+                        batchScanRow(
+                            symbol: "video.fill",
+                            title: "Scan Music Videos",
+                            subtitle: "Match official YouTube music videos for all library songs",
+                            scan: app.videoBatchScan,
+                            accent: accent
+                        ) { app.startOrCancelVideoBatchScan() }
+                    }
+
+                    Divider().background(Color.white.opacity(0.08))
+
                     Text("Honest Signal Path Policy")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.orange)
@@ -799,6 +839,50 @@ struct SettingsView: View {
             lines.append("Last playbackError: \(err)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    @ViewBuilder
+    private func batchScanRow(
+        symbol: String,
+        title: String,
+        subtitle: String,
+        scan: MediaBatchScanState,
+        accent: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(accent)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(scan.status ?? subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(scan.running ? accent : .gray)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 6)
+                Button(action: action) {
+                    Text(scan.running ? "Stop" : "Scan")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(scan.running ? .red : Color(red: 0.04, green: 0.04, blue: 0.06))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(scan.running ? Color.red.opacity(0.18) : accent)
+                        .overlay(Capsule().stroke(scan.running ? Color.red.opacity(0.55) : accent, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            if scan.running && scan.total > 0 {
+                ProgressView(value: Double(scan.done), total: Double(scan.total))
+                    .tint(accent)
+            }
+        }
     }
 
     private func recapMetric(_ label: String, _ value: String) -> some View {
