@@ -251,6 +251,7 @@ class PlayerController(
     private val pendingDiscoveryMeta = java.util.concurrent.ConcurrentHashMap<String, DiscoveryTrack>()
     private val resolvedPendingCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Track>>()
     private var lyricsBatchJob: Job? = null
+    private var lyricsLoadJob: Job? = null
     private var motionBatchJob: Job? = null
     private var videoBatchJob: Job? = null
     private var lastIcyRaw: String? = null
@@ -2002,10 +2003,11 @@ class PlayerController(
     fun loadLyricsForTrack(track: Track, forceNetwork: Boolean = false) {
         val expectedTrackId = track.id
         val allowNetwork = forceNetwork || _state.value.lyricsAutoFetch
+        lyricsLoadJob?.cancel()
         _clockState.value = _clockState.value.copy(activeLyricLineIndex = null)
         _state.update { it.copy(lyricsLoading = true, lyricsDocument = null, activeLyricLineIndex = null, lyricsProviderOverride = "auto") }
-        scope.launch(Dispatchers.IO) {
-            // 1. Check local sidecar & embedded tags FIRST (1:1 Flutter priority: local lyrics always win on auto-load).
+        lyricsLoadJob = scope.launch(Dispatchers.IO) {
+            // 1. Check local sidecar & embedded tags FIRST (1:1 Flutter priority: local lyrics win instantly with zero network!).
             val localPair = LocalLyricsReader.readLocalLyrics(context, track.uri)
             val localDoc = localPair?.let { (raw, provider) ->
                 runCatching { core.parseLyrics(raw, provider) }.getOrNull()
@@ -2020,11 +2022,30 @@ class PlayerController(
                 _state.update { it.copy(lyricsDocument = localDoc) }
             }
 
+            // 2. Check local SQLite cache BEFORE any network fetch!
+            if (!forceNetwork) {
+                val cachedDoc = runCatching {
+                    core.fetchLyrics(
+                        artist = track.artist,
+                        title = track.title,
+                        album = track.album,
+                        durationSec = (track.durationMs / 1000L).takeIf { it > 0L },
+                        allowNetwork = false
+                    )
+                }.getOrNull()?.takeIf { it.lines.isNotEmpty() || it.plainText.isNotBlank() }
+                if (_state.value.currentTrack?.id != expectedTrackId) return@launch
+                if (cachedDoc != null) {
+                    _state.update { it.copy(lyricsLoading = false, lyricsDocument = cachedDoc) }
+                    return@launch
+                }
+            }
+
             if (!allowNetwork) {
                 _state.update { it.copy(lyricsLoading = false) }
                 return@launch
             }
 
+            // 3. Online fetch ONLY when neither local nor cache had lyrics (or user forced refresh).
             val onlineDoc = core.fetchLyrics(
                 artist = track.artist,
                 title = track.title,

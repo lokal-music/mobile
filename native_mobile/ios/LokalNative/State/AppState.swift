@@ -1988,6 +1988,25 @@ final class AppState: ObservableObject {
                 }
             }
 
+            // 2. Check local SQLite cache BEFORE any network fetch!
+            var basePayload: [String: Any] = [
+                "artist": track.artist,
+                "title": track.title,
+                "album": track.album,
+                "allow_network": false
+            ]
+            if track.durationMs > 0 { basePayload["duration_sec"] = Int(track.durationMs / 1000) }
+            if !forceNetwork,
+               let cachedDoc = self.core.dispatchDecode(op: "fetch_lyrics", payload: basePayload, as: LyricsDocument.self),
+               (!cachedDoc.lines.isEmpty || !cachedDoc.plainText.isEmpty) {
+                DispatchQueue.main.async {
+                    guard self.currentTrack?.id == expectedTrackId else { return }
+                    self.lyricsLoading = false
+                    self.lyricsDocument = cachedDoc
+                }
+                return
+            }
+
             if !allowNet {
                 DispatchQueue.main.async {
                     guard self.currentTrack?.id == expectedTrackId else { return }
@@ -1996,14 +2015,9 @@ final class AppState: ObservableObject {
                 return
             }
 
-            var payload: [String: Any] = [
-                "artist": track.artist,
-                "title": track.title,
-                "album": track.album,
-                "allow_network": true
-            ]
-            if track.durationMs > 0 { payload["duration_sec"] = Int(track.durationMs / 1000) }
-            let onlineDoc = self.core.dispatchDecode(op: "fetch_lyrics", payload: payload, as: LyricsDocument.self)
+            // 3. Online fetch ONLY when neither local nor cache had lyrics (or user forced refresh).
+            basePayload["allow_network"] = true
+            let onlineDoc = self.core.dispatchDecode(op: "fetch_lyrics", payload: basePayload, as: LyricsDocument.self)
             let bestDoc = onlineDoc ?? localDoc
             DispatchQueue.main.async {
                 guard self.currentTrack?.id == expectedTrackId else { return }

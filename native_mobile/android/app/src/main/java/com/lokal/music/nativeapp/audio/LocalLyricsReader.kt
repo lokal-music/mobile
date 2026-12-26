@@ -39,23 +39,25 @@ object LocalLyricsReader {
             return null
         }
 
-        // 1. Sibling sidecar file via filesystem path OR Android MediaStore Scoped Storage query
+        // 1. Fast sibling sidecar check on filesystem path (sub-millisecond)
         val info = resolveTrackFileInfo(context, trackUri)
         if (!info.fsPath.isNullOrBlank()) {
             readSidecarLyricsFs(info.fsPath)?.let { return sanitizeText(it) to "local:sidecar" }
         }
-        if (!info.displayName.isNullOrBlank()) {
-            readSidecarLyricsMediaStore(context, info.displayName, info.relativePath)?.let {
-                return sanitizeText(it) to "local:sidecar"
-            }
-        }
 
-        // 2. Embedded tag extraction (head 2 MB + MP4 tail 2 MB when moov is after mdat)
+        // 2. Fast streaming embedded tag extraction (stream-skips large FLAC PICTURE / ID3 APIC blocks!)
         val embedded = runCatching {
             readEmbeddedFromUri(context, trackUri)
         }.getOrNull()
         if (!embedded.isNullOrBlank()) {
             return sanitizeText(embedded) to "local:embedded"
+        }
+
+        // 3. Scoped Storage MediaStore sidecar fallback ONLY when (1) and (2) both missed (avoids 1-3s query on every track!)
+        if (!info.displayName.isNullOrBlank()) {
+            readSidecarLyricsMediaStore(context, info.displayName, info.relativePath)?.let {
+                return sanitizeText(it) to "local:sidecar"
+            }
         }
 
         return null
@@ -175,21 +177,143 @@ object LocalLyricsReader {
         }.getOrNull()
     }
 
+    private fun skipFully(stream: InputStream, count: Long): Boolean {
+        var remaining = count
+        val scratch = ByteArray(16384)
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val n = stream.read(scratch, 0, minOf(scratch.size.toLong(), remaining).toInt())
+                if (n <= 0) return false
+                remaining -= n
+            }
+        }
+        return true
+    }
+
+    private fun readExactly(stream: InputStream, count: Int): ByteArray? {
+        val out = ByteArray(count)
+        var off = 0
+        while (off < count) {
+            val n = stream.read(out, off, count - off)
+            if (n <= 0) return null
+            off += n
+        }
+        return out
+    }
+
+    private fun readFlacVorbisStreaming(context: Context, uriStr: String): String? {
+        openTrackStream(context, uriStr)?.use { stream ->
+            val magic = readExactly(stream, 4) ?: return null
+            if (magic[0] != 'f'.code.toByte() || magic[1] != 'L'.code.toByte() ||
+                magic[2] != 'a'.code.toByte() || magic[3] != 'C'.code.toByte()
+            ) return null
+            while (true) {
+                val hdr = readExactly(stream, 4) ?: return null
+                val b0 = hdr[0].toInt() and 0xFF
+                val isLast = (b0 and 0x80) != 0
+                val blockType = b0 and 0x7F
+                val length = ((hdr[1].toInt() and 0xFF) shl 16) or
+                    ((hdr[2].toInt() and 0xFF) shl 8) or
+                    (hdr[3].toInt() and 0xFF)
+                if (blockType == 4 && length in 8..1_048_576) {
+                    val body = readExactly(stream, length) ?: return null
+                    extractVorbisCommentLyrics(body, 0, length)?.let { return it }
+                } else {
+                    if (!skipFully(stream, length.toLong())) return null
+                }
+                if (isLast) return null
+            }
+        }
+        return null
+    }
+
+    private fun readId3v2Streaming(context: Context, uriStr: String, tagSize: Int, major: Int, tagFlags: Int): String? {
+        // Unsynchronised v2.3 tags must be decoded as a whole buffer; otherwise stream frames directly past APIC!
+        if (major == 3 && (tagFlags and 0x80) != 0) return null
+        val tagUnsync = (tagFlags and 0x80) != 0
+        openTrackStream(context, uriStr)?.use { stream ->
+            if (!skipFully(stream, 10L)) return null
+            var remaining = tagSize
+            if ((tagFlags and 0x40) != 0 && remaining >= 4) {
+                val extHdr = readExactly(stream, 4) ?: return null
+                remaining -= 4
+                val extSize = if (major == 4) syncsafeInt(extHdr, 0) else bigEndianInt(extHdr, 0)
+                val skipExt = if (major == 4) (extSize - 4).coerceAtLeast(0) else extSize.coerceAtLeast(0)
+                if (skipExt > remaining || !skipFully(stream, skipExt.toLong())) return null
+                remaining -= skipExt
+            }
+
+            var usltBest: String? = null
+            var syltBest: String? = null
+            var txxxBest: String? = null
+
+            while (remaining >= 10) {
+                val fhdr = readExactly(stream, 10) ?: break
+                remaining -= 10
+                if (fhdr[0] == 0.toByte()) break
+                val frameId = String(fhdr, 0, 4, Charsets.ISO_8859_1)
+                val rawFrameSize = if (major == 4) syncsafeInt(fhdr, 4) else bigEndianInt(fhdr, 4)
+                val frameFlags2 = fhdr[9].toInt() and 0xFF
+                if (rawFrameSize <= 0 || rawFrameSize > remaining) break
+                remaining -= rawFrameSize
+
+                if ((frameId == "USLT" || frameId == "SYLT" || frameId == "TXXX") && rawFrameSize <= 1_048_576) {
+                    val rawFrame = readExactly(stream, rawFrameSize) ?: break
+                    val isFrameUnsync = major == 4 && (tagUnsync || (frameFlags2 and 0x02) != 0)
+                    val hasDataLenInd = major == 4 && (frameFlags2 and 0x01) != 0
+                    var frameBytes = if (isFrameUnsync) removeUnsync(rawFrame, 0, rawFrame.size) else rawFrame
+                    if (hasDataLenInd && frameBytes.size > 4) {
+                        frameBytes = frameBytes.copyOfRange(4, frameBytes.size)
+                    }
+                    when (frameId) {
+                        "SYLT" -> parseSyltFrame(frameBytes)?.let { if (syltBest == null) syltBest = it }
+                        "USLT" -> parseUsltFrame(frameBytes)?.let { candidate ->
+                            if (usltBest == null || (candidate.contains("[0") && !usltBest!!.contains("[0"))) {
+                                usltBest = candidate
+                            }
+                        }
+                        "TXXX" -> parseTxxxLyricsFrame(frameBytes)?.let { candidate ->
+                            if (txxxBest == null || (candidate.contains("[0") && !txxxBest!!.contains("[0"))) {
+                                txxxBest = candidate
+                            }
+                        }
+                    }
+                } else {
+                    if (!skipFully(stream, rawFrameSize.toLong())) break
+                }
+            }
+            return syltBest ?: usltBest ?: txxxBest
+        }
+        return null
+    }
+
     private fun readEmbeddedFromUri(context: Context, uriStr: String): String? {
+        val probe = openTrackStream(context, uriStr)?.use { readExactly(it, 12) } ?: return null
+
+        // 1. FLAC ("fLaC") — stream metadata blocks directly so >2 MB PICTURE blocks never hide lyrics!
+        if (probe[0] == 'f'.code.toByte() && probe[1] == 'L'.code.toByte() &&
+            probe[2] == 'a'.code.toByte() && probe[3] == 'C'.code.toByte()
+        ) {
+            return readFlacVorbisStreaming(context, uriStr)
+        }
+
+        // 2. ID3v2 ("ID3") — stream-skip APIC frames when tag > 2 MB!
+        if (probe[0] == 'I'.code.toByte() && probe[1] == 'D'.code.toByte() && probe[2] == '3'.code.toByte()) {
+            val major = probe[3].toInt() and 0xFF
+            val tagFlags = probe[5].toInt() and 0xFF
+            val tagSize = syncsafeInt(probe, 6)
+            if (tagSize > MAX_HEADER_READ - 10) {
+                readId3v2Streaming(context, uriStr, tagSize, major, tagFlags)?.let { return it }
+            }
+            val head = openTrackStream(context, uriStr)?.use { readUpTo(it, minOf(tagSize + 10, MAX_HEADER_READ)) } ?: return null
+            return parseId3v2Lyrics(head)
+        }
+
         val head = openTrackStream(context, uriStr)?.use { readUpTo(it, MAX_HEADER_READ) } ?: return null
         if (head.size < 12) return null
-
-        // 1. FLAC ("fLaC")
-        if (head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() &&
-            head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
-        ) {
-            parseFlacVorbisLyrics(head)?.let { return it }
-        }
-
-        // 2. ID3v2 ("ID3")
-        if (head[0] == 'I'.code.toByte() && head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte()) {
-            parseId3v2Lyrics(head)?.let { return it }
-        }
 
         // 3. MP4 / M4A ("ftyp") — check head first, then tail 2 MB for end-of-file moov atoms!
         if (head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&

@@ -183,6 +183,42 @@ private enum PlayerOverlayPanel: Equatable {
 
 private struct MusicVideoWebView: UIViewRepresentable {
     let videoId: String
+    var liveSnapshot: Binding<UIImage?>? = nil
+
+    final class Coordinator {
+        var timer: Timer?
+        weak var webView: WKWebView?
+        var snapshotBinding: Binding<UIImage?>?
+        var activeVideoId: String?
+
+        func startSamplingIfNeeded() {
+            guard snapshotBinding != nil, timer == nil else { return }
+            timer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: true) { [weak self] _ in
+                guard let self, let web = self.webView, let binding = self.snapshotBinding else { return }
+                guard web.window != nil, web.bounds.width > 10, web.bounds.height > 10 else { return }
+                let cfg = WKSnapshotConfiguration()
+                cfg.rect = web.bounds
+                cfg.snapshotWidth = NSNumber(value: 48)
+                web.takeSnapshot(with: cfg) { image, _ in
+                    guard let image else { return }
+                    DispatchQueue.main.async {
+                        binding.wrappedValue = image
+                    }
+                }
+            }
+        }
+
+        func stopSampling() {
+            timer?.invalidate()
+            timer = nil
+        }
+
+        deinit {
+            stopSampling()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
@@ -192,11 +228,18 @@ private struct MusicVideoWebView: UIViewRepresentable {
         web.isOpaque = false
         web.backgroundColor = .black
         web.scrollView.isScrollEnabled = false
+        context.coordinator.webView = web
+        context.coordinator.snapshotBinding = liveSnapshot
+        context.coordinator.startSamplingIfNeeded()
         return web
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        if uiView.accessibilityIdentifier == videoId { return }
+        context.coordinator.webView = uiView
+        context.coordinator.snapshotBinding = liveSnapshot
+        context.coordinator.startSamplingIfNeeded()
+        if context.coordinator.activeVideoId == videoId { return }
+        context.coordinator.activeVideoId = videoId
         uiView.accessibilityIdentifier = videoId
         let html = """
         <!DOCTYPE html><html><head>
@@ -208,6 +251,96 @@ private struct MusicVideoWebView: UIViewRepresentable {
         </body></html>
         """
         uiView.loadHTMLString(html, baseURL: URL(string: "https://app.lokal.mobile.native/"))
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopSampling()
+        DispatchQueue.main.async {
+            coordinator.snapshotBinding?.wrappedValue = nil
+        }
+    }
+}
+
+/// Shared single-decoder AVQueuePlayer host so a moving cover drives BOTH the main artwork
+/// and its dynamic blurred mirrored reflection / ambient backdrop with zero double decoding.
+final class SharedMotionPlayerHost: ObservableObject {
+    @Published private(set) var player: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
+    private var loadedUrl: String?
+
+    func sync(urlString: String?, isPlaying: Bool) {
+        guard let urlString, !urlString.isEmpty else {
+            teardown()
+            return
+        }
+        if loadedUrl != urlString {
+            teardown()
+            loadedUrl = urlString
+            let resolvedUrl: URL? = {
+                if urlString.hasPrefix("file://") {
+                    let rawPath = String(urlString.dropFirst("file://".count))
+                    let decoded = rawPath.removingPercentEncoding ?? rawPath
+                    return URL(fileURLWithPath: decoded)
+                }
+                if urlString.hasPrefix("/") {
+                    return URL(fileURLWithPath: urlString)
+                }
+                return URL(string: urlString)
+            }()
+            if let url = resolvedUrl {
+                let item = AVPlayerItem(url: url)
+                let qp = AVQueuePlayer(playerItem: item)
+                qp.isMuted = true
+                qp.actionAtItemEnd = .none
+                looper = AVPlayerLooper(player: qp, templateItem: item)
+                player = qp
+            }
+        }
+        if isPlaying {
+            player?.play()
+        } else {
+            player?.pause()
+        }
+    }
+
+    func teardown() {
+        looper?.disableLooping()
+        looper = nil
+        player?.pause()
+        player = nil
+        loadedUrl = nil
+    }
+
+    deinit {
+        teardown()
+    }
+}
+
+struct SharedAVPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    var videoGravity: AVLayerVideoGravity = .resizeAspectFill
+
+    final class LayerHostView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> LayerHostView {
+        let view = LayerHostView()
+        view.backgroundColor = .clear
+        view.clipsToBounds = true
+        view.playerLayer.videoGravity = videoGravity
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: LayerHostView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        if uiView.playerLayer.videoGravity != videoGravity {
+            uiView.playerLayer.videoGravity = videoGravity
+        }
     }
 }
 
@@ -305,6 +438,8 @@ struct NowPlayingSheet: View {
     @State private var spaceControlsVisible = true
     @State private var videoStageOpen = false
     @State private var videoFullscreenPresented = false
+    @State private var liveVideoSnapshot: UIImage? = nil
+    @StateObject private var motionHost = SharedMotionPlayerHost()
     @State private var wasPlayingBeforeVideo = false
     @State private var pagerIndex: Int = 0
     @State private var syncingPagerFromApp = false
@@ -377,6 +512,14 @@ struct NowPlayingSheet: View {
         let isFullscreenCover = app.artworkStyle == .fullscreenCover && !videoStageOpen && !spaceModeOpen
         let motionPlaybackActive = isSheetSettled && app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
         let motionAllowedForTrack = track.map { !app.isMotionDisabled(for: $0) } ?? false
+        let activeMotionUrl: String? = (
+            (isSheetSettled || motionEverSettled) &&
+            !videoStageOpen &&
+            !spaceModeOpen &&
+            app.motionCoversEnabled &&
+            motionAllowedForTrack &&
+            !reduceMotion
+        ) ? (isFullscreenCover ? (app.activeMotionCover?.verticalUrl ?? app.activeMotionCover?.url) : app.activeMotionCover?.url) : nil
 
         ZStack(alignment: .top) {
             // Skip occluded blurred backdrop when fullscreen cover provides its own base glow + reflection blur.
@@ -387,6 +530,24 @@ struct NowPlayingSheet: View {
                     background: app.accentTheme.backgroundColor,
                     isPlaying: isSheetSettled && app.isPlaying && !reduceMotion
                 )
+                // Dynamic blurred backdrop reacting to live video or moving cover frames!
+                if videoStageOpen, let snap = liveVideoSnapshot {
+                    Image(uiImage: snap)
+                        .resizable()
+                        .scaledToFill()
+                        .scaleEffect(1.4)
+                        .blur(radius: 44)
+                        .saturation(1.22)
+                        .opacity(0.72)
+                        .ignoresSafeArea()
+                } else if let mp = motionHost.player, activeMotionUrl != nil {
+                    SharedAVPlayerLayerView(player: mp)
+                        .scaleEffect(1.4)
+                        .blur(radius: 44)
+                        .saturation(1.18)
+                        .opacity(0.62)
+                        .ignoresSafeArea()
+                }
             } else {
                 app.accentTheme.backgroundColor.ignoresSafeArea()
             }
@@ -414,12 +575,19 @@ struct NowPlayingSheet: View {
                                 .id("fc-blur-" + urlStr)
                                 .transition(.opacity)
 
-                            // Vertically mirrored reflection blur projecting down behind lower controls (1:1 Flutter)
+                            // Vertically mirrored reflection blur projecting down behind lower controls (follows live moving cover!)
                             ZStack {
-                                fullCoverImage(urlString: urlStr, width: geo.size.width, height: reflectionH, maxDim: 256)
-                                    .scaleEffect(x: 1.12, y: -1.16)
-                                    .blur(radius: 34)
-                                    .saturation(1.18)
+                                if let mp = motionHost.player, activeMotionUrl != nil {
+                                    SharedAVPlayerLayerView(player: mp)
+                                        .scaleEffect(x: 1.12, y: -1.16)
+                                        .blur(radius: 34)
+                                        .saturation(1.18)
+                                } else {
+                                    fullCoverImage(urlString: urlStr, width: geo.size.width, height: reflectionH, maxDim: 256)
+                                        .scaleEffect(x: 1.12, y: -1.16)
+                                        .blur(radius: 34)
+                                        .saturation(1.18)
+                                }
                                 LinearGradient(
                                     stops: [
                                         .init(color: Color.white.opacity(0.06), location: 0.0),
@@ -459,13 +627,13 @@ struct NowPlayingSheet: View {
                                 .id("fc-art-" + urlStr)
                                 .transition(.opacity)
                         }
-                        if (isSheetSettled || motionEverSettled), let motion = app.activeMotionCover, app.motionCoversEnabled, motionAllowedForTrack, !reduceMotion {
+                        if let mp = motionHost.player, let motion = app.activeMotionCover, activeMotionUrl != nil {
                             if motion.isSpotifyCanvas {
-                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: motionPlaybackActive)
+                                SharedAVPlayerLayerView(player: mp)
                                     .frame(width: geo.size.width, height: geo.size.height)
                                     .clipped()
                             } else {
-                                MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: motionPlaybackActive)
+                                SharedAVPlayerLayerView(player: mp)
                                     .frame(width: geo.size.width, height: bannerH)
                                     .clipped()
                                     .mask(LinearGradient(stops: fadeStops, startPoint: .top, endPoint: .bottom))
@@ -766,8 +934,19 @@ struct NowPlayingSheet: View {
             prefetchAdjacentCovers()
             if videoStageOpen {
                 videoStageOpen = false
+                liveVideoSnapshot = nil
                 wasPlayingBeforeVideo = false
             }
+        }
+        .onChange(of: activeMotionUrl) { newUrl in
+            motionHost.sync(urlString: newUrl, isPlaying: motionPlaybackActive)
+        }
+        .onChange(of: motionPlaybackActive) { playing in
+            motionHost.sync(urlString: activeMotionUrl, isPlaying: playing)
+        }
+        .onDisappear {
+            motionHost.teardown()
+            liveVideoSnapshot = nil
         }
         .fullScreenCover(isPresented: $videoFullscreenPresented) {
             if let vid = app.matchedMusicVideoId {
@@ -885,16 +1064,24 @@ struct NowPlayingSheet: View {
                     let videoW = geo.size.width
                     let videoH = videoW * 9 / 16
                     ZStack {
-                        AsyncImage(url: URL(string: "https://i.ytimg.com/vi/\(vid)/hqdefault.jpg")) { phase in
-                            if case .success(let img) = phase {
-                                img.resizable().scaledToFill()
+                        Group {
+                            if let snap = liveVideoSnapshot {
+                                Image(uiImage: snap)
+                                    .resizable()
+                                    .scaledToFill()
                             } else {
-                                Color.clear
+                                AsyncImage(url: URL(string: "https://i.ytimg.com/vi/\(vid)/hqdefault.jpg")) { phase in
+                                    if case .success(let img) = phase {
+                                        img.resizable().scaledToFill()
+                                    } else {
+                                        Color.clear
+                                    }
+                                }
                             }
                         }
                         .frame(width: videoW * 1.16, height: videoH * 1.65)
                         .blur(radius: 44)
-                        .opacity(0.76)
+                        .opacity(0.78)
                         .mask(
                             LinearGradient(
                                 stops: [
@@ -910,7 +1097,7 @@ struct NowPlayingSheet: View {
                         )
 
                         ZStack(alignment: .topTrailing) {
-                            MusicVideoWebView(videoId: vid)
+                            MusicVideoWebView(videoId: vid, liveSnapshot: $liveVideoSnapshot)
                                 .frame(width: videoW, height: videoH)
                             Button {
                                 videoFullscreenPresented = true
@@ -950,8 +1137,8 @@ struct NowPlayingSheet: View {
                                         )
                                         .frame(width: side, height: side)
                                         .clipShape(Circle())
-                                        if let motion = activeMotion {
-                                            MotionCoverAVPlayerView(urlString: motion.url, isPlaying: motionPlaybackActive)
+                                        if let mp = motionHost.player, activeMotion != nil {
+                                            SharedAVPlayerLayerView(player: mp)
                                                 .frame(width: side, height: side)
                                                 .clipShape(Circle())
                                         }
@@ -977,8 +1164,8 @@ struct NowPlayingSheet: View {
                                             seed: "\(pageTrack.artist):\(pageTrack.album)",
                                             showBorder: true
                                         )
-                                        if let motion = activeMotion {
-                                            MotionCoverAVPlayerView(urlString: motion.url, isPlaying: motionPlaybackActive)
+                                        if let mp = motionHost.player, activeMotion != nil {
+                                            SharedAVPlayerLayerView(player: mp)
                                                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                         }
                                     }
@@ -1169,168 +1356,201 @@ struct NowPlayingSheet: View {
     private func spaceModeOverlay(track: Track, accent: Color) -> some View {
         let grouped = groupLeadAndBackingLines(app.lyricsDocument?.lines ?? [])
 
-        ZStack(alignment: .top) {
-            Color(red: 0.024, green: 0.024, blue: 0.035).ignoresSafeArea()
+        GeometryReader { geo in
+            let safeTop = geo.safeAreaInsets.top
+            let bannerHeight = min(geo.size.height * 0.62, geo.size.width + safeTop + 20)
+            let reflectionTop = max(0, bannerHeight - 96)
+            let reflectionHeight = max(220, geo.size.height - reflectionTop)
+            let bannerStops: [Gradient.Stop] = [Gradient.Stop(color: .black, location: 0.0)] + (0...16).map { i -> Gradient.Stop in
+                let t = Double(i) / 16.0
+                let smoother = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+                return Gradient.Stop(color: Color.black.opacity(1.0 - smoother), location: 0.54 + 0.46 * t)
+            }
 
-            // Default Space Mode background: Image-1 uncropped 1:1 full cover + feathered edges + mirror blur reflection
-            if let urlStr = track.artworkUri {
-                GeometryReader { geo in
-                    let coverSize = geo.size.width
-                    let topStripH: CGFloat = 58
-                    VStack(spacing: 0) {
-                        fullCoverImage(urlString: urlStr, width: geo.size.width, height: coverSize, maxDim: 160)
-                            .scaleEffect(x: 1, y: -1)
-                            .frame(width: geo.size.width, height: topStripH)
+            ZStack(alignment: .top) {
+                Color(red: 0.024, green: 0.024, blue: 0.035).ignoresSafeArea()
+
+                // Seamless overlapping Space Mode background: ambient glow + mirrored reflection + smootherstep full cover
+                if let urlStr = track.artworkUri {
+                    ZStack(alignment: .top) {
+                        // Layer 1: Full-screen ambient blurred base
+                        fullCoverImage(urlString: urlStr, width: geo.size.width, height: geo.size.height, maxDim: 160)
+                            .scaleEffect(1.4)
+                            .blur(radius: 84)
+                            .opacity(0.68)
+                            .frame(width: geo.size.width, height: geo.size.height)
                             .clipped()
-                            .blur(radius: 32)
 
-                        fullCoverImage(urlString: urlStr, width: coverSize, height: coverSize)
+                        // Layer 2: Overlapping mirrored reflection blur fading in seamlessly behind cover edge
+                        fullCoverImage(urlString: urlStr, width: geo.size.width, height: reflectionHeight, maxDim: 256)
+                            .scaleEffect(x: 1.08, y: -1)
+                            .blur(radius: 52)
+                            .frame(width: geo.size.width, height: reflectionHeight)
+                            .clipped()
                             .mask(
                                 LinearGradient(
                                     stops: [
                                         .init(color: .clear, location: 0.00),
-                                        .init(color: .black, location: 0.08),
-                                        .init(color: .black, location: 0.80),
-                                        .init(color: .clear, location: 1.00)
+                                        .init(color: .black, location: 0.22),
+                                        .init(color: .black, location: 1.00)
                                     ],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 )
                             )
+                            .offset(y: reflectionTop)
 
-                        fullCoverImage(urlString: urlStr, width: geo.size.width * 1.08, height: max(220, geo.size.height - topStripH - coverSize), maxDim: 160)
-                            .scaleEffect(x: 1, y: -1)
-                            .frame(width: geo.size.width, height: max(220, geo.size.height - topStripH - coverSize))
+                        // Layer 3: Edge-to-edge full-bleed cover starting at y = 0 with smootherstep bottom fade
+                        fullCoverImage(urlString: urlStr, width: geo.size.width, height: bannerHeight)
+                            .frame(width: geo.size.width, height: bannerHeight)
                             .clipped()
-                            .blur(radius: 38)
+                            .mask(
+                                LinearGradient(
+                                    stops: bannerStops,
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                     }
                     .drawingGroup()
                     .ignoresSafeArea()
+
+                    // Layer 4: Smooth readability scrim
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(0.28), location: 0.00),
+                            .init(color: .clear, location: 0.18),
+                            .init(color: Color.black.opacity(0.14), location: 0.48),
+                            .init(color: Color.black.opacity(0.62), location: 0.68),
+                            .init(color: Color.black.opacity(0.86), location: 1.00)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
                 }
-                .ignoresSafeArea()
 
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.black.opacity(0.32), location: 0.00),
-                        .init(color: .clear, location: 0.18),
-                        .init(color: Color.black.opacity(0.18), location: 0.46),
-                        .init(color: Color.black.opacity(0.62), location: 0.64),
-                        .init(color: Color.black.opacity(0.86), location: 1.00)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-            }
-
-            VStack(spacing: 14) {
-                HStack {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.90)) {
-                            spaceModeOpen = false
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("Exit Space")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.black.opacity(0.34))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.75))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer()
-
-                    HStack(spacing: 6) {
+                VStack(spacing: 0) {
+                    // Header keeps fixed height so lyrics never jump
+                    HStack {
                         Button {
-                            app.showLyricsTranslation.toggle()
-                            if app.showLyricsTranslation { app.showLyricsRomanization = false }
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.90)) {
+                                spaceModeOpen = false
+                            }
                         } label: {
-                            Text("Translate")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(app.showLyricsTranslation ? .black : .white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(app.showLyricsTranslation ? accent : Color.white.opacity(0.12))
-                                .clipShape(Capsule())
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Exit Space")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.34))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.75))
+                            .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        Button {
-                            app.showLyricsRomanization.toggle()
-                            if app.showLyricsRomanization { app.showLyricsTranslation = false }
-                        } label: {
-                            Text("Romaji")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(app.showLyricsRomanization ? .black : .white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(app.showLyricsRomanization ? accent : Color.white.opacity(0.12))
-                                .clipShape(Capsule())
+
+                        Spacer()
+
+                        HStack(spacing: 6) {
+                            Button {
+                                app.showLyricsTranslation.toggle()
+                                if app.showLyricsTranslation { app.showLyricsRomanization = false }
+                            } label: {
+                                Text("Translate")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(app.showLyricsTranslation ? .black : .white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(app.showLyricsTranslation ? accent : Color.white.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                app.showLyricsRomanization.toggle()
+                                if app.showLyricsRomanization { app.showLyricsTranslation = false }
+                            } label: {
+                                Text("Romaji")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(app.showLyricsRomanization ? .black : .white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(app.showLyricsRomanization ? accent : Color.white.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
-                }
-                .padding(.horizontal, 22)
-                .padding(.top, 56)
-                .opacity(spaceControlsVisible ? 1 : 0)
+                    .padding(.horizontal, 22)
+                    .padding(.top, max(safeTop + 8, 52))
+                    .frame(height: max(safeTop + 56, 100), alignment: .bottom)
+                    .opacity(spaceControlsVisible ? 1 : 0)
+                    .allowsHitTesting(spaceControlsVisible)
 
-                Spacer()
+                    // Reserve upper artwork focal zone so lyrics sit centered in lower-middle zone
+                    Color.clear
+                        .frame(height: max(180, bannerHeight - max(safeTop + 56, 100) - 24))
 
-                SpaceLyricsStageView(grouped: grouped, reduceMotion: reduceMotion)
+                    Spacer(minLength: 0)
 
-                // Compact tap-to-hide transport controls
-                VStack(spacing: 10) {
-                    SpaceSeekSliderView()
-                        .padding(.horizontal, 24)
+                    SpaceLyricsStageView(grouped: grouped, reduceMotion: reduceMotion)
 
-                    HStack(spacing: 18) {
-                        Button { app.previousTrack() } label: {
-                            Image(systemName: "backward.fill")
-                                .font(.system(size: 20))
-                                .foregroundColor(.white)
-                                .frame(width: 48, height: 44)
+                    Spacer(minLength: 0)
+
+                    // Fixed-height tap-to-hide transport controls (fade opacity without shifting lyrics)
+                    VStack(spacing: 10) {
+                        SpaceSeekSliderView()
+                            .padding(.horizontal, 24)
+
+                        HStack(spacing: 18) {
+                            Button { app.previousTrack() } label: {
+                                Image(systemName: "backward.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundColor(.white)
+                                    .frame(width: 48, height: 44)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { app.togglePlayPause() } label: {
+                                Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                                    .frame(width: app.isPlaying ? 96 : 74, height: 48)
+                                    .background(Color.white)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { app.nextTrack() } label: {
+                                Image(systemName: "forward.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundColor(.white)
+                                    .frame(width: 48, height: 44)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-
-                        Button { app.togglePlayPause() } label: {
-                            Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 22, weight: .bold))
-                                .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                                .frame(width: app.isPlaying ? 96 : 74, height: 48)
-                                .background(Color.white)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button { app.nextTrack() } label: {
-                            Image(systemName: "forward.fill")
-                                .font(.system(size: 20))
-                                .foregroundColor(.white)
-                                .frame(width: 48, height: 44)
-                        }
-                        .buttonStyle(.plain)
+                        Text("Tap anywhere to hide or reveal controls")
+                            .font(.system(size: 11))
+                            .foregroundColor(Color.white.opacity(0.42))
+                            .padding(.bottom, 16)
                     }
-                    Text("Tap anywhere to hide or reveal controls")
-                        .font(.system(size: 11))
-                        .foregroundColor(Color.white.opacity(0.42))
-                        .padding(.bottom, 16)
+                    .padding(.top, 8)
+                    .opacity(spaceControlsVisible ? 1 : 0)
+                    .allowsHitTesting(spaceControlsVisible)
                 }
-                .opacity(spaceControlsVisible ? 1 : 0)
+                .padding(.bottom, 14)
             }
-            .padding(.bottom, 14)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.22)) {
-                spaceControlsVisible.toggle()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    spaceControlsVisible.toggle()
+                }
             }
         }
+        .ignoresSafeArea()
     }
 
     private func groupLeadAndBackingLines(_ lines: [LyricsLine]) -> [(origIdx: Int, lead: LyricsLine, standaloneBg: LyricsLine?)] {

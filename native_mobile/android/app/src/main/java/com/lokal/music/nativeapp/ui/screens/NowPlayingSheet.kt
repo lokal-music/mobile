@@ -52,6 +52,7 @@ import coil.Coil
 import coil.request.ImageRequest
 import coil.size.Size
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -90,7 +91,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -212,6 +216,8 @@ fun NowPlayingFullSheet(
     var videoPlaying by remember(track?.id, videoStageOpen) { mutableStateOf(true) }
     var videoSeekRequest by remember(track?.id, videoStageOpen) { mutableStateOf<Pair<Long, Int>?>(null) }
     var videoPlayToggleNonce by remember(track?.id, videoStageOpen) { mutableIntStateOf(0) }
+    var liveMotionFrame by remember(track?.id) { mutableStateOf<ImageBitmap?>(null) }
+    var liveVideoFrame by remember(track?.id, videoStageOpen) { mutableStateOf<ImageBitmap?>(null) }
     var spaceModeOpen by remember { mutableStateOf(false) }
     var clearViewHidden by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
@@ -442,6 +448,16 @@ fun NowPlayingFullSheet(
                 motionEverSettled = true
             }
         }
+        LaunchedEffect(motionPlaybackActive, motionDisabledForTrack, track?.id) {
+            if (!motionPlaybackActive || motionDisabledForTrack) {
+                liveMotionFrame = null
+            }
+        }
+        LaunchedEffect(videoStageOpen) {
+            if (!videoStageOpen) {
+                liveVideoFrame = null
+            }
+        }
 
         // Skip occluded AmbientMeshBackdrop when Fullscreen Cover covers the full screen (cuts blur passes in half!).
         if (!showFullscreenPoster) {
@@ -451,6 +467,26 @@ fun NowPlayingFullSheet(
                 renderingBudget = state.renderingBudget,
                 animate = !reducedMotion && isSheetSettled
             )
+            val dynamicBgFrame = if (videoStageOpen) liveVideoFrame else liveMotionFrame
+            if (dynamicBgFrame != null && state.renderingBudget == RenderingBudget.FULL && !reducedMotion) {
+                Image(
+                    bitmap = dynamicBgFrame,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Medium,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .let { m ->
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(72.dp)
+                            else m.alpha(0.45f)
+                        }
+                        .graphicsLayer {
+                            scaleX = 1.4f
+                            scaleY = 1.4f
+                            alpha = if (videoStageOpen) 0.72f else 0.62f
+                        }
+                )
+            }
         }
 
         if (showFullscreenPoster && track != null) {
@@ -533,21 +569,38 @@ fun NowPlayingFullSheet(
                             val reflectionTop = (bannerHeight - 96.dp).coerceAtLeast(0.dp)
                             val reflectionHeight = (maxHeight - reflectionTop).coerceAtLeast(180.dp)
 
-                            // Downsampled ambient base glow (.blur BEFORE .graphicsLayer caches blur once!)
-                            AsyncImage(
-                                model = glowRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .let { m ->
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
-                                        else m.alpha(0.45f)
-                                    }
-                                    .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.65f }
-                            )
+                            // Downsampled ambient base glow (follows live moving cover frames when available!)
+                            val baseLiveFrame = liveMotionFrame
+                            if (baseLiveFrame != null) {
+                                Image(
+                                    bitmap = baseLiveFrame,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    filterQuality = FilterQuality.Medium,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .let { m ->
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
+                                            else m.alpha(0.45f)
+                                        }
+                                        .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.68f }
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = glowRequest,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .let { m ->
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
+                                            else m.alpha(0.45f)
+                                        }
+                                        .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.65f }
+                                )
+                            }
 
-                            // Vertically mirrored reflection blur projecting down behind controls (1:1 Flutter reflection)
+                            // Vertically mirrored reflection blur projecting down behind controls (follows live moving cover!)
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
@@ -561,21 +614,40 @@ fun NowPlayingFullSheet(
                                         drawRect(brush = reflectionMaskBrush, blendMode = BlendMode.DstIn)
                                     }
                             ) {
-                                AsyncImage(
-                                    model = reflectRequest,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .let { m ->
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
-                                            else m.alpha(0.55f)
-                                        }
-                                        .graphicsLayer {
-                                            scaleY = -1.16f
-                                            scaleX = 1.12f
-                                        }
-                                )
+                                if (baseLiveFrame != null) {
+                                    Image(
+                                        bitmap = baseLiveFrame,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = FilterQuality.Medium,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .let { m ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
+                                                else m.alpha(0.55f)
+                                            }
+                                            .graphicsLayer {
+                                                scaleY = -1.16f
+                                                scaleX = 1.12f
+                                            }
+                                    )
+                                } else {
+                                    AsyncImage(
+                                        model = reflectRequest,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .let { m ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
+                                                else m.alpha(0.55f)
+                                            }
+                                            .graphicsLayer {
+                                                scaleY = -1.16f
+                                                scaleX = 1.12f
+                                            }
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -615,6 +687,7 @@ fun NowPlayingFullSheet(
                                     MotionCoverVideo(
                                         url = motion.verticalUrl ?: motion.url,
                                         playing = motionPlaybackActive,
+                                        onLiveFrame = { liveMotionFrame = it },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -625,6 +698,7 @@ fun NowPlayingFullSheet(
                                 MotionCoverVideo(
                                     url = canvasMotion.verticalUrl ?: canvasMotion.url,
                                     playing = motionPlaybackActive,
+                                    onLiveFrame = { liveMotionFrame = it },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -774,7 +848,8 @@ fun NowPlayingFullSheet(
                                                     videoPlaying = playing
                                                 },
                                                 onToggleFill = { videoFillMode = !videoFillMode },
-                                                onClose = { closeVideoStage() }
+                                                onClose = { closeVideoStage() },
+                                                onLiveFrame = { liveVideoFrame = it }
                                             )
                                         } else {
                                             // Native Jetpack Compose HorizontalPager: each song in the queue is its own real page
@@ -884,6 +959,7 @@ fun NowPlayingFullSheet(
                                                                     MotionCoverVideo(
                                                                         url = squareMotion.url,
                                                                         playing = motionPlaybackActive,
+                                                                        onLiveFrame = { liveMotionFrame = it },
                                                                         modifier = Modifier.fillMaxSize().clip(CircleShape)
                                                                     )
                                                                 }
@@ -941,6 +1017,7 @@ fun NowPlayingFullSheet(
                                                                 MotionCoverVideo(
                                                                     url = squareMotion.url,
                                                                     playing = motionPlaybackActive,
+                                                                    onLiveFrame = { liveMotionFrame = it },
                                                                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(LokalRadius.Lg))
                                                                 )
                                                             }
@@ -1862,11 +1939,47 @@ private fun CompactVolumeBar(
     }
 }
 
+private fun applyTextureAspectTransform(
+    tv: android.view.TextureView,
+    vw: Int,
+    vh: Int,
+    fillCrop: Boolean
+) {
+    val viewW = tv.width.toFloat()
+    val viewH = tv.height.toFloat()
+    if (viewW <= 0f || viewH <= 0f || vw <= 0 || vh <= 0) return
+    val videoAspect = vw.toFloat() / vh.toFloat()
+    val viewAspect = viewW / viewH
+    val scaleX: Float
+    val scaleY: Float
+    if (fillCrop) {
+        if (videoAspect > viewAspect) {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        }
+    } else {
+        if (videoAspect > viewAspect) {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        } else {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        }
+    }
+    val m = android.graphics.Matrix()
+    m.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+    tv.setTransform(m)
+}
+
 @Composable
 internal fun MotionCoverVideo(
     url: String,
     playing: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLiveFrame: ((ImageBitmap) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var firstFrameRendered by remember(url) { mutableStateOf(false) }
@@ -1877,6 +1990,7 @@ internal fun MotionCoverVideo(
     )
     var videoWidth by remember(url) { mutableStateOf(0) }
     var videoHeight by remember(url) { mutableStateOf(0) }
+    var textureViewRef by remember(url) { mutableStateOf<android.view.TextureView?>(null) }
     val exoPlayer = remember(url) {
         ExoPlayer.Builder(context)
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
@@ -1911,40 +2025,37 @@ internal fun MotionCoverVideo(
     LaunchedEffect(exoPlayer, playing) {
         exoPlayer.playWhenReady = playing
     }
-    fun applyCenterCrop(tv: android.view.TextureView, vw: Int, vh: Int) {
-        val viewW = tv.width.toFloat()
-        val viewH = tv.height.toFloat()
-        if (viewW <= 0f || viewH <= 0f || vw <= 0 || vh <= 0) return
-        val videoAspect = vw.toFloat() / vh.toFloat()
-        val viewAspect = viewW / viewH
-        val scaleX: Float
-        val scaleY: Float
-        if (videoAspect > viewAspect) {
-            scaleX = videoAspect / viewAspect
-            scaleY = 1f
-        } else {
-            scaleX = 1f
-            scaleY = viewAspect / videoAspect
+    LaunchedEffect(url, playing, firstFrameRendered, onLiveFrame) {
+        val cb = onLiveFrame ?: return@LaunchedEffect
+        if (!playing || !firstFrameRendered) return@LaunchedEffect
+        while (true) {
+            val tv = textureViewRef
+            if (tv != null && tv.isAvailable) {
+                val bmp = runCatching { tv.getBitmap(32, 32) }.getOrNull()
+                if (bmp != null) {
+                    cb(bmp.asImageBitmap())
+                }
+            }
+            delay(140L)
         }
-        val m = android.graphics.Matrix()
-        m.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
-        tv.setTransform(m)
     }
     // TextureView (never SurfaceView!) so Compose BlendMode.DstIn smootherStep fades, rounded clips,
-    // top banner alignment in Fullscreen Cover mode, and rapid track switches all composite cleanly!
+    // top banner alignment in Fullscreen Cover mode, live edge-blur sampling, and rapid switches composite cleanly!
     AndroidView(
         factory = { ctx ->
             android.view.TextureView(ctx).apply {
                 isOpaque = false
+                textureViewRef = this
                 exoPlayer.setVideoTextureView(this)
                 addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                    applyCenterCrop(v as android.view.TextureView, videoWidth, videoHeight)
+                    applyTextureAspectTransform(v as android.view.TextureView, videoWidth, videoHeight, true)
                 }
             }
         },
         update = { tv ->
+            textureViewRef = tv
             exoPlayer.setVideoTextureView(tv)
-            applyCenterCrop(tv, videoWidth, videoHeight)
+            applyTextureAspectTransform(tv, videoWidth, videoHeight, true)
         },
         modifier = modifier.alpha(videoAlpha)
     )
@@ -2027,7 +2138,8 @@ private fun VideoStageBox(
     playToggleNonce: Int,
     onClockUpdate: (posMs: Long, durMs: Long, playing: Boolean) -> Unit,
     onToggleFill: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onLiveFrame: ((ImageBitmap?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val palette = LocalLokalPalette.current
@@ -2039,6 +2151,10 @@ private fun VideoStageBox(
     var nativeReady by remember(videoId) { mutableStateOf(false) }
     var nativePosMs by remember(videoId) { mutableLongStateOf(0L) }
     var nativeDurMs by remember(videoId) { mutableLongStateOf(0L) }
+    var videoWidth by remember(videoId) { mutableIntStateOf(16) }
+    var videoHeight by remember(videoId) { mutableIntStateOf(9) }
+    var textureViewRef by remember(videoId) { mutableStateOf<android.view.TextureView?>(null) }
+    var liveFrame by remember(videoId) { mutableStateOf<ImageBitmap?>(null) }
     var fullscreenControlsShown by remember(videoId) { mutableStateOf(true) }
     var lastAppliedPlayNonce by remember(videoId) { mutableIntStateOf(playToggleNonce) }
     val ambientThumbUrl = remember(videoId, fallbackArtUri) {
@@ -2128,6 +2244,13 @@ private fun VideoStageBox(
                 onClockUpdate(player.currentPosition.coerceAtLeast(0L), nativeDurMs, isPlaying)
             }
 
+            override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    videoWidth = size.width
+                    videoHeight = size.height
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 mode = VideoPlaybackMode.IFRAME_FALLBACK
             }
@@ -2135,7 +2258,24 @@ private fun VideoStageBox(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
+            player.clearVideoSurface()
             player.release()
+            onLiveFrame?.invoke(null)
+        }
+    }
+    LaunchedEffect(mode, nativeReady, nativePlaying, videoId) {
+        if (mode != VideoPlaybackMode.NATIVE_MEDIA3 || !nativeReady || !nativePlaying) return@LaunchedEffect
+        while (true) {
+            val tv = textureViewRef
+            if (tv != null && tv.isAvailable) {
+                val bmp = runCatching { tv.getBitmap(32, 18) }.getOrNull()
+                if (bmp != null) {
+                    val img = bmp.asImageBitmap()
+                    liveFrame = img
+                    onLiveFrame?.invoke(img)
+                }
+            }
+            delay(110L)
         }
     }
 
@@ -2217,28 +2357,28 @@ private fun VideoStageBox(
                 VideoPlaybackMode.NATIVE_MEDIA3 -> {
                     val player = nativePlayer
                     if (player != null) {
+                        val shouldFillCrop = fullscreen && fillMode
                         AndroidView(
                             factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    useController = false
+                                android.view.TextureView(ctx).apply {
+                                    isOpaque = true
                                     keepScreenOn = true
-                                    setBackgroundColor(android.graphics.Color.BLACK)
-                                    resizeMode = if (fullscreen && fillMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } else {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    textureViewRef = this
+                                    player.setVideoTextureView(this)
+                                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                        applyTextureAspectTransform(
+                                            v as android.view.TextureView,
+                                            videoWidth,
+                                            videoHeight,
+                                            shouldFillCrop
+                                        )
                                     }
-                                    this.player = player
                                 }
                             },
-                            update = { view ->
-                                if (view.player !== player) view.player = player
-                                val desiredMode = if (fullscreen && fillMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                } else {
-                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                                if (view.resizeMode != desiredMode) view.resizeMode = desiredMode
+                            update = { tv ->
+                                textureViewRef = tv
+                                player.setVideoTextureView(tv)
+                                applyTextureAspectTransform(tv, videoWidth, videoHeight, shouldFillCrop)
                             },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -2471,7 +2611,7 @@ private fun VideoStageBox(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            // Ambient Edge Blur Projection (Feathered top & bottom glow extending past 16:9 edges)
+            // Ambient Edge Blur Projection (dynamically follows live video edges when playing!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2491,22 +2631,43 @@ private fun VideoStageBox(
                         )
                     }
             ) {
-                AsyncImage(
-                    model = ambientThumbUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.18f
-                            scaleY = 1.32f
-                            alpha = 0.78f
-                        }
-                        .let { m ->
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
-                            else m.alpha(0.45f)
-                        }
-                )
+                val frame = liveFrame
+                if (frame != null) {
+                    Image(
+                        bitmap = frame,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.18f
+                                scaleY = 1.32f
+                                alpha = 0.84f
+                            }
+                            .let { m ->
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
+                                else m.alpha(0.50f)
+                            }
+                    )
+                } else {
+                    AsyncImage(
+                        model = ambientThumbUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.18f
+                                scaleY = 1.32f
+                                alpha = 0.78f
+                            }
+                            .let { m ->
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
+                                else m.alpha(0.45f)
+                            }
+                    )
+                }
             }
             // True edge-to-edge 16:9 video (zero horizontal padding, zero rounded frame, zero overlaid transport)
             stageContent(
@@ -2581,60 +2742,121 @@ private fun SpaceModeOverlay(
                 indication = null
             ) { controlsVisible = !controlsVisible }
     ) {
-        // Default Space Mode background: Full-Cover Art (Image 1 uncropped 1:1 + feathered edges + mirror blur)
+        // Default Space Mode background: seamless overlapping Full-Cover Art + feathered smootherstep fade + mirrored reflection blur
         AmbientMeshBackdrop(
             artworkUri = track.artworkUri,
             seed = track.album,
             renderingBudget = state.renderingBudget,
             animate = !LocalReducedMotion.current
         )
-        if (!track.artworkUri.isNullOrBlank()) {
-            Crossfade(
-                targetState = track.artworkUri,
-                animationSpec = tween(durationMillis = 520),
-                label = "spaceFullCoverCrossfade",
-                modifier = Modifier.fillMaxSize()
-            ) { uri ->
-                if (!uri.isNullOrBlank()) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val coverSize = maxWidth
-                        Column(modifier = Modifier.fillMaxSize()) {
+        val context = LocalContext.current
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+        val spaceBannerFadeBrush = remember {
+            val stops = Array(17) { i ->
+                val t = i / 16f
+                val smoother = t * t * t * (t * (t * 6f - 15f) + 10f)
+                (0.54f + 0.46f * t) to Color.Black.copy(alpha = 1f - smoother)
+            }
+            Brush.verticalGradient(0f to Color.Black, *stops)
+        }
+        val spaceReflectionMaskBrush = remember {
+            Brush.verticalGradient(
+                0.00f to Color.Transparent,
+                0.22f to Color.Black,
+                1.00f to Color.Black
+            )
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val bannerHeight = minOf(maxHeight * 0.62f, maxWidth + statusTop + 20.dp)
+            val reflectionTop = (bannerHeight - 96.dp).coerceAtLeast(0.dp)
+            val reflectionHeight = (maxHeight - reflectionTop).coerceAtLeast(220.dp)
+
+            if (!track.artworkUri.isNullOrBlank()) {
+                Crossfade(
+                    targetState = track.artworkUri,
+                    animationSpec = tween(durationMillis = 520),
+                    label = "spaceFullCoverCrossfade",
+                    modifier = Modifier.fillMaxSize()
+                ) { uri ->
+                    if (!uri.isNullOrBlank()) {
+                        val glowRequest = remember(uri) {
+                            ImageRequest.Builder(context)
+                                .data(uri)
+                                .size(Size(160, 160))
+                                .crossfade(false)
+                                .memoryCacheKey("space_glow160:$uri")
+                                .build()
+                        }
+                        val reflectRequest = remember(uri) {
+                            ImageRequest.Builder(context)
+                                .data(uri)
+                                .size(Size(256, 256))
+                                .crossfade(false)
+                                .memoryCacheKey("space_refl256:$uri")
+                                .build()
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Layer 1: Full-screen downsampled ambient blur
+                            AsyncImage(
+                                model = glowRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .let { m ->
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
+                                        else m.alpha(0.45f)
+                                    }
+                                    .graphicsLayer {
+                                        scaleX = 1.4f
+                                        scaleY = 1.4f
+                                        alpha = 0.68f
+                                    }
+                            )
+
+                            // Layer 2: Overlapping mirrored reflection blur fading in seamlessly behind the cover edge
                             Box(
                                 modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = reflectionTop)
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .height(reflectionHeight)
                                     .clipToBounds()
-                            ) {
-                                AsyncImage(
-                                    model = uri,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                        .graphicsLayer { scaleY = -1f }
-                                        .let { m ->
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
-                                            else m.alpha(0.55f)
-                                        }
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(coverSize)
                                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                                     .drawWithContent {
                                         drawContent()
-                                        drawRect(
-                                            brush = Brush.verticalGradient(
-                                                0.00f to Color.Transparent,
-                                                0.08f to Color.Black,
-                                                0.80f to Color.Black,
-                                                1.00f to Color.Transparent
-                                            ),
-                                            blendMode = BlendMode.DstIn
-                                        )
+                                        drawRect(brush = spaceReflectionMaskBrush, blendMode = BlendMode.DstIn)
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = reflectRequest,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .let { m ->
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(52.dp)
+                                            else m.alpha(0.50f)
+                                        }
+                                        .graphicsLayer {
+                                            scaleY = -1f
+                                            scaleX = 1.08f
+                                        }
+                                )
+                            }
+
+                            // Layer 3: Edge-to-edge full-bleed cover starting at y = 0 with smootherstep bottom fade
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(bannerHeight)
+                                    .clipToBounds()
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(brush = spaceBannerFadeBrush, blendMode = BlendMode.DstIn)
                                     }
                             ) {
                                 AsyncImage(
@@ -2644,62 +2866,45 @@ private fun SpaceModeOverlay(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .clipToBounds()
-                            ) {
-                                AsyncImage(
-                                    model = uri,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            scaleY = -1f
-                                            scaleX = 1.08f
-                                        }
-                                        .let { m ->
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(56.dp)
-                                            else m.alpha(0.45f)
-                                        }
-                                )
-                            }
                         }
                     }
                 }
+                // Layer 4: Smooth readability scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Color(0xFF060609).copy(alpha = 0.28f),
+                                0.18f to Color.Transparent,
+                                0.48f to Color(0xFF060609).copy(alpha = 0.14f),
+                                0.68f to Color(0xFF060609).copy(alpha = 0.62f),
+                                1.00f to Color(0xFF060609).copy(alpha = 0.86f)
+                            )
+                        )
+                )
             }
-            Box(
+
+            val controlsAlpha by animateFloatAsState(
+                targetValue = if (controlsVisible) 1f else 0f,
+                animationSpec = tween(220),
+                label = "spaceControlsAlpha"
+            )
+
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to Color(0xFF060609).copy(alpha = 0.30f),
-                            0.18f to Color.Transparent,
-                            0.46f to Color(0xFF060609).copy(alpha = 0.16f),
-                            0.64f to Color(0xFF060609).copy(alpha = 0.62f),
-                            1.00f to Color(0xFF060609).copy(alpha = 0.84f)
-                        )
-                    )
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Short-lived Space Header
-            Box(modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = controlsVisible,
-                    enter = fadeIn(tween(220)),
-                    exit = fadeOut(tween(220)),
-                    modifier = Modifier.fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Short-lived Space Header (keeps fixed height so lyrics never jump)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .graphicsLayer { alpha = controlsAlpha }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxSize(),
@@ -2709,9 +2914,9 @@ private fun SpaceModeOverlay(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.32f))
+                                .background(Color.Black.copy(alpha = 0.34f))
                                 .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                                .clickable(onClick = onExit)
+                                .then(if (controlsVisible) Modifier.clickable(onClick = onExit) else Modifier)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -2725,165 +2930,178 @@ private fun SpaceModeOverlay(
                                 label = "Translate",
                                 active = state.showLyricsTranslation,
                                 onClick = {
-                                    controller.setLyricsDisplayPrefs(
-                                        showTranslation = !state.showLyricsTranslation,
-                                        showRomanization = false
-                                    )
+                                    if (controlsVisible) {
+                                        controller.setLyricsDisplayPrefs(
+                                            showTranslation = !state.showLyricsTranslation,
+                                            showRomanization = false
+                                        )
+                                    }
                                 }
                             )
                             SpaceToggleChip(
                                 label = "Romaji",
                                 active = state.showLyricsRomanization,
                                 onClick = {
-                                    controller.setLyricsDisplayPrefs(
-                                        showRomanization = !state.showLyricsRomanization,
-                                        showTranslation = false
-                                    )
+                                    if (controlsVisible) {
+                                        controller.setLyricsDisplayPrefs(
+                                            showRomanization = !state.showLyricsRomanization,
+                                            showTranslation = false
+                                        )
+                                    }
                                 }
                             )
                         }
                     }
                 }
-            }
 
-            // Lower Cinema Subtitles anchored cleanly over the mirrored blur reflection
-            Spacer(Modifier.weight(1f))
+                // Reserve upper artwork focal zone so lyrics sit centered in the lower-middle zone
+                Spacer(Modifier.height((bannerHeight - statusTop - 88.dp).coerceAtLeast(180.dp)))
 
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (activeLine != null) {
-                    val vsyncPosState = rememberVsyncPositionMsState(
-                        positionMs = clock.positionMs,
-                        anchorUptimeMs = clock.positionAnchorUptimeMs,
-                        isPlaying = state.isPlaying,
-                        playbackSpeed = state.playbackSpeed,
-                        enabled = !LocalReducedMotion.current
-                    )
-                    val vsyncProvider = remember(vsyncPosState) { { vsyncPosState.value } }
-                    AnimatedContent(
-                        targetState = activeLine,
-                        transitionSpec = {
-                            (fadeIn(tween(260, easing = LokalSpringEasing)) +
-                                slideInVertically(tween(260, easing = LokalSpringEasing)) { it / 5 }) togetherWith
-                                (fadeOut(tween(180)) +
-                                    slideOutVertically(tween(180)) { -it / 6 })
-                        },
-                        label = "spaceActiveLine"
-                    ) { shownLine ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (shownLine.isGap) {
-                                val breakEnd = shownLine.endMs ?: nextLine?.startMs ?: (shownLine.startMs + 4000L)
-                                val exitLeadMs = if (nextLine == null) 50L else 340L
-                                LyricBreakDots(
-                                    startMs = shownLine.startMs,
-                                    endMs = (breakEnd - exitLeadMs).coerceAtLeast(shownLine.startMs + 200L),
-                                    positionMsProvider = vsyncProvider,
-                                    dotDiameter = 18.dp,
-                                    centered = true,
-                                    calm = LocalReducedMotion.current || state.renderingBudget == RenderingBudget.ULTRA,
-                                    tint = Color.White
-                                )
-                            } else {
-                                LyricMotionLine(
-                                    line = shownLine,
-                                    positionMsProvider = vsyncProvider,
-                                    style = TextStyle(
-                                        fontFamily = CalSansFontFamily,
-                                        fontSize = LokalType.Hero,
-                                        lineHeight = 38.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        shadow = Shadow(color = Color.White.copy(alpha = 0.42f), blurRadius = 24f)
-                                    ),
-                                    sungColor = Color.White,
-                                    unsungColor = Color.White.copy(alpha = 0.36f),
-                                    textAlign = TextAlign.Center,
-                                    timing = state.prioritizeSyllableLyrics,
-                                    lightweight = state.renderingBudget != RenderingBudget.FULL,
-                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                )
-                            }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (activeLine != null) {
+                            val vsyncPosState = rememberVsyncPositionMsState(
+                                positionMs = clock.positionMs,
+                                anchorUptimeMs = clock.positionAnchorUptimeMs,
+                                isPlaying = state.isPlaying,
+                                playbackSpeed = state.playbackSpeed,
+                                enabled = !LocalReducedMotion.current
+                            )
+                            val vsyncProvider = remember(vsyncPosState) { { vsyncPosState.value } }
+                            AnimatedContent(
+                                targetState = activeLine,
+                                transitionSpec = {
+                                    (fadeIn(tween(260, easing = LokalSpringEasing)) +
+                                        slideInVertically(tween(260, easing = LokalSpringEasing)) { it / 5 }) togetherWith
+                                        (fadeOut(tween(180)) +
+                                            slideOutVertically(tween(180)) { -it / 6 })
+                                },
+                                label = "spaceActiveLine"
+                            ) { shownLine ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (shownLine.isGap) {
+                                        val breakEnd = shownLine.endMs ?: nextLine?.startMs ?: (shownLine.startMs + 4000L)
+                                        val exitLeadMs = if (nextLine == null) 50L else 340L
+                                        LyricBreakDots(
+                                            startMs = shownLine.startMs,
+                                            endMs = (breakEnd - exitLeadMs).coerceAtLeast(shownLine.startMs + 200L),
+                                            positionMsProvider = vsyncProvider,
+                                            dotDiameter = 18.dp,
+                                            centered = true,
+                                            calm = LocalReducedMotion.current || state.renderingBudget == RenderingBudget.ULTRA,
+                                            tint = Color.White
+                                        )
+                                    } else {
+                                        LyricMotionLine(
+                                            line = shownLine,
+                                            positionMsProvider = vsyncProvider,
+                                            style = TextStyle(
+                                                fontFamily = CalSansFontFamily,
+                                                fontSize = LokalType.Hero,
+                                                lineHeight = 38.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                shadow = Shadow(color = Color.White.copy(alpha = 0.42f), blurRadius = 24f)
+                                            ),
+                                            sungColor = Color.White,
+                                            unsungColor = Color.White.copy(alpha = 0.36f),
+                                            textAlign = TextAlign.Center,
+                                            timing = state.prioritizeSyllableLyrics,
+                                            lightweight = state.renderingBudget != RenderingBudget.FULL,
+                                            modifier = Modifier.padding(horizontal = 8.dp)
+                                        )
+                                    }
 
-                            val bgText = if (shownLine.isGap) null else (shownLine.backgroundText?.takeIf { it.isNotBlank() } ?: activeStandaloneBg?.text)
-                            val bgWords = if (shownLine.backgroundWords.isNotEmpty()) shownLine.backgroundWords else activeStandaloneBg?.words.orEmpty()
-                            if (!bgText.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                if (bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
-                                    LyricMotionLine(
-                                        line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
-                                        positionMsProvider = vsyncProvider,
-                                        style = TextStyle(
-                                            fontFamily = CalSansFontFamily,
-                                            fontSize = 17.sp,
-                                            lineHeight = 22.sp,
-                                            fontStyle = FontStyle.Italic,
-                                            fontWeight = FontWeight.Medium,
-                                            shadow = Shadow(color = Color.Black.copy(alpha = 0.6f), blurRadius = 12f)
-                                        ),
-                                        sungColor = Color.White.copy(alpha = 0.90f),
-                                        unsungColor = Color.White.copy(alpha = 0.36f),
-                                        textAlign = TextAlign.Center,
-                                        timing = true,
-                                        lightweight = state.renderingBudget != RenderingBudget.FULL
-                                    )
-                                } else {
-                                    Text(
-                                        text = bgText,
-                                        fontFamily = CalSansFontFamily,
-                                        fontSize = 17.sp,
-                                        lineHeight = 22.sp,
-                                        fontStyle = FontStyle.Italic,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Color.White.copy(alpha = 0.84f),
-                                        textAlign = TextAlign.Center
-                                    )
+                                    val bgText = if (shownLine.isGap) null else (shownLine.backgroundText?.takeIf { it.isNotBlank() } ?: activeStandaloneBg?.text)
+                                    val bgWords = if (shownLine.backgroundWords.isNotEmpty()) shownLine.backgroundWords else activeStandaloneBg?.words.orEmpty()
+                                    if (!bgText.isNullOrBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        if (bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
+                                            LyricMotionLine(
+                                                line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
+                                                positionMsProvider = vsyncProvider,
+                                                style = TextStyle(
+                                                    fontFamily = CalSansFontFamily,
+                                                    fontSize = 17.sp,
+                                                    lineHeight = 22.sp,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontWeight = FontWeight.Medium,
+                                                    shadow = Shadow(color = Color.Black.copy(alpha = 0.6f), blurRadius = 12f)
+                                                ),
+                                                sungColor = Color.White.copy(alpha = 0.90f),
+                                                unsungColor = Color.White.copy(alpha = 0.36f),
+                                                textAlign = TextAlign.Center,
+                                                timing = true,
+                                                lightweight = state.renderingBudget != RenderingBudget.FULL
+                                            )
+                                        } else {
+                                            Text(
+                                                text = bgText,
+                                                fontFamily = CalSansFontFamily,
+                                                fontSize = 17.sp,
+                                                lineHeight = 22.sp,
+                                                fontStyle = FontStyle.Italic,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color.White.copy(alpha = 0.84f),
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+
+                                    if (state.showLyricsTranslation && !shownLine.translation.isNullOrBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = shownLine.translation,
+                                            fontSize = LokalType.Title,
+                                            color = Color.White.copy(alpha = 0.78f),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                    if (state.showLyricsRomanization && !shownLine.romanization.isNullOrBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = shownLine.romanization,
+                                            fontFamily = DMMonoFontFamily,
+                                            fontSize = LokalType.Body,
+                                            color = Color.White.copy(alpha = 0.64f),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
+                        }
 
-                            if (state.showLyricsTranslation && !shownLine.translation.isNullOrBlank()) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = shownLine.translation,
-                                    fontSize = LokalType.Title,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            if (state.showLyricsRomanization && !shownLine.romanization.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = shownLine.romanization,
-                                    fontFamily = DMMonoFontFamily,
-                                    fontSize = LokalType.Body,
-                                    color = Color.White.copy(alpha = 0.64f),
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                        if (nextLine != null && !nextLine.isGap) {
+                            Text(
+                                text = nextLine.text,
+                                fontFamily = CalSansFontFamily,
+                                fontSize = LokalType.TitleLarge,
+                                lineHeight = 25.sp,
+                                color = Color.White.copy(alpha = 0.38f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
                         }
                     }
                 }
 
-                if (nextLine != null && !nextLine.isGap) {
-                    Text(
-                        text = nextLine.text,
-                        fontFamily = CalSansFontFamily,
-                        fontSize = LokalType.TitleLarge,
-                        lineHeight = 25.sp,
-                        color = Color.White.copy(alpha = 0.38f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
-            }
-
-            // Tap-to-Hide Transport
-            AnimatedVisibility(visible = controlsVisible, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
+                // Fixed-height Tap-to-Hide Transport: fades alpha without collapsing height so lyrics never drop
                 Column(
-                    modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .graphicsLayer { alpha = controlsAlpha },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2891,22 +3109,31 @@ private fun SpaceModeOverlay(
                     var drag by remember(track.id) { mutableStateOf<Float?>(null) }
                     Slider(
                         value = drag ?: (clock.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                        onValueChange = { drag = it },
+                        enabled = controlsVisible,
+                        onValueChange = { if (controlsVisible) drag = it },
                         onValueChangeFinished = {
-                            drag?.let { controller.seekTo((it * dur).toLong()) }
+                            if (controlsVisible) {
+                                drag?.let { controller.seekTo((it * dur).toLong()) }
+                            }
                             drag = null
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
                             activeTrackColor = Color.White,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                            inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                            disabledThumbColor = Color.White,
+                            disabledActiveTrackColor = Color.White,
+                            disabledInactiveTrackColor = Color.White.copy(alpha = 0.22f)
                         )
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SpringTransportPad(modifier = Modifier.size(width = 56.dp, height = 46.dp), onClick = { controller.previousTrack() }) {
+                        SpringTransportPad(
+                            modifier = Modifier.size(width = 56.dp, height = 46.dp),
+                            onClick = { if (controlsVisible) controller.previousTrack() }
+                        ) {
                             Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(22.dp))
                         }
                         Box(
@@ -2915,7 +3142,7 @@ private fun SpaceModeOverlay(
                                 .height(50.dp)
                                 .clip(RoundedCornerShape(playRadius))
                                 .background(Color.White)
-                                .clickable { controller.togglePlayPause() },
+                                .then(if (controlsVisible) Modifier.clickable { controller.togglePlayPause() } else Modifier),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -2925,7 +3152,10 @@ private fun SpaceModeOverlay(
                                 modifier = Modifier.size(24.dp)
                             )
                         }
-                        SpringTransportPad(modifier = Modifier.size(width = 56.dp, height = 46.dp), onClick = { controller.nextTrack() }) {
+                        SpringTransportPad(
+                            modifier = Modifier.size(width = 56.dp, height = 46.dp),
+                            onClick = { if (controlsVisible) controller.nextTrack() }
+                        ) {
                             Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(22.dp))
                         }
                     }

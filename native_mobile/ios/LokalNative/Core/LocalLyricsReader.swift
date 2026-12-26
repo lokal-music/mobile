@@ -48,13 +48,14 @@ enum LocalLyricsReader {
             }
         }
 
-        // 3. Direct tag header/tail reader for FLAC, ID3v2, MP4 (head + tail moov), Ogg/Opus
+        // 3. Direct tag header/tail reader for FLAC (stream-seeks past >2 MB PICTURE blocks!), ID3v2, MP4 (head + tail moov), Ogg/Opus
         if let handle = try? FileHandle(forReadingFrom: fileUrl) {
             defer { try? handle.close() }
-            let head = handle.readData(ofLength: maxScanBytes)
-            if let flac = parseFlacVorbis(head) {
+            if let flac = parseFlacVorbisStreaming(handle: handle) {
                 return (sanitize(flac), "local:embedded")
             }
+            handle.seek(toFileOffset: 0)
+            let head = handle.readData(ofLength: maxScanBytes)
             if let id3 = parseId3v2(head) {
                 return (sanitize(id3), "local:embedded")
             }
@@ -112,6 +113,35 @@ enum LocalLyricsReader {
             if let s = obj[key] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return s
             }
+        }
+        return nil
+    }
+
+    private static func parseFlacVorbisStreaming(handle: FileHandle) -> String? {
+        handle.seek(toFileOffset: 0)
+        let magic = handle.readData(ofLength: 4)
+        guard magic.count == 4,
+              magic[0] == 0x66, magic[1] == 0x4C, magic[2] == 0x61, magic[3] == 0x43 else {
+            return nil
+        }
+        var offset: UInt64 = 4
+        while true {
+            handle.seek(toFileOffset: offset)
+            let hdrData = handle.readData(ofLength: 4)
+            guard hdrData.count == 4 else { return nil }
+            let hdr = hdrData[0]
+            let isLast = (hdr & 0x80) != 0
+            let blockType = hdr & 0x7F
+            let len = (Int(hdrData[1]) << 16) | (Int(hdrData[2]) << 8) | Int(hdrData[3])
+            offset += 4
+            if blockType == 4 && len >= 8 && len <= 1_048_576 {
+                let body = handle.readData(ofLength: len)
+                if body.count == len, let hit = extractVorbisComments(data: body, start: 0, length: len) {
+                    return hit
+                }
+            }
+            offset += UInt64(len)
+            if isLast { break }
         }
         return nil
     }
