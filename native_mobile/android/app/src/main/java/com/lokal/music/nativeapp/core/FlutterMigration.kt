@@ -98,6 +98,50 @@ object FlutterMigration {
         }
     }
 
+    /**
+     * Reconciles Flutter playlists (whose `songIds` are local Isar IDs or file paths without `songSnapshots`)
+     * against the real MediaStore tracks in SQLite. Safe to call after library scans and on startup;
+     * populates already-created empty playlists in-place by name with zero duplicates.
+     */
+    fun reconcileFlutterPlaylists(context: Context, core: LokalCoreClient): Int {
+        val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val rawPlaylists = prefString(prefs, "playlists")
+            ?: extractBackupField(context, "playlists")
+            ?: return 0
+        if (rawPlaylists.isBlank() || rawPlaylists == "[]") return 0
+
+        val appFlutter = context.getDir("flutter", Context.MODE_PRIVATE)
+        val isarPath = listOf(
+            File(appFlutter, "flick_player.isar"),
+            File(context.filesDir, "flick_player.isar"),
+            File(appFlutter, "flick_player.pre-storage-migration.isar")
+        ).firstOrNull { it.isFile }?.absolutePath
+
+        val backupSongsJson = extractBackupField(context, "songs")
+        val linked = runCatching {
+            core.importFlutterPlaylists(rawPlaylists, isarPath, backupSongsJson)
+        }.getOrDefault(0)
+        if (linked > 0) {
+            core.setSetting("flutter_playlists_v4_hydrated", "true")
+            LokalDiagnostics.info("Migration", "Reconciled Flutter playlists: linked $linked real library tracks")
+        }
+        return linked
+    }
+
+    private fun extractBackupField(context: Context, key: String): String? {
+        val backup = findLatestAutoBackup(context) ?: return null
+        return runCatching {
+            val raw = GZIPInputStream(backup.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONObject(raw)
+            if (key == "playlists") {
+                root.optJSONObject("preferences")?.optString("playlists")?.takeIf { it.isNotBlank() }
+                    ?: root.optJSONArray("playlists")?.toString()
+            } else {
+                root.optJSONArray(key)?.toString()
+            }
+        }.getOrNull()
+    }
+
     private fun migrateV3MotionCache(context: Context, core: LokalCoreClient, prefs: SharedPreferences) {
         val disabled = prefStringList(prefs, "lokal.motion.disabled_songs")
         if (disabled.isNotEmpty()) {

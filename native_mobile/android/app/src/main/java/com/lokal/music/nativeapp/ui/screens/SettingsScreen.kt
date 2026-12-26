@@ -35,6 +35,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,9 +89,9 @@ enum class SettingsCategory(
     ),
     LIBRARY(
         "Library & Storage",
-        "Unbounded MediaStore scan & verified lossless audit",
+        "MediaStore scan, short-audio filter & lossless audit",
         Icons.Default.Storage,
-        "library storage scan mediastore lossless flac"
+        "library storage scan mediastore lossless flac short duration 30s 60s ignore ringtone clip"
     ),
     SOURCES(
         "Online Sources, Servers & Radio",
@@ -330,9 +331,14 @@ fun SettingsScreen(
 
                                     SettingsPillChoiceRow(
                                         title = "Now Playing Artwork Style",
-                                        subtitle = "Album Cover or Lokal Desktop Rotating CD",
+                                        subtitle = if (state.fullscreenCoverMode) {
+                                            "Turn off Fullscreen Cover Mode to use Rotating CD"
+                                        } else {
+                                            "Album Cover or Lokal Desktop Rotating CD"
+                                        },
                                         options = PlayerArtworkStyle.entries.map { it to it.label },
-                                        selected = state.playerArtworkStyle,
+                                        selected = if (state.fullscreenCoverMode) PlayerArtworkStyle.COVER else state.playerArtworkStyle,
+                                        disabledOptions = if (state.fullscreenCoverMode) setOf(PlayerArtworkStyle.ROTATING_CD) else emptySet(),
                                         onSelect = { controller.setPlayerArtworkStyle(it) }
                                     )
 
@@ -545,6 +551,66 @@ fun SettingsScreen(
                                             Text("Verified Lossless", fontSize = LokalType.Small, color = palette.textSecondary)
                                         }
                                     }
+
+                                    // Ignore Short Audio (<30s default, configurable Off / 30s / 60s)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .lokalSurface2(cornerRadius = LokalRadius.Lg)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    "Ignore short audio",
+                                                    fontSize = LokalType.BodyLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.textPrimary
+                                                )
+                                                Text(
+                                                    "Hide and skip clips shorter than the chosen length (ringtones, voice notes, sound effects). Enabled at 30s by default.",
+                                                    fontSize = LokalType.Small,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                        }
+                                        val durationOptions = listOf(0 to "Off", 30 to "< 30s", 60 to "< 60s")
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            durationOptions.forEach { (sec, label) ->
+                                                val selected = state.minTrackDurationSec == sec
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(if (selected) palette.accent else Color.White.copy(alpha = 0.08f))
+                                                        .border(
+                                                            1.dp,
+                                                            if (selected) palette.accent else Color.White.copy(alpha = 0.14f),
+                                                            RoundedCornerShape(50)
+                                                        )
+                                                        .clickable { controller.setMinTrackDurationSec(sec) }
+                                                        .padding(vertical = 9.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        label,
+                                                        fontSize = LokalType.Small,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (selected) palette.onAccent else palette.textPrimary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     Button(
                                         onClick = onScanLibrary,
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
@@ -1297,6 +1363,7 @@ private fun <T> SettingsPillChoiceRow(
     subtitle: String,
     options: List<Pair<T, String>>,
     selected: T,
+    disabledOptions: Set<T> = emptySet(),
     onSelect: (T) -> Unit
 ) {
     val palette = LocalLokalPalette.current
@@ -1310,12 +1377,14 @@ private fun <T> SettingsPillChoiceRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             options.forEach { (value, label) ->
-                val active = value == selected
+                val disabled = value in disabledOptions
+                val active = value == selected && !disabled
                 Box(
                     modifier = Modifier
+                        .alpha(if (disabled) 0.36f else 1f)
                         .clip(RoundedCornerShape(50))
                         .background(if (active) palette.accent else palette.surfaceElevated)
-                        .clickable { onSelect(value) }
+                        .clickable(enabled = !disabled) { onSelect(value) }
                         .padding(horizontal = 13.dp, vertical = 7.dp)
                 ) {
                     Text(

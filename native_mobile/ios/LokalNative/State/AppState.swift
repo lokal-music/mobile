@@ -119,6 +119,7 @@ final class AppState: ObservableObject {
     @Published var motionDisabledSongs: Set<String> = []
     @Published var activeMotionCover: MotionCoverResult? = nil
     @Published var librarySortOrder: LibrarySortOrder = .mostRecent
+    @Published var minTrackDurationSec: Int = 30
     @Published var discoveryFeeds: [String: DiscoveryFeed] = [:]
     @Published var discoveryLoadingProvider: String? = nil
     @Published var artistPortraits: [String: String] = [:]
@@ -246,6 +247,7 @@ final class AppState: ObservableObject {
                     .filter { !$0.isEmpty }
             )
             let sortOrd = LibrarySortOrder(rawValue: Self.getSettingSync("library_sort_order") ?? "") ?? .mostRecent
+            let minDurSec = max(0, Int(Self.getSettingSync("min_track_duration_sec") ?? "30") ?? 30)
             let lyricsOptIn = Self.getSettingSync("lyrics_auto_fetch") != "false"
             let invertSwipe = Self.getSettingSync("swipe_queue_directions_reversed") == "true"
             let linkAuto = Self.getSettingSync("link_auto_discovery") == "true"
@@ -255,6 +257,9 @@ final class AppState: ObservableObject {
 
             let eq = core.dispatchDecode(op: "eq_catalog", as: EqCatalog.self) ?? EqCatalog(bands: [], presets: [])
             let allTracks = core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
+            if !allTracks.isEmpty && Self.getSettingSync("flutter_playlists_v4_hydrated") != "true" {
+                FlutterMigration.reconcileFlutterPlaylists(core: core)
+            }
             let recent = core.dispatchDecode(op: "recently_played", payload: ["limit": 20], as: [Track].self) ?? []
             let historyFull = core.dispatchDecode(op: "play_history_list", payload: ["limit": 500, "offset": 0], as: [PlayHistoryEntry].self) ?? []
             let mixes = core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
@@ -302,6 +307,7 @@ final class AppState: ObservableObject {
                 self.motionSpotifyFirst = motionSpFirst
                 self.motionDisabledSongs = savedDisabledMotion
                 self.librarySortOrder = sortOrd
+                self.minTrackDurationSec = minDurSec
                 self.fullPlayHistory = historyFull
                 if let raw = artStyleRaw, let style = PlayerArtworkStyle(rawValue: raw) {
                     self.artworkStyle = style
@@ -381,14 +387,17 @@ final class AppState: ObservableObject {
             let core = LokalCoreBridge.shared
             let found = AudioEngine.scanDocumentsDirectory()
             _ = core.dispatchRaw(op: "upsert_tracks", payload: ["tracks": found])
+            FlutterMigration.reconcileFlutterPlaylists(core: core)
             let allTracks = core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
             let mixes = core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
+            let updatedPls = core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? []
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isScanning = false
                 self.tracks = allTracks
                 self.filteredTracks = self.searchQuery.isEmpty ? allTracks : self.filteredTracks
                 self.smartMixes = mixes
+                self.playlists = updatedPls
                 self.scanStatus = "Indexed \(found.count) audio files into Rust SQLite WAL"
             }
         }
@@ -489,6 +498,7 @@ final class AppState: ObservableObject {
         keepShuffleOrder: Bool = false
     ) {
         guard !items.isEmpty else { return }
+        clearRepeatOneOnManualSwitch()
         if !keepShuffleOrder {
             unshuffledQueue = items
         }
@@ -508,8 +518,16 @@ final class AppState: ObservableObject {
         applyQueue(items, startIndex: idx, startPositionMs: startPositionMs, autoPlay: autoPlay, source: source)
     }
 
+    /// Spotify behavior: manually changing tracks disables Repeat One.
+    private func clearRepeatOneOnManualSwitch() {
+        if repeatMode == .one {
+            repeatMode = .off
+        }
+    }
+
     func playSmartShuffled(_ items: [Track], source: String = "Smart Shuffle") {
         guard !items.isEmpty else { return }
+        clearRepeatOneOnManualSwitch()
         unshuffledQueue = items
         shuffleEnabled = true
         shuffleStatusMessage = nil
@@ -581,6 +599,7 @@ final class AppState: ObservableObject {
 
     func jumpToQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
+        clearRepeatOneOnManualSwitch()
         applyQueue(queue, startIndex: index, startPositionMs: 0, autoPlay: true, source: playingFrom)
     }
 
@@ -876,9 +895,24 @@ final class AppState: ObservableObject {
     private func applyRadioMetadataUpdate(trackId: String, np: RadioNowPlaying) {
         guard let cur = currentTrack, cur.id == trackId else { return }
         let stationName = activeRadioStationName ?? (cur.album.isEmpty ? "Live Radio" : cur.album)
-        let newTitle = np.title.isEmpty ? stationName : np.title
-        let newArtist = np.artist.isEmpty ? stationName : np.artist
-        let newArt = np.artworkUrl ?? activeRadioStationIcon ?? cur.artworkUri
+        let incomingTitle = np.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let incomingArtist = np.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let incomingArt = (np.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+
+        // Ignore transient empty polls so we never wipe a resolved song title/cover back to the station logo.
+        if incomingTitle.isEmpty && incomingArtist.isEmpty && incomingArt == nil { return }
+
+        let hasResolvedTrack = !cur.title.isEmpty && cur.title.caseInsensitiveCompare(stationName) != .orderedSame
+        let newTitle = !incomingTitle.isEmpty ? incomingTitle : (hasResolvedTrack ? cur.title : stationName)
+        let newArtist = !incomingArtist.isEmpty ? incomingArtist : (!incomingTitle.isEmpty ? stationName : (hasResolvedTrack ? cur.artist : stationName))
+        let sameTrack = newTitle.caseInsensitiveCompare(cur.title) == .orderedSame &&
+            newArtist.caseInsensitiveCompare(cur.artist) == .orderedSame
+        let newArt: String? = {
+            if let incomingArt { return incomingArt }
+            if sameTrack, let existing = cur.artworkUri, !existing.isEmpty { return existing }
+            if !sameTrack, let icon = activeRadioStationIcon, !icon.isEmpty { return icon }
+            return cur.artworkUri ?? activeRadioStationIcon
+        }()
         if cur.title == newTitle && cur.artist == newArtist && cur.artworkUri == newArt { return }
         var updated = cur
         updated.title = newTitle
@@ -1256,6 +1290,26 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setMinTrackDurationSec(_ seconds: Int) {
+        let clamped = max(0, seconds)
+        minTrackDurationSec = clamped
+        bgQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "set_setting", payload: ["key": "min_track_duration_sec", "value": String(clamped)])
+            let allTracks = self.core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
+            let mixes = self.core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
+            let q = self.searchQuery
+            let hits: [Track] = q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? allTracks
+                : (self.core.dispatchDecode(op: "search_tracks", payload: ["query": q, "limit": 200], as: [Track].self) ?? [])
+            DispatchQueue.main.async {
+                self.tracks = allTracks
+                self.filteredTracks = hits
+                self.smartMixes = mixes
+            }
+        }
+    }
+
     func refreshOutputRoute() {
         let route = engine.currentOutputRoute()
         activeOutputDeviceName = route.name
@@ -1388,6 +1442,7 @@ final class AppState: ObservableObject {
 
     func nextTrack() {
         guard !queue.isEmpty else { return }
+        clearRepeatOneOnManualSwitch()
         if let cur = currentTrack {
             recordShuffleVisit(cur.id)
         }
@@ -1415,6 +1470,7 @@ final class AppState: ObservableObject {
             seek(to: 0)
             return
         }
+        clearRepeatOneOnManualSwitch()
         if let cur = currentTrack {
             recordShuffleVisit(cur.id)
         }

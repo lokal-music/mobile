@@ -441,6 +441,281 @@ pub fn import_flutter_isar_history(
     }))
 }
 
+fn norm_match_token(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.trim().to_ascii_lowercase().chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+        } else if ch.is_whitespace() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.trim().to_string()
+}
+
+fn file_stem_norm(path: &str) -> String {
+    let clean = path.replace('\\', "/");
+    let fname = clean.rsplit('/').next().unwrap_or(&clean);
+    let stem = fname.rsplit_once('.').map(|(a, _)| a).unwrap_or(fname);
+    norm_match_token(stem)
+}
+
+fn primary_artist_norm(artist: &str) -> String {
+    let lower = artist.to_ascii_lowercase();
+    let head = lower
+        .split([',', '&', ';'])
+        .next()
+        .unwrap_or(&lower)
+        .split(" feat.")
+        .next()
+        .unwrap_or(&lower)
+        .split(" ft.")
+        .next()
+        .unwrap_or(&lower);
+    norm_match_token(head)
+}
+
+/// Resolves Flutter `playlists` JSON (whose `songIds` are Isar integer IDs, file paths, or snapshot keys)
+/// against native SQLite library tracks using `flick_player.isar`, optional auto-backup `songs`, and `songSnapshots`.
+/// Populates existing empty playlists in-place by name (no duplicates).
+pub fn import_flutter_playlists(
+    db: &mut LibraryDb,
+    playlists_json: &str,
+    isar_path: Option<&str>,
+    backup_songs_json: Option<&str>,
+) -> Result<Value, String> {
+    let playlists_val: Value = serde_json::from_str(playlists_json)
+        .map_err(|e| format!("Invalid playlists JSON: {e}"))?;
+    let Some(playlists_arr) = playlists_val.as_array() else {
+        return Ok(serde_json::json!({ "playlists_processed": 0, "tracks_linked": 0 }));
+    };
+
+    // 1. Collect Flutter song metadata keyed by stringified ID (from Isar + backup songs)
+    #[derive(Clone)]
+    struct FlutterSongMeta {
+        file_path: String,
+        title: String,
+        artist: String,
+    }
+    let mut flutter_songs: HashMap<String, FlutterSongMeta> = HashMap::new();
+
+    if let Some(p) = isar_path {
+        let path = Path::new(p);
+        if path.is_file() {
+            if let Ok(bytes) = fs::read(path) {
+                if let Ok(reader) = MdbxReader::open(&bytes) {
+                    let roots = reader.named_db_roots();
+                    let mut schemas: HashMap<String, HashMap<String, usize>> = HashMap::new();
+                    if let Some(&info_root) = roots.get("_info") {
+                        reader.scan_tree(info_root, |_k, v, _f| {
+                            if let Ok(col) = serde_json::from_slice::<IsarCollectionSchema>(v) {
+                                let offs = compute_offsets(&col);
+                                schemas.insert(col.name, offs);
+                            }
+                        });
+                    }
+                    if let (Some(&song_root), Some(offs)) = (roots.get("SongEntity"), schemas.get("SongEntity")) {
+                        let o_path = offs.get("filePath").copied();
+                        let o_title = offs.get("title").copied();
+                        let o_artist = offs.get("artist").copied();
+                        reader.scan_tree(song_root, |k, v, _| {
+                            let Some(sid) = decode_isar_id(k) else { return };
+                            let Some(obj) = IsarObj::new(v) else { return };
+                            let file_path = o_path.and_then(|o| obj.read_string(o)).unwrap_or_default();
+                            let title = o_title.and_then(|o| obj.read_string(o)).unwrap_or_default();
+                            let artist = o_artist.and_then(|o| obj.read_string(o)).unwrap_or_default();
+                            if !title.is_empty() || !file_path.is_empty() {
+                                let meta = FlutterSongMeta { file_path: file_path.clone(), title, artist };
+                                flutter_songs.insert(sid.to_string(), meta.clone());
+                                if !file_path.is_empty() {
+                                    flutter_songs.insert(file_path, meta);
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(raw_songs) = backup_songs_json {
+        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(raw_songs) {
+            for s in arr {
+                let sid = s.get("id").map(|v| match v {
+                    Value::String(st) => st.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => String::new(),
+                }).unwrap_or_default();
+                let file_path = s.get("filePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let artist = s.get("artist").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if !title.is_empty() || !file_path.is_empty() {
+                    let meta = FlutterSongMeta { file_path: file_path.clone(), title, artist };
+                    if !sid.is_empty() {
+                        flutter_songs.entry(sid).or_insert_with(|| meta.clone());
+                    }
+                    if !file_path.is_empty() {
+                        flutter_songs.entry(file_path).or_insert(meta);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Index all real native tracks in SQLite
+    let native_tracks = db.list_all_tracks_unfiltered()?;
+    if native_tracks.is_empty() {
+        return Ok(serde_json::json!({ "playlists_processed": 0, "tracks_linked": 0, "library_empty": true }));
+    }
+
+    let mut by_id: HashMap<String, String> = HashMap::new();
+    let mut by_uri: HashMap<String, String> = HashMap::new();
+    let mut by_artist_title: HashMap<(String, String), String> = HashMap::new();
+    let mut by_primary_title: HashMap<(String, String), String> = HashMap::new();
+    let mut by_title_counts: HashMap<String, Vec<String>> = HashMap::new();
+    let mut by_stem: HashMap<String, String> = HashMap::new();
+
+    for t in &native_tracks {
+        by_id.insert(t.id.clone(), t.id.clone());
+        by_uri.insert(t.uri.clone(), t.id.clone());
+        let nt = norm_match_token(&t.title);
+        let na = norm_match_token(&t.artist);
+        let npa = primary_artist_norm(&t.artist);
+        if !nt.is_empty() {
+            if !na.is_empty() {
+                by_artist_title.entry((na, nt.clone())).or_insert_with(|| t.id.clone());
+            }
+            if !npa.is_empty() {
+                by_primary_title.entry((npa, nt.clone())).or_insert_with(|| t.id.clone());
+            }
+            by_title_counts.entry(nt).or_default().push(t.id.clone());
+        }
+        let stem = file_stem_norm(&t.uri);
+        if !stem.is_empty() && !stem.chars().all(|c| c.is_ascii_digit()) {
+            by_stem.entry(stem).or_insert_with(|| t.id.clone());
+        }
+    }
+
+    let resolve_meta = |sid: &str, meta: Option<&FlutterSongMeta>| -> Option<String> {
+        if let Some(hit) = by_id.get(sid).or_else(|| by_uri.get(sid)) {
+            return Some(hit.clone());
+        }
+        if let Some(m) = meta {
+            if !m.file_path.is_empty() {
+                if let Some(hit) = by_uri.get(&m.file_path).or_else(|| by_id.get(&m.file_path)) {
+                    return Some(hit.clone());
+                }
+            }
+            let nt = norm_match_token(&m.title);
+            let na = norm_match_token(&m.artist);
+            let npa = primary_artist_norm(&m.artist);
+            if !nt.is_empty() {
+                if !na.is_empty() {
+                    if let Some(hit) = by_artist_title.get(&(na, nt.clone())) {
+                        return Some(hit.clone());
+                    }
+                }
+                if !npa.is_empty() {
+                    if let Some(hit) = by_primary_title.get(&(npa, nt.clone())) {
+                        return Some(hit.clone());
+                    }
+                }
+                if let Some(list) = by_title_counts.get(&nt) {
+                    if list.len() == 1 {
+                        return Some(list[0].clone());
+                    }
+                }
+            }
+            if !m.file_path.is_empty() {
+                let stem = file_stem_norm(&m.file_path);
+                if let Some(hit) = by_stem.get(&stem) {
+                    return Some(hit.clone());
+                }
+                if let Some(list) = by_title_counts.get(&stem) {
+                    if list.len() == 1 {
+                        return Some(list[0].clone());
+                    }
+                }
+            }
+        }
+        let sid_stem = file_stem_norm(sid);
+        if !sid_stem.is_empty() && !sid_stem.chars().all(|c| c.is_ascii_digit()) {
+            if let Some(hit) = by_stem.get(&sid_stem) {
+                return Some(hit.clone());
+            }
+            if let Some(list) = by_title_counts.get(&sid_stem) {
+                if list.len() == 1 {
+                    return Some(list[0].clone());
+                }
+            }
+        }
+        None
+    };
+
+    // 3. Map existing native playlists by normalized name so empty ones get populated in-place
+    let existing_playlists = db.list_playlists()?;
+    let mut pl_by_name: HashMap<String, String> = HashMap::new();
+    for pl in existing_playlists {
+        pl_by_name.insert(pl.name.trim().to_ascii_lowercase(), pl.id);
+    }
+
+    let mut playlists_processed = 0usize;
+    let mut tracks_linked = 0usize;
+
+    for pl_val in playlists_arr {
+        let Some(name) = pl_val.get("name").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let song_ids = pl_val.get("songIds").and_then(|v| v.as_array());
+        let snapshots = pl_val.get("songSnapshots").and_then(|v| v.as_object());
+
+        let name_key = name.to_ascii_lowercase();
+        let pl_id = if let Some(existing_id) = pl_by_name.get(&name_key) {
+            existing_id.clone()
+        } else {
+            let created = db.create_playlist(name, "")?;
+            pl_by_name.insert(name_key, created.id.clone());
+            created.id
+        };
+        playlists_processed += 1;
+
+        if let Some(ids) = song_ids {
+            for sid_val in ids {
+                let sid = match sid_val {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => continue,
+                };
+                if sid.is_empty() {
+                    continue;
+                }
+                let snap_meta = snapshots.and_then(|m| m.get(&sid)).and_then(|s| {
+                    let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let artist = s.get("artist").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let file_path = s.get("filePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if title.is_empty() && file_path.is_empty() {
+                        None
+                    } else {
+                        Some(FlutterSongMeta { file_path, title, artist })
+                    }
+                });
+                let meta_ref = snap_meta.as_ref().or_else(|| flutter_songs.get(&sid));
+                if let Some(native_id) = resolve_meta(&sid, meta_ref) {
+                    if db.add_track_to_playlist(&pl_id, &native_id).is_ok() {
+                        tracks_linked += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "playlists_processed": playlists_processed,
+        "tracks_linked": tracks_linked,
+        "library_empty": false
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,5 +845,44 @@ mod tests {
         assert_eq!(hist[0].artist, "Playboi Carti");
         assert_eq!(hist[0].played_at, played_ms);
         assert_eq!(hist[0].duration_played_ms, 124_000);
+    }
+
+    #[test]
+    fn import_flutter_playlists_populates_existing_empty_playlists_from_backup_ids() {
+        let mut db = LibraryDb::open(":memory:").unwrap();
+        db.upsert_tracks(&[TrackInput {
+            id: Some("ms_999".to_string()),
+            title: "10%".to_string(),
+            artist: "KAYTRANADA, Kali Uchis".to_string(),
+            album: "BUBBA".to_string(),
+            genre: None,
+            duration_ms: 186_000,
+            uri: "content://media/external/audio/media/999".to_string(),
+            artwork_uri: None,
+            codec: Some("flac".to_string()),
+            sample_rate_hz: Some(44100),
+            bit_depth: Some(16),
+            bitrate_kbps: None,
+            folder_path: None,
+            year: None,
+        }])
+        .unwrap();
+
+        // Simulate empty playlist already created by v1 migration
+        let empty = db.create_playlist("Late Night", "").unwrap();
+        assert_eq!(db.playlist_tracks(&empty.id).unwrap().len(), 0);
+
+        let playlists_json = r#"[{"id":"p1","name":"Late Night","songIds":["42"]}]"#;
+        let backup_songs = r#"[{"id":42,"title":"10%","artist":"KAYTRANADA","filePath":"/storage/emulated/0/Music/10%.flac"}]"#;
+
+        let res = import_flutter_playlists(&mut db, playlists_json, None, Some(backup_songs)).unwrap();
+        assert_eq!(res["tracks_linked"], 1);
+        // Must populate existing playlist in-place (still 1 playlist total, now with 1 real ms_999 track!)
+        let pls = db.list_playlists().unwrap();
+        assert_eq!(pls.len(), 1);
+        assert_eq!(pls[0].track_count, 1);
+        let tracks = db.playlist_tracks(&empty.id).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "ms_999");
     }
 }

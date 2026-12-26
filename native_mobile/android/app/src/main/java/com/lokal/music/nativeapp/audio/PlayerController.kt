@@ -27,6 +27,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.lokal.music.nativeapp.cast.CastManager
+import com.lokal.music.nativeapp.core.FlutterMigration
 import com.lokal.music.nativeapp.core.LokalCoreClient
 import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.core.SpotifyWebSession
@@ -127,6 +128,7 @@ data class LokalUiState(
     val activeMotionCover: MotionCoverResult? = null,
     val perSongDisabledMotionIds: Set<String> = emptySet(),
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.MOST_RECENT,
+    val minTrackDurationSec: Int = 30,
     val discoveryFeeds: Map<String, DiscoveryFeed> = emptyMap(),
     val discoveryLoadingProvider: String? = null,
     val artistPortraits: Map<String, String?> = emptyMap(),
@@ -454,12 +456,16 @@ class PlayerController(
                 ?: setOf("apple", "tidal", "community", "m8tec", "spotify")
             val savedMotionSpFirst = core.getSetting("motion_spotify_first") == "true"
             val savedLibrarySort = LibrarySortOrder.fromId(core.getSetting("library_sort_order"))
+            val savedMinTrackDurationSec = core.getSetting("min_track_duration_sec")?.toIntOrNull()?.coerceAtLeast(0) ?: 30
             val invertSwipe = core.getSetting("swipe_queue_directions_reversed") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
             val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val eqCatalog = core.eqCatalog()
             val tracks = core.listTracks()
+            if (tracks.isNotEmpty() && core.getSetting("flutter_playlists_v4_hydrated") != "true") {
+                FlutterMigration.reconcileFlutterPlaylists(context, core)
+            }
             val recent = core.recentlyPlayed()
             val historyFull = core.playHistoryList(500, 0)
             val mixes = core.smartMixes()
@@ -487,6 +493,7 @@ class PlayerController(
                     motionSpotifyFirst = savedMotionSpFirst,
                     perSongDisabledMotionIds = savedPerSongDisabledMotion,
                     librarySortOrder = savedLibrarySort,
+                    minTrackDurationSec = savedMinTrackDurationSec,
                     fullPlayHistory = historyFull,
                     atmosMode = savedAtmosMode,
                     atmosSpatialWidth = savedAtmosWidth,
@@ -748,16 +755,44 @@ class PlayerController(
 
     // --- Library & MediaStore ---
 
+    fun setMinTrackDurationSec(seconds: Int) {
+        val clamped = seconds.coerceAtLeast(0)
+        val previous = _state.value.minTrackDurationSec
+        _state.update { it.copy(minTrackDurationSec = clamped) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("min_track_duration_sec", clamped.toString())
+            val all = core.listTracks()
+            val query = _state.value.searchQuery
+            val filtered = if (query.isBlank()) all else core.searchTracks(query)
+            val recent = core.recentlyPlayed()
+            val mixes = core.smartMixes()
+            _state.update {
+                it.copy(
+                    tracks = all,
+                    filteredTracks = filtered,
+                    recentlyPlayed = recent,
+                    smartMixes = mixes
+                )
+            }
+            if (clamped < previous) {
+                scanDeviceLibrary()
+            }
+        }
+    }
+
     fun scanDeviceLibrary() {
         if (_state.value.isScanning) return
         _state.update { it.copy(isScanning = true, scanStatus = "Scanning device audio via MediaStore…") }
         scope.launch(Dispatchers.IO) {
             try {
-                val found = MediaStoreScanner.scanLocalAudio(context)
+                val minMs = _state.value.minTrackDurationSec.toLong() * 1000L
+                val found = MediaStoreScanner.scanLocalAudio(context, minDurationMs = minMs)
                 core.upsertTracks(found)
+                FlutterMigration.reconcileFlutterPlaylists(context, core)
                 val all = core.listTracks()
                 val recent = core.recentlyPlayed()
                 val mixes = core.smartMixes()
+                val updatedPlaylists = core.listPlaylists()
                 _state.update {
                     it.copy(
                         isScanning = false,
@@ -765,7 +800,8 @@ class PlayerController(
                         tracks = all,
                         filteredTracks = if (it.searchQuery.isBlank()) all else core.searchTracks(it.searchQuery),
                         recentlyPlayed = recent,
-                        smartMixes = mixes
+                        smartMixes = mixes,
+                        playlists = updatedPlaylists
                     )
                 }
             } catch (e: Throwable) {
@@ -899,6 +935,14 @@ class PlayerController(
 
     // --- Playback & Queue (Rust Smart Shuffle) ---
 
+    /** Spotify behavior: manually changing tracks disables Repeat One. */
+    private fun clearRepeatOneOnManualSwitch() {
+        if (_state.value.repeatMode == RepeatMode.ONE) {
+            mediaController?.repeatMode = Player.REPEAT_MODE_OFF
+            _state.update { it.copy(repeatMode = RepeatMode.OFF) }
+        }
+    }
+
     fun playQueue(
         tracks: List<Track>,
         startIndex: Int = 0,
@@ -908,6 +952,7 @@ class PlayerController(
         keepShuffleOrder: Boolean = false
     ) {
         if (tracks.isEmpty()) return
+        clearRepeatOneOnManualSwitch()
         if (!keepShuffleOrder) {
             unshuffledQueue = tracks
         }
@@ -1070,6 +1115,7 @@ class PlayerController(
     fun jumpToQueueIndex(index: Int) {
         val q = _state.value.queue
         if (index !in q.indices) return
+        clearRepeatOneOnManualSwitch()
         val track = q[index]
         if (track.uri.startsWith("lokal-pending://")) {
             resolveAndPlayPendingAt(index)
@@ -1258,6 +1304,7 @@ class PlayerController(
     }
 
     fun nextTrack() {
+        clearRepeatOneOnManualSwitch()
         val st = _state.value
         st.currentTrack?.let { cur ->
             scope.launch(Dispatchers.IO) { core.recordShuffleVisit(cur.id) }
@@ -1342,6 +1389,7 @@ class PlayerController(
             seekTo(0L)
             return
         }
+        clearRepeatOneOnManualSwitch()
         st.currentTrack?.let { cur ->
             scope.launch(Dispatchers.IO) { core.recordShuffleVisit(cur.id) }
         }
@@ -2875,9 +2923,33 @@ class PlayerController(
         if (cur.id != trackId) return
         val stationName = st.activeRadioStationName ?: cur.album.ifBlank { "Live Radio" }
         val stationIcon = st.activeRadioStationIcon
-        val newTitle = np.title.ifBlank { stationName }
-        val newArtist = np.artist.ifBlank { stationName }
-        val newArt = np.artworkUrl ?: stationIcon ?: cur.artworkUri
+
+        // Ignore transient empty polls so we never wipe a resolved song title/cover back to the station logo.
+        val incomingTitle = np.title.trim()
+        val incomingArtist = np.artist.trim()
+        val incomingArt = np.artworkUrl?.takeIf { it.isNotBlank() }
+        if (incomingTitle.isEmpty() && incomingArtist.isEmpty() && incomingArt == null) return
+
+        val hasResolvedTrack = !cur.title.equals(stationName, ignoreCase = true) && cur.title.isNotBlank()
+        val newTitle = when {
+            incomingTitle.isNotEmpty() -> incomingTitle
+            hasResolvedTrack -> cur.title
+            else -> stationName
+        }
+        val newArtist = when {
+            incomingArtist.isNotEmpty() -> incomingArtist
+            incomingTitle.isNotEmpty() -> stationName
+            hasResolvedTrack -> cur.artist
+            else -> stationName
+        }
+        val sameTrack = newTitle.equals(cur.title, ignoreCase = true) &&
+            newArtist.equals(cur.artist, ignoreCase = true)
+        val newArt = when {
+            incomingArt != null -> incomingArt
+            sameTrack && !cur.artworkUri.isNullOrBlank() -> cur.artworkUri
+            !cur.artworkUri.isNullOrBlank() && cur.artworkUri != stationIcon && !sameTrack -> stationIcon ?: cur.artworkUri
+            else -> cur.artworkUri ?: stationIcon
+        }
         if (cur.title == newTitle && cur.artist == newArtist && cur.artworkUri == newArt) return
         val updated = cur.copy(
             title = newTitle,

@@ -108,6 +108,31 @@ enum FlutterMigration {
         }
     }
 
+    /// Reconciles Flutter playlists (whose `songIds` are local Isar IDs or file paths without `songSnapshots`)
+    /// against native SQLite library tracks. Populates existing empty playlists in-place by name.
+    static func reconcileFlutterPlaylists(core: LokalCoreBridge) {
+        let defaults = UserDefaults.standard
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+
+        let rawPlaylists = defaults.string(forKey: "flutter.playlists")
+        guard let rawPlaylists, !rawPlaylists.isEmpty, rawPlaylists != "[]" else { return }
+
+        let isarPath = [
+            appSupport?.appendingPathComponent("flick_player.isar"),
+            docs?.appendingPathComponent("flick_player.isar"),
+            docs?.appendingPathComponent("flick_player.pre-storage-migration.isar")
+        ].compactMap { $0 }.first(where: { fm.fileExists(atPath: $0.path) })?.path
+
+        var payload: [String: Any] = ["playlists_json": rawPlaylists]
+        if let isarPath { payload["isar_path"] = isarPath }
+        let res = core.dispatchRaw(op: "import_flutter_playlists", payload: payload)
+        if let dict = res.data as? [String: Any], ((dict["tracks_linked"] as? NSNumber)?.intValue ?? 0) > 0 {
+            setSetting(core, "flutter_playlists_v4_hydrated", "true")
+        }
+    }
+
     private static func migrateV2PrefsAndHistory(core: LokalCoreBridge, defaults: UserDefaults, oldRoot: String?, newRoot: String) {
         if let appearance = parseJsonDict(defaults.string(forKey: "flutter.lokal.appearance.v1")),
            let showGreeting = appearance["showHomeGreeting"] as? Bool,

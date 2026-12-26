@@ -505,9 +505,9 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     sheetScope.launch { sheetProgress.snapTo((travelUpPx / travelPx).coerceIn(0f, 1f)) }
                 },
                 onOpenDragEnd = { upwardVelocityPxPerSec ->
-                    draggingSheet = false
                     val open = sheetProgress.value >= 0.25f || upwardVelocityPxPerSec >= 700f * densityScale
                     nowPlayingExpanded = open
+                    draggingSheet = false
                     sheetScope.launch {
                         val target = if (open) 1f else 0f
                         if (reducedMotion) {
@@ -525,8 +525,26 @@ private fun LokalNativeRoot(controller: PlayerController) {
             )
         }
 
+        // Safety settle guard: guarantees the sheet can NEVER hang mid-screen after any drag or cancellation.
+        LaunchedEffect(nowPlayingExpanded, draggingSheet) {
+            if (!draggingSheet) {
+                val target = if (nowPlayingExpanded) 1f else 0f
+                if (kotlin.math.abs(sheetProgress.value - target) > 0.001f) {
+                    if (reducedMotion) {
+                        sheetProgress.snapTo(target)
+                    } else {
+                        sheetProgress.animateTo(
+                            targetValue = target,
+                            animationSpec = if (nowPlayingExpanded) openSpring else closeSpring
+                        )
+                    }
+                }
+            }
+        }
+
         // Full-Screen Finger-Driven Now Playing Stage Overlay (Mobile + Tablet Split-Stage)
         if (nowPlayingExpanded || sheetProgress.value > 0.001f) {
+            val isSheetSettled = nowPlayingExpanded && !draggingSheet && sheetProgress.value >= 0.98f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -549,6 +567,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     controller = controller,
                     isTablet = isTablet,
                     isExpanded = nowPlayingExpanded,
+                    isSheetSettled = isSheetSettled,
                     initialPanel = initialPlayerPanel,
                     onConsumeInitialPanel = { initialPlayerPanel = null },
                     onCollapse = { nowPlayingExpanded = false },

@@ -548,6 +548,9 @@ fun MobileFloatingMiniPlayer(
         )
     }
 
+    val latestOnOpenDrag by rememberUpdatedState(onOpenDrag)
+    val latestOnOpenDragEnd by rememberUpdatedState(onOpenDragEnd)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -558,7 +561,7 @@ fun MobileFloatingMiniPlayer(
                 onPrevious = onPrevious,
                 onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
             )
-            .pointerInput(onOpenDrag, onOpenDragEnd) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var total = 0f
@@ -569,16 +572,24 @@ fun MobileFloatingMiniPlayer(
                         }
                     }
                     if (slopped != null) {
-                        val tracker = VelocityTracker()
-                        tracker.addPosition(slopped.uptimeMillis, slopped.position)
-                        onOpenDrag(-total)
-                        val completed = verticalDrag(slopped.id) { change ->
-                            total = (total + change.positionChange().y).coerceAtMost(0f)
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            change.consume()
-                            onOpenDrag(-total)
+                        var ended = false
+                        try {
+                            val tracker = VelocityTracker()
+                            tracker.addPosition(slopped.uptimeMillis, slopped.position)
+                            latestOnOpenDrag(-total)
+                            val completed = verticalDrag(slopped.id) { change ->
+                                total = (total + change.positionChange().y).coerceAtMost(0f)
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                change.consume()
+                                latestOnOpenDrag(-total)
+                            }
+                            ended = true
+                            latestOnOpenDragEnd(if (completed) -tracker.calculateVelocity().y else 0f)
+                        } finally {
+                            if (!ended) {
+                                latestOnOpenDragEnd(0f)
+                            }
                         }
-                        onOpenDragEnd(if (completed) -tracker.calculateVelocity().y else 0f)
                     }
                 }
             }

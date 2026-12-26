@@ -296,6 +296,7 @@ struct NowPlayingSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var initialPanel: String? = nil
+    var isSheetSettled: Bool = true
     var onConsumeInitialPanel: () -> Void = {}
     var onCollapse: () -> Void = {}
     var onDragDismissStart: () -> Void = {}
@@ -311,8 +312,7 @@ struct NowPlayingSheet: View {
     @State private var videoStageOpen = false
     @State private var videoFullscreenPresented = false
     @State private var wasPlayingBeforeVideo = false
-    @State private var committedSwipeDir: CGFloat = 0
-    @State private var awaitingTrackId: String? = nil
+    @State private var pagerIndex: Int = 0
     @State private var showLyricsSourceSheet = false
     @State private var showLyricsSearchSheet = false
     @State private var manualLinkExpanded = false
@@ -391,16 +391,16 @@ struct NowPlayingSheet: View {
         let track = app.currentTrack
         let ambient = ambientColorForSeed(track.map { "\($0.artist):\($0.album)" }, fallback: accent)
         let isFullscreenCover = app.artworkStyle == .fullscreenCover && !videoStageOpen && !spaceModeOpen
-        let motionPlaybackActive = app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
+        let motionPlaybackActive = isSheetSettled && app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
         let motionAllowedForTrack = track.map { !app.isMotionDisabled(for: $0) } ?? false
 
         ZStack(alignment: .top) {
-            // Edge-to-edge continuous blurred artwork backdrop
+            // Edge-to-edge continuous blurred artwork backdrop (pauses drift during sheet drag for 120Hz smoothness)
             FullBleedBlurredBackdropView(
                 urlString: track?.artworkUri,
                 ambient: ambient,
                 background: app.accentTheme.backgroundColor,
-                isPlaying: app.isPlaying && !reduceMotion
+                isPlaying: isSheetSettled && app.isPlaying && !reduceMotion
             )
 
             // Fullscreen Cover Mode (1:1 Flutter FullBleedArtworkFrame + vertically mirrored reflection blur):
@@ -470,7 +470,7 @@ struct NowPlayingSheet: View {
                                 .id("fc-art-" + urlStr)
                                 .transition(.opacity)
                         }
-                        if let motion = app.activeMotionCover, app.motionCoversEnabled, motionAllowedForTrack, !reduceMotion {
+                        if isSheetSettled, let motion = app.activeMotionCover, app.motionCoversEnabled, motionAllowedForTrack, !reduceMotion {
                             if motion.isSpotifyCanvas {
                                 MotionCoverAVPlayerView(urlString: motion.verticalUrl ?? motion.url, isPlaying: motionPlaybackActive)
                                     .frame(width: geo.size.width, height: geo.size.height)
@@ -746,6 +746,7 @@ struct NowPlayingSheet: View {
         }
         .onAppear {
             app.refreshOutputRoute()
+            pagerIndex = max(0, app.currentIndex)
             prefetchAdjacentCovers()
             if initialPanel == "queue" {
                 overlayPanel = .queue
@@ -755,18 +756,13 @@ struct NowPlayingSheet: View {
                 onConsumeInitialPanel()
             }
         }
-        .onChange(of: app.currentTrack?.id) { newId in
-            if awaitingTrackId != nil && newId != awaitingTrackId {
-                var txn = Transaction()
-                txn.disablesAnimations = true
-                withTransaction(txn) {
-                    artworkDragX = 0
-                    committedSwipeDir = 0
-                    awaitingTrackId = nil
+        .onChange(of: app.currentIndex) { newIdx in
+            let safe = max(0, newIdx)
+            if pagerIndex != safe {
+                withAnimation(.easeInOut(duration: 0.24)) {
+                    pagerIndex = safe
                 }
             }
-        }
-        .onChange(of: app.currentIndex) { _ in
             prefetchAdjacentCovers()
             if videoStageOpen {
                 videoStageOpen = false
@@ -880,27 +876,7 @@ struct NowPlayingSheet: View {
     private func coverStage(track: Track, accent: Color, ambient: Color) -> some View {
         GeometryReader { geo in
             let side = min(geo.size.width - 44, geo.size.height - 16, 350)
-            let stride = side + 26
-            let activeDir: CGFloat = {
-                if committedSwipeDir != 0 { return committedSwipeDir }
-                if artworkDragX < -2 { return -1 }
-                if artworkDragX > 2 { return 1 }
-                return 0
-            }()
-            let canNext = app.queue.count > 1 && (app.currentIndex + 1 < app.queue.count || app.repeatMode == .all)
-            let canPrev = app.queue.count > 1 && app.currentIndex > 0
-            let adjacentTrack: Track? = {
-                if activeDir < 0 {
-                    if app.currentIndex + 1 < app.queue.count { return app.queue[app.currentIndex + 1] }
-                    if app.repeatMode == .all { return app.queue.first }
-                } else if activeDir > 0 && app.currentIndex - 1 >= 0 {
-                    return app.queue[app.currentIndex - 1]
-                }
-                return nil
-            }()
-            let progress = min(1.0, abs(artworkDragX) / max(1, stride))
-            let motionPlaybackActive = app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
-            let motionAllowed = !app.isMotionDisabled(for: track)
+            let motionPlaybackActive = isSheetSettled && app.isPlaying && overlayPanel == .none && activeSubSheet == nil && !reduceMotion
 
             ZStack {
                 if videoStageOpen, let vid = app.matchedMusicVideoId {
@@ -951,68 +927,89 @@ struct NowPlayingSheet: View {
                         }
                     }
                 } else {
-                    // Incoming adjacent cover glides dead-center seamlessly on swipe handover (ZERO double-offset!)
-                    if let adj = adjacentTrack, activeDir != 0 {
-                        let sideSign: CGFloat = activeDir < 0 ? 1 : -1
-                        ResponsiveTrackArtworkView(
-                            urlString: adj.artworkUri,
-                            cornerRadius: 18,
-                            accent: accent,
-                            seed: "\(adj.artist):\(adj.album)",
-                            showBorder: true
-                        )
-                        .frame(width: side, height: side)
-                        .scaleEffect(0.92 + 0.08 * progress)
-                        .opacity(Double(0.55 + 0.45 * progress))
-                        .offset(x: artworkDragX + sideSign * stride)
-                    }
-
-                    if app.artworkStyle == .rotatingCD {
-                        ZStack {
-                            ResponsiveTrackArtworkView(
-                                urlString: track.artworkUri,
-                                cornerRadius: side / 2,
-                                accent: accent,
-                                seed: "\(track.artist):\(track.album)",
-                                showBorder: false
-                            )
-                            .frame(width: side, height: side)
-                            .clipShape(Circle())
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.white.opacity(0.24), lineWidth: 2)
-                            )
-                            Circle()
-                                .fill(Color.white.opacity(0.18))
-                                .frame(width: side * 0.31, height: side * 0.31)
-                                .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1.5))
-                            Circle()
-                                .fill(app.accentTheme.backgroundColor)
-                                .frame(width: side * 0.11, height: side * 0.11)
-                        }
-                        .rotationEffect(.degrees(cdAngle))
-                        .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
-                        .offset(x: artworkDragX)
-                    } else {
-                        ZStack {
-                            ResponsiveTrackArtworkView(
-                                urlString: track.artworkUri,
-                                cornerRadius: 18,
-                                accent: accent,
-                                seed: "\(track.artist):\(track.album)",
-                                showBorder: true
-                            )
-                            if let motion = app.activeMotionCover, app.motionCoversEnabled, motionAllowed, !reduceMotion {
-                                MotionCoverAVPlayerView(urlString: motion.url, isPlaying: motionPlaybackActive)
-                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    // Native UIKit paged carousel (TabView .page): every queue track is its own real page
+                    // -> 120Hz ProMotion swiping, zero snap-back, zero stale-cover ghosting, instant rapid swipes!
+                    let pages = app.queue.isEmpty ? [track] : app.queue
+                    TabView(selection: $pagerIndex) {
+                        ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageTrack in
+                            let isActivePage = pageTrack.id == track.id
+                            let motionAllowed = !app.isMotionDisabled(for: pageTrack)
+                            let activeMotion: MotionCoverResult? = (isSheetSettled && isActivePage && app.motionCoversEnabled && motionAllowed && !reduceMotion)
+                                ? app.activeMotionCover
+                                : nil
+                            ZStack {
+                                if app.artworkStyle == .rotatingCD {
+                                    ZStack {
+                                        ResponsiveTrackArtworkView(
+                                            urlString: pageTrack.artworkUri,
+                                            cornerRadius: side / 2,
+                                            accent: accent,
+                                            seed: "\(pageTrack.artist):\(pageTrack.album)",
+                                            showBorder: false
+                                        )
+                                        .frame(width: side, height: side)
+                                        .clipShape(Circle())
+                                        if let motion = activeMotion {
+                                            MotionCoverAVPlayerView(urlString: motion.url, isPlaying: motionPlaybackActive)
+                                                .frame(width: side, height: side)
+                                                .clipShape(Circle())
+                                        }
+                                        Circle()
+                                            .stroke(Color.white.opacity(0.24), lineWidth: 2)
+                                            .frame(width: side, height: side)
+                                        Circle()
+                                            .fill(Color.white.opacity(0.18))
+                                            .frame(width: side * 0.31, height: side * 0.31)
+                                            .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1.5))
+                                        Circle()
+                                            .fill(app.accentTheme.backgroundColor)
+                                            .frame(width: side * 0.11, height: side * 0.11)
+                                    }
+                                    .rotationEffect(.degrees((isActivePage && activeMotion == nil) ? cdAngle : 0))
+                                    .shadow(color: ambient.opacity(isActivePage && app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
+                                } else {
+                                    ZStack {
+                                        ResponsiveTrackArtworkView(
+                                            urlString: pageTrack.artworkUri,
+                                            cornerRadius: 18,
+                                            accent: accent,
+                                            seed: "\(pageTrack.artist):\(pageTrack.album)",
+                                            showBorder: true
+                                        )
+                                        if let motion = activeMotion {
+                                            MotionCoverAVPlayerView(urlString: motion.url, isPlaying: motionPlaybackActive)
+                                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                        }
+                                    }
+                                    .frame(width: side, height: side)
+                                    .scaleEffect((!isActivePage || app.isPlaying || reduceMotion) ? 1.0 : 0.93)
+                                    .shadow(color: ambient.opacity(isActivePage && app.isPlaying ? 0.42 : 0.16), radius: isActivePage && app.isPlaying ? 26 : 12, x: 0, y: 12)
+                                    .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78), value: app.isPlaying)
+                                }
                             }
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                if !pageTrack.liked {
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) {
+                                        showLikeBurst = true
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                                        withAnimation(.easeOut(duration: 0.22)) { showLikeBurst = false }
+                                    }
+                                }
+                                app.toggleLike(pageTrack.id)
+                            }
+                            .tag(idx)
                         }
-                        .frame(width: side, height: side)
-                        .scaleEffect((app.isPlaying || reduceMotion ? 1.0 : 0.93) * (1.0 - 0.05 * progress))
-                        .opacity(Double(1.0 - 0.18 * progress))
-                        .shadow(color: ambient.opacity(app.isPlaying ? 0.42 : 0.16), radius: app.isPlaying ? 26 : 12, x: 0, y: 12)
-                        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78), value: app.isPlaying)
-                        .offset(x: artworkDragX)
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .onChange(of: pagerIndex) { newIdx in
+                        if newIdx != app.currentIndex && app.queue.indices.contains(newIdx) {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            app.jumpToQueueIndex(newIdx)
+                        }
                     }
                 }
 
@@ -1022,73 +1019,10 @@ struct NowPlayingSheet: View {
                         .foregroundColor(.white)
                         .shadow(color: .black.opacity(0.4), radius: 12)
                         .transition(.scale.combined(with: .opacity))
+                        .allowsHitTesting(false)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                guard !videoStageOpen else { return }
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                if !track.liked {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) {
-                        showLikeBurst = true
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                        withAnimation(.easeOut(duration: 0.22)) { showLikeBurst = false }
-                    }
-                }
-                app.toggleLike(track.id)
-            }
-            .gesture(
-                DragGesture(minimumDistance: 12)
-                    .onChanged { value in
-                        guard !videoStageOpen else { return }
-                        if abs(value.translation.width) > abs(value.translation.height) {
-                            isPullingDown = false
-                            let raw = value.translation.width
-                            let allowed = (raw < 0 && canNext) || (raw > 0 && canPrev)
-                            artworkDragX = allowed ? raw : raw * 0.25
-                        }
-                    }
-                    .onEnded { value in
-                        guard !videoStageOpen else { return }
-                        let predicted = value.predictedEndTranslation.width
-                        let threshold = side * 0.26
-                        let commitNext = (artworkDragX < -threshold || predicted < -side * 0.65) && canNext
-                        let commitPrev = (artworkDragX > threshold || predicted > side * 0.65) && canPrev
-                        if commitNext || commitPrev {
-                            let dir: CGFloat = commitNext ? -1 : 1
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            committedSwipeDir = dir
-                            let prevId = track.id
-                            awaitingTrackId = prevId
-                            withAnimation(.easeOut(duration: 0.20)) {
-                                artworkDragX = dir * stride
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                if commitNext { app.nextTrack() } else { app.previousTrack() }
-                            }
-                            // Safety fallback if track ID did not change (e.g. single-track repeat)
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                                if awaitingTrackId == prevId {
-                                    var txn = Transaction()
-                                    txn.disablesAnimations = true
-                                    withTransaction(txn) {
-                                        artworkDragX = 0
-                                        committedSwipeDir = 0
-                                        awaitingTrackId = nil
-                                    }
-                                }
-                            }
-                        } else {
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
-                                artworkDragX = 0
-                                committedSwipeDir = 0
-                            }
-                        }
-                    }
-            )
         }
     }
 

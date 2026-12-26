@@ -425,7 +425,45 @@ impl LibraryDb {
         Ok(upserted)
     }
 
+    /// Minimum track duration threshold in milliseconds (defaults to 30s = 30_000ms).
+    /// Setting `min_track_duration_sec` to "0" disables short-track filtering.
+    pub fn min_track_duration_ms(&self) -> i64 {
+        match self.get_setting("min_track_duration_sec").ok().flatten() {
+            Some(raw) => match raw.trim().parse::<i64>() {
+                Ok(sec) if sec <= 0 => 0,
+                Ok(sec) => sec.saturating_mul(1000),
+                Err(_) => 30_000,
+            },
+            None => 30_000,
+        }
+    }
+
     pub fn list_tracks(&self, limit: usize, offset: usize) -> Result<Vec<Track>, String> {
+        let min_ms = self.min_track_duration_ms();
+        let mut stmt = self
+            .conn
+            .prepare(
+                "
+                SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
+                       codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
+                       liked, play_count, last_played_at, added_at, folder_path, year
+                FROM tracks
+                WHERE (?1 <= 0 OR duration_ms <= 0 OR duration_ms >= ?1)
+                ORDER BY added_at DESC, title COLLATE NOCASE ASC
+                LIMIT ?2 OFFSET ?3
+                ",
+            )
+            .map_err(|e| format!("prepare list_tracks: {e}"))?;
+
+        let rows = stmt
+            .query_map(params![min_ms, limit as i64, offset as i64], row_to_track)
+            .map_err(|e| format!("query list_tracks: {e}"))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("row map error: {e}"))
+    }
+
+    pub fn list_all_tracks_unfiltered(&self) -> Result<Vec<Track>, String> {
         let mut stmt = self
             .conn
             .prepare(
@@ -435,14 +473,13 @@ impl LibraryDb {
                        liked, play_count, last_played_at, added_at, folder_path, year
                 FROM tracks
                 ORDER BY added_at DESC, title COLLATE NOCASE ASC
-                LIMIT ?1 OFFSET ?2
                 ",
             )
-            .map_err(|e| format!("prepare list_tracks: {e}"))?;
+            .map_err(|e| format!("prepare list_all_tracks_unfiltered: {e}"))?;
 
         let rows = stmt
-            .query_map(params![limit as i64, offset as i64], row_to_track)
-            .map_err(|e| format!("query list_tracks: {e}"))?;
+            .query_map([], row_to_track)
+            .map_err(|e| format!("query list_all_tracks_unfiltered: {e}"))?;
 
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("row map error: {e}"))
@@ -453,6 +490,7 @@ impl LibraryDb {
         if trimmed.is_empty() {
             return self.list_tracks(limit, 0);
         }
+        let min_ms = self.min_track_duration_ms();
         let like = format!("%{}%", trimmed.replace('%', "\\%").replace('_', "\\_"));
         let prefix = format!("{}%", trimmed.replace('%', "\\%").replace('_', "\\_"));
 
@@ -464,10 +502,11 @@ impl LibraryDb {
                        codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
                        liked, play_count, last_played_at, added_at, folder_path, year
                 FROM tracks
-                WHERE title LIKE ?1 ESCAPE '\\'
+                WHERE (?4 <= 0 OR duration_ms <= 0 OR duration_ms >= ?4)
+                  AND (title LIKE ?1 ESCAPE '\\'
                    OR artist LIKE ?1 ESCAPE '\\'
                    OR album LIKE ?1 ESCAPE '\\'
-                   OR genre LIKE ?1 ESCAPE '\\'
+                   OR genre LIKE ?1 ESCAPE '\\')
                 ORDER BY
                     CASE
                         WHEN title LIKE ?2 ESCAPE '\\' THEN 0
@@ -483,7 +522,7 @@ impl LibraryDb {
             .map_err(|e| format!("prepare search_tracks: {e}"))?;
 
         let rows = stmt
-            .query_map(params![like, prefix, limit as i64], row_to_track)
+            .query_map(params![like, prefix, limit as i64, min_ms], row_to_track)
             .map_err(|e| format!("query search_tracks: {e}"))?;
 
         rows.collect::<Result<Vec<_>, _>>()
@@ -733,18 +772,24 @@ impl LibraryDb {
 
     pub fn smart_mixes(&self) -> Result<Vec<SmartMix>, String> {
         let mut mixes = Vec::new();
+        let min_ms = self.min_track_duration_ms();
+        let dur_clause = if min_ms > 0 {
+            format!("(duration_ms <= 0 OR duration_ms >= {min_ms})")
+        } else {
+            "1 = 1".to_string()
+        };
 
-        let favorites = self.query_tracks_sql(
+        let favorites = self.query_tracks_sql(&format!(
             "
             SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                    codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
                    liked, play_count, last_played_at, added_at, folder_path, year
             FROM tracks
-            WHERE liked = 1 OR play_count > 0
+            WHERE {dur_clause} AND (liked = 1 OR play_count > 0)
             ORDER BY liked DESC, play_count DESC, added_at DESC
             LIMIT 20
-            ",
-        )?;
+            "
+        ))?;
         if !favorites.is_empty() {
             mixes.push(SmartMix {
                 id: "mix_favorites".to_string(),
@@ -754,17 +799,17 @@ impl LibraryDb {
             });
         }
 
-        let hires = self.query_tracks_sql(
+        let hires = self.query_tracks_sql(&format!(
             "
             SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                    codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
                    liked, play_count, last_played_at, added_at, folder_path, year
             FROM tracks
-            WHERE quality_tier IN ('Hi-Res Lossless', 'Lossless')
+            WHERE {dur_clause} AND quality_tier IN ('Hi-Res Lossless', 'Lossless')
             ORDER BY CASE WHEN quality_tier = 'Hi-Res Lossless' THEN 0 ELSE 1 END, play_count DESC
             LIMIT 20
-            ",
-        )?;
+            "
+        ))?;
         if !hires.is_empty() {
             mixes.push(SmartMix {
                 id: "mix_lossless".to_string(),
@@ -784,17 +829,17 @@ impl LibraryDb {
             });
         }
 
-        let rediscover = self.query_tracks_sql(
+        let rediscover = self.query_tracks_sql(&format!(
             "
             SELECT id, title, artist, album, genre, duration_ms, uri, artwork_uri,
                    codec, sample_rate_hz, bit_depth, bitrate_kbps, quality_tier,
                    liked, play_count, last_played_at, added_at, folder_path, year
             FROM tracks
-            WHERE play_count = 0
+            WHERE {dur_clause} AND play_count = 0
             ORDER BY added_at ASC
             LIMIT 20
-            ",
-        )?;
+            "
+        ))?;
         if !rediscover.is_empty() {
             mixes.push(SmartMix {
                 id: "mix_rediscover".to_string(),
@@ -1320,5 +1365,56 @@ mod tests {
         let hist = db.play_history_list(50, 0).unwrap();
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0].title, "Ghost Stream");
+    }
+
+    #[test]
+    fn min_track_duration_filter_defaults_to_30s_and_is_configurable() {
+        let mut db = LibraryDb::open(":memory:").unwrap();
+        let mk = |id: &str, title: &str, dur_ms: i64| TrackInput {
+            id: Some(id.to_string()),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            genre: None,
+            duration_ms: dur_ms,
+            uri: format!("file:///{id}.flac"),
+            artwork_uri: None,
+            codec: Some("flac".to_string()),
+            sample_rate_hz: Some(44100),
+            bit_depth: Some(16),
+            bitrate_kbps: None,
+            folder_path: None,
+            year: None,
+        };
+        db.upsert_tracks(&[
+            mk("clip-12s", "Notification Clip", 12_000),
+            mk("clip-29s", "Short Interlude", 29_900),
+            mk("song-30s", "Thirty Second Track", 30_000),
+            mk("song-45s", "Forty Five Track", 45_000),
+            mk("song-180s", "Full Song", 180_000),
+            mk("live-0s", "Unknown Duration Stream", 0),
+        ])
+        .unwrap();
+
+        // Default (unset) => 30s minimum enabled by default!
+        assert_eq!(db.min_track_duration_ms(), 30_000);
+        let default_ids: Vec<String> = db.list_tracks(50, 0).unwrap().into_iter().map(|t| t.id).collect();
+        assert!(!default_ids.contains(&"clip-12s".to_string()));
+        assert!(!default_ids.contains(&"clip-29s".to_string()));
+        assert!(default_ids.contains(&"song-30s".to_string()));
+        assert!(default_ids.contains(&"song-45s".to_string()));
+        assert!(default_ids.contains(&"song-180s".to_string()));
+        assert!(default_ids.contains(&"live-0s".to_string()));
+
+        // Off ("0") => keeps everything
+        db.set_setting("min_track_duration_sec", "0").unwrap();
+        assert_eq!(db.list_tracks(50, 0).unwrap().len(), 6);
+
+        // 60s => hides 12s, 29s, 30s, 45s; keeps 180s and 0s
+        db.set_setting("min_track_duration_sec", "60").unwrap();
+        let sixty_ids: Vec<String> = db.list_tracks(50, 0).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(sixty_ids.len(), 2);
+        assert!(sixty_ids.contains(&"song-180s".to_string()));
+        assert!(sixty_ids.contains(&"live-0s".to_string()));
     }
 }

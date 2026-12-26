@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Size
 import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.Track
@@ -109,18 +110,11 @@ fun ResponsiveTrackArtwork(
         if (artworkUri.isNullOrBlank()) null
         else ImageRequest.Builder(context)
             .data(artworkUri)
+            .size(Size(1024, 1024))
             .memoryCacheKey(artworkUri)
             .diskCacheKey(artworkUri)
             .crossfade(false)
             .build()
-    }
-    var previousPainter by remember { mutableStateOf<Painter?>(null) }
-    var hasLoadedCurrent by remember(artworkUri) { mutableStateOf(false) }
-    LaunchedEffect(artworkUri) {
-        if (artworkUri.isNullOrBlank()) {
-            previousPainter = null
-            hasLoadedCurrent = false
-        }
     }
 
     Box(
@@ -138,43 +132,29 @@ fun ResponsiveTrackArtwork(
             .let { m -> if (showBorder) m.border(1.dp, Color.White.copy(alpha = 0.14f), shape) else m },
         contentAlignment = Alignment.Center
     ) {
-        if (!hasLoadedCurrent && previousPainter == null) {
+        if (request == null) {
             Icon(
                 imageVector = Icons.Default.Album,
                 contentDescription = null,
                 tint = Color.White.copy(alpha = 0.55f),
                 modifier = Modifier.fillMaxSize(0.34f)
             )
-        }
-        // Keep previous cover visible while the new URI loads (prevents blank flash on track change).
-        if (request != null && !hasLoadedCurrent && previousPainter != null) {
-            Image(
-                painter = previousPainter!!,
-                contentDescription = null,
-                contentScale = contentScale,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        // Render AsyncImage directly at full alpha=1f so Coil's ConstraintsSizeResolver measures & loads reliably.
-        if (request != null) {
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = contentScale,
-                onSuccess = { st ->
-                    hasLoadedCurrent = true
-                    previousPainter = st.painter
-                },
-                onError = { err ->
-                    hasLoadedCurrent = false
-                    previousPainter = null
-                    LokalDiagnostics.warn(
-                        "Artwork",
-                        "Cover load failed: ${err.result.throwable.message ?: err.result.throwable.javaClass.simpleName} uri=${LokalDiagnostics.redactUri(artworkUri)}"
-                    )
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+        } else {
+            // Key by artworkUri so Coil never stalls on a reused ConstraintsSizeResolver or ghosts a previous cover.
+            key(artworkUri) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = contentScale,
+                    onError = { err ->
+                        LokalDiagnostics.warn(
+                            "Artwork",
+                            "Cover load failed: ${err.result.throwable.message ?: err.result.throwable.javaClass.simpleName} uri=${LokalDiagnostics.redactUri(artworkUri)}"
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 }

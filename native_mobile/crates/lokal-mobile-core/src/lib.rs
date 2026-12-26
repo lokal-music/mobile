@@ -957,6 +957,12 @@ impl LokalCore {
                 let path = require_str(payload, "path")?;
                 isar_import::import_flutter_isar_history(&mut self.db.lock(), path)
             }
+            "import_flutter_playlists" => {
+                let playlists_json = payload.get("playlists_json").and_then(|v| v.as_str()).unwrap_or("[]");
+                let isar_path = payload.get("isar_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                let backup_songs_json = payload.get("backup_songs_json").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                isar_import::import_flutter_playlists(&mut self.db.lock(), playlists_json, isar_path, backup_songs_json)
+            }
 
             // --- Sonos & DLNA/UPnP Casting + Embedded LAN HTTP Server ---
             "cast_dlna_discover" => {

@@ -150,6 +150,7 @@ struct ContentView: View {
 
                     NowPlayingSheet(
                         initialPanel: initialPlayerPanel,
+                        isSheetSettled: app.showNowPlayingSheet && !draggingSheet && sheetProgress >= 0.98,
                         onConsumeInitialPanel: { initialPlayerPanel = nil },
                         onCollapse: { setSheetOpen(false, travel: travel) },
                         onDragDismissStart: { draggingSheet = true },

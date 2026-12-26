@@ -40,13 +40,17 @@ fun RotatingCd(
     spinning: Boolean,
     holeColor: Color,
     shadowColor: Color,
+    resetRotation: Boolean = false,
     modifier: Modifier = Modifier,
     artwork: @Composable BoxScope.() -> Unit
 ) {
     val reducedMotion = LocalReducedMotion.current
     var angle by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(spinning, reducedMotion) {
-        if (!spinning || reducedMotion) return@LaunchedEffect
+    LaunchedEffect(resetRotation) {
+        if (resetRotation) angle = 0f
+    }
+    LaunchedEffect(spinning, reducedMotion, resetRotation) {
+        if (!spinning || reducedMotion || resetRotation) return@LaunchedEffect
         var last = withFrameNanos { it }
         while (true) {
             val now = withFrameNanos { it }

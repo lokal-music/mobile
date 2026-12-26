@@ -395,39 +395,100 @@ struct MusicDetailView: View {
 
                             LazyVStack(spacing: 2) {
                                 ForEach(Array(visible.enumerated()), id: \.element.id) { idx, entry in
-                                    HStack(spacing: 12) {
-                                        if isArtist {
-                                            TrackArtworkView(urlString: entry.artworkUrl, size: 46, cornerRadius: 9, accent: accent, seed: entry.id)
-                                        } else {
-                                            Text("\(entry.trackNumber ?? (idx + 1))")
-                                                .font(.system(size: 13, design: .monospaced))
-                                                .foregroundColor(.gray)
-                                                .frame(width: 26)
+                                    DetailSwipeTrackRow(
+                                        accent: accent,
+                                        bg: bg,
+                                        invertSwipe: app.invertTrackSwipe,
+                                        onPlayNext: {
+                                            if let owned = entry.owned {
+                                                app.playNext(owned)
+                                            } else if let prev = entry.previewUrl, !prev.isEmpty {
+                                                app.playNext(Track(
+                                                    id: "cat:\(entry.artist):\(entry.title)",
+                                                    title: entry.title,
+                                                    artist: entry.artist,
+                                                    album: entry.album,
+                                                    genre: "",
+                                                    durationMs: entry.durationMs,
+                                                    uri: prev,
+                                                    artworkUri: entry.artworkUrl,
+                                                    codec: "stream",
+                                                    sampleRateHz: nil,
+                                                    bitDepth: nil,
+                                                    bitrateKbps: nil,
+                                                    qualityTier: "Stream",
+                                                    liked: false,
+                                                    playCount: 0,
+                                                    lastPlayedAt: nil,
+                                                    addedAt: 0,
+                                                    isRemoteStream: true,
+                                                    httpHeaders: [:]
+                                                ))
+                                            }
+                                        },
+                                        onAddQueue: {
+                                            if let owned = entry.owned {
+                                                app.addToQueue(owned)
+                                            } else if let prev = entry.previewUrl, !prev.isEmpty {
+                                                app.addToQueue(Track(
+                                                    id: "cat:\(entry.artist):\(entry.title)",
+                                                    title: entry.title,
+                                                    artist: entry.artist,
+                                                    album: entry.album,
+                                                    genre: "",
+                                                    durationMs: entry.durationMs,
+                                                    uri: prev,
+                                                    artworkUri: entry.artworkUrl,
+                                                    codec: "stream",
+                                                    sampleRateHz: nil,
+                                                    bitDepth: nil,
+                                                    bitrateKbps: nil,
+                                                    qualityTier: "Stream",
+                                                    liked: false,
+                                                    playCount: 0,
+                                                    lastPlayedAt: nil,
+                                                    addedAt: 0,
+                                                    isRemoteStream: true,
+                                                    httpHeaders: [:]
+                                                ))
+                                            }
                                         }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(entry.title)
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundColor(.white)
-                                                .lineLimit(1)
-                                            Text(isArtist && !entry.album.isEmpty ? entry.album : entry.artist)
-                                                .font(.system(size: 12))
-                                                .foregroundColor(.gray)
-                                                .lineLimit(1)
+                                    ) {
+                                        HStack(spacing: 12) {
+                                            if isArtist {
+                                                TrackArtworkView(urlString: entry.artworkUrl, size: 46, cornerRadius: 9, accent: accent, seed: entry.id)
+                                            } else {
+                                                Text("\(entry.trackNumber ?? (idx + 1))")
+                                                    .font(.system(size: 13, design: .monospaced))
+                                                    .foregroundColor(.gray)
+                                                    .frame(width: 26)
+                                            }
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(entry.title)
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundColor(.white)
+                                                    .lineLimit(1)
+                                                Text(isArtist && !entry.album.isEmpty ? entry.album : entry.artist)
+                                                    .font(.system(size: 12))
+                                                    .foregroundColor(.gray)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                            if busyKey == entry.id {
+                                                ProgressView().tint(accent)
+                                            } else if entry.owned != nil {
+                                                Image(systemName: "checkmark.circle")
+                                                    .foregroundColor(accent)
+                                                    .font(.system(size: 16))
+                                            }
                                         }
-                                        Spacer()
-                                        if busyKey == entry.id {
-                                            ProgressView().tint(accent)
-                                        } else if entry.owned != nil {
-                                            Image(systemName: "checkmark.circle")
-                                                .foregroundColor(accent)
-                                                .font(.system(size: 16))
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 8)
+                                        .background(bg)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            playEntry(entry, all: entries)
                                         }
-                                    }
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 8)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        playEntry(entry, all: entries)
                                     }
                                 }
                             }
@@ -571,5 +632,78 @@ struct MusicDetailView: View {
                 busyKey = nil
             }
         }
+    }
+}
+
+private struct DetailSwipeTrackRow<Content: View>: View {
+    let accent: Color
+    let bg: Color
+    let invertSwipe: Bool
+    let onPlayNext: () -> Void
+    let onAddQueue: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var swipeOffset: CGFloat = 0
+    @State private var swipeArmed: Bool = false
+
+    var body: some View {
+        let isRight = swipeOffset > 0
+        let showQueueIcon = isRight ? invertSwipe : !invertSwipe
+        let progress = min(1.0, abs(swipeOffset) / 72.0)
+
+        ZStack {
+            if swipeOffset != 0 {
+                HStack {
+                    if isRight {
+                        Image(systemName: showQueueIcon ? "text.append" : "text.insert")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(accent)
+                            .scaleEffect(0.75 + 0.25 * progress)
+                            .opacity(Double(progress))
+                            .padding(.leading, 20)
+                        Spacer()
+                    } else {
+                        Spacer()
+                        Image(systemName: showQueueIcon ? "text.append" : "text.insert")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(accent)
+                            .scaleEffect(0.75 + 0.25 * progress)
+                            .opacity(Double(progress))
+                            .padding(.trailing, 20)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(accent.opacity(0.16 + 0.14 * Double(progress)))
+            }
+
+            content()
+                .offset(x: swipeOffset)
+                .gesture(
+                    DragGesture(minimumDistance: 16)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.1 else { return }
+                            let clamped = max(-108, min(108, value.translation.width))
+                            swipeOffset = clamped
+                            let nowArmed = abs(clamped) >= 64
+                            if nowArmed != swipeArmed {
+                                swipeArmed = nowArmed
+                                if nowArmed { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                            }
+                        }
+                        .onEnded { _ in
+                            let dx = swipeOffset
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                swipeOffset = 0
+                                swipeArmed = false
+                            }
+                            if dx > 64 {
+                                if invertSwipe { onAddQueue() } else { onPlayNext() }
+                            } else if dx < -64 {
+                                if invertSwipe { onPlayNext() } else { onAddQueue() }
+                            }
+                        }
+                )
+        }
+        .clipped()
     }
 }

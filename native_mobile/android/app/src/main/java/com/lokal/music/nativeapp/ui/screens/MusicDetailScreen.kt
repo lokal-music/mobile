@@ -19,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,6 +51,9 @@ import com.lokal.music.nativeapp.model.OnlineCatalogueAlbum
 import com.lokal.music.nativeapp.model.OnlineCatalogueTrack
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.model.splitArtistCredits
+import com.lokal.music.nativeapp.ui.components.LocalInvertTrackSwipe
+import com.lokal.music.nativeapp.ui.components.SwipeAction
+import com.lokal.music.nativeapp.ui.components.SwipeActionRow
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
 import com.lokal.music.nativeapp.ui.theme.DMMonoFontFamily
 import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
@@ -721,6 +726,57 @@ fun MusicDetailScreen(
             itemsIndexed(visibleSongs, key = { idx, e -> "${e.artist}_${e.title}_$idx" }) { idx, entry ->
                 val isBusy = busyTrackKey == "${entry.artist}:${entry.title}"
                 val isActive = entry.owned != null && state.currentTrack?.id == entry.owned.id
+                val invertSwipe = LocalInvertTrackSwipe.current
+                val queueTrackForSwipe: () -> Track = {
+                    entry.owned ?: Track(
+                        id = "cat:${entry.artist}:${entry.title}",
+                        title = entry.title,
+                        artist = entry.artist,
+                        album = entry.album,
+                        durationMs = entry.durationMs,
+                        uri = entry.previewUrl.orEmpty(),
+                        artworkUri = entry.artworkUrl,
+                        codec = "stream",
+                        qualityTier = "Stream",
+                        isRemoteStream = true
+                    )
+                }
+                val doPlayNext: () -> Unit = {
+                    if (entry.owned != null) {
+                        controller.playNext(entry.owned)
+                        Toast.makeText(context, "Playing next: ${entry.title}", Toast.LENGTH_SHORT).show()
+                    } else if (!entry.previewUrl.isNullOrBlank()) {
+                        controller.playNext(queueTrackForSwipe())
+                        Toast.makeText(context, "Playing next: ${entry.title}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Stream resolution needed — tap to play", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val doAddQueue: () -> Unit = {
+                    if (entry.owned != null) {
+                        controller.addToQueue(entry.owned)
+                        Toast.makeText(context, "Added to queue: ${entry.title}", Toast.LENGTH_SHORT).show()
+                    } else if (!entry.previewUrl.isNullOrBlank()) {
+                        controller.addToQueue(queueTrackForSwipe())
+                        Toast.makeText(context, "Added to queue: ${entry.title}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Stream resolution needed — tap to play", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val swipeRightAction = if (invertSwipe) {
+                    SwipeAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to queue", palette.accent, doAddQueue)
+                } else {
+                    SwipeAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", palette.accent, doPlayNext)
+                }
+                val swipeLeftAction = if (invertSwipe) {
+                    SwipeAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", palette.accent, doPlayNext)
+                } else {
+                    SwipeAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to queue", palette.accent, doAddQueue)
+                }
+                SwipeActionRow(
+                    startToEnd = swipeRightAction,
+                    endToStart = swipeLeftAction
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -774,6 +830,7 @@ fun MusicDetailScreen(
                             Icon(Icons.Default.MoreVert, "More", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                         }
                     }
+                }
                 }
             }
 

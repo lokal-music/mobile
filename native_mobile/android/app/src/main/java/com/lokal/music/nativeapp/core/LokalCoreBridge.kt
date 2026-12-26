@@ -1227,6 +1227,18 @@ class LokalCoreClient {
         return o.optInt("history_imported", 0)
     }
 
+    fun importFlutterPlaylists(
+        playlistsJson: String,
+        isarPath: String? = null,
+        backupSongsJson: String? = null
+    ): Int {
+        val payload = JSONObject().put("playlists_json", playlistsJson)
+        if (!isarPath.isNullOrBlank()) payload.put("isar_path", isarPath)
+        if (!backupSongsJson.isNullOrBlank()) payload.put("backup_songs_json", backupSongsJson)
+        val o = dispatchRaw("import_flutter_playlists", payload).getOrNull() as? JSONObject ?: return 0
+        return o.optInt("tracks_linked", 0)
+    }
+
     fun importFlutterMotionCache(offlineDir: String): Int {
         val o = dispatchRaw("import_flutter_motion_cache", JSONObject().put("offline_dir", offlineDir)).getOrNull() as? JSONObject
             ?: return 0

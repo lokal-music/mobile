@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.Coil
 import coil.request.ImageRequest
+import coil.size.Size
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +59,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -157,6 +160,7 @@ fun NowPlayingFullSheet(
     controller: PlayerController,
     isTablet: Boolean,
     isExpanded: Boolean = true,
+    isSheetSettled: Boolean = true,
     initialPanel: String? = null,
     onConsumeInitialPanel: () -> Unit = {},
     onCollapse: () -> Unit,
@@ -239,6 +243,7 @@ fun NowPlayingFullSheet(
                 loader.enqueue(
                     ImageRequest.Builder(context)
                         .data(uri)
+                        .size(Size(1024, 1024))
                         .memoryCacheKey(uri)
                         .diskCacheKey(uri)
                         .build()
@@ -299,7 +304,14 @@ fun NowPlayingFullSheet(
             ?: if (state.repeatMode == RepeatMode.ALL) state.queue.firstOrNull()?.artworkUri else null
         val loader = coil.Coil.imageLoader(context)
         listOfNotNull(prev, next).forEach { art ->
-            loader.enqueue(coil.request.ImageRequest.Builder(context).data(art).build())
+            loader.enqueue(
+                coil.request.ImageRequest.Builder(context)
+                    .data(art)
+                    .size(Size(1024, 1024))
+                    .memoryCacheKey(art)
+                    .diskCacheKey(art)
+                    .build()
+            )
         }
     }
 
@@ -412,18 +424,19 @@ fun NowPlayingFullSheet(
                 if (isFullscreenCover && clearViewHidden) clearViewHidden = false
             }
     ) {
-        // Luminous High-Chroma Multi-Layer Atmospheric Backdrop (constant drift — NEVER jumps on play/pause!)
+        // Luminous High-Chroma Multi-Layer Atmospheric Backdrop (pauses drift while dragging sheet for 120fps slide-up)
         AmbientMeshBackdrop(
             artworkUri = track?.artworkUri,
             seed = track?.album,
             renderingBudget = state.renderingBudget,
-            animate = !reducedMotion
+            animate = !reducedMotion && isSheetSettled
         )
 
         // Fullscreen Cover Mode (1:1 Flutter FullBleedArtworkFrame + vertically mirrored reflection blur):
         // Kept mounted while mobile submenus (EQ/Sleep/Queue/Lyrics) open so Canvas / Moving Cover
         // ExoPlayer pauses cleanly instead of tearing down mid-transition (zero jank!).
-        val motionPlaybackActive = state.isPlaying && !mobileOverlayOpen && !moreMenuOpen && !appearanceSheetOpen
+        // Deferred until isSheetSettled so sliding up the MiniPlayer never blocks the UI thread on ExoPlayer init.
+        val motionPlaybackActive = isSheetSettled && state.isPlaying && !mobileOverlayOpen && !moreMenuOpen && !appearanceSheetOpen
         val showFullscreenPoster = isFullscreenCover && !spaceModeOpen && !videoStageOpen
         if (showFullscreenPoster && track != null) {
             val posterScale by animateFloatAsState(
@@ -571,7 +584,7 @@ fun NowPlayingFullSheet(
                                         .scale(posterScale)
                                 )
                                 val motion = state.activeMotionCover
-                                if (motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
+                                if (isSheetSettled && motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
                                     MotionCoverVideo(
                                         url = motion.verticalUrl ?: motion.url,
                                         playing = motionPlaybackActive,
@@ -581,7 +594,7 @@ fun NowPlayingFullSheet(
                             }
                             // Spotify Canvas fills full vertical backdrop behind controls (1:1 Flutter FullBleedArtworkFrame canvas: true)
                             val canvasMotion = state.activeMotionCover
-                            if (canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
+                            if (isSheetSettled && canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
                                 MotionCoverVideo(
                                     url = canvasMotion.verticalUrl ?: canvasMotion.url,
                                     playing = motionPlaybackActive,
@@ -717,7 +730,7 @@ fun NowPlayingFullSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxWidth()
-                                            .then(if (videoStageOpen && canShowVideo) Modifier else Modifier.padding(horizontal = stageHPad, vertical = 8.dp)),
+                                            .then(if (videoStageOpen && canShowVideo) Modifier else Modifier.padding(vertical = 8.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (videoStageOpen && canShowVideo && state.matchedMusicVideoId != null) {
@@ -736,131 +749,163 @@ fun NowPlayingFullSheet(
                                                 onToggleFill = { videoFillMode = !videoFillMode },
                                                 onClose = { closeVideoStage() }
                                             )
-                                        } else if (effectiveArtworkStyle == PlayerArtworkStyle.ROTATING_CD) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxHeight(0.92f)
-                                                    .aspectRatio(1f)
-                                                    .widthIn(max = 316.dp)
-                                                    .then(swipeModifier)
-                                                    .combinedClickable(
-                                                        interactionSource = remember { MutableInteractionSource() },
-                                                        indication = null,
-                                                        onClick = {},
-                                                        onDoubleClick = likeFromArtwork
-                                                    ),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                RotatingCd(
-                                                    spinning = state.isPlaying && state.renderingBudget != RenderingBudget.ULTRA,
-                                                    holeColor = Color(0xFF0A090C),
-                                                    shadowColor = ambientColor,
-                                                    modifier = Modifier.fillMaxSize()
-                                                ) {
-                                                    ResponsiveTrackArtwork(
-                                                        artworkUri = track.artworkUri,
-                                                        cornerRadius = 0.dp,
-                                                        seed = "${track.artist}:${track.album}",
-                                                        showBorder = false,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
+                                        } else {
+                                            // Native Jetpack Compose HorizontalPager: each song in the queue is its own real page
+                                            // (beyondViewportPageCount = 1 keeps adjacent covers GPU-resident -> 120fps zero-jank swiping,
+                                            // zero snap-back, zero stale-cover ghosting, supports rapid multi-swipes!).
+                                            val queuePages = remember(state.queue, track.id) {
+                                                if (state.queue.isNotEmpty()) state.queue else listOf(track)
+                                            }
+                                            val safeIdx = state.currentIndex.coerceIn(0, (queuePages.size - 1).coerceAtLeast(0))
+                                            val pagerState = rememberPagerState(
+                                                initialPage = safeIdx,
+                                                pageCount = { queuePages.size }
+                                            )
+                                            LaunchedEffect(safeIdx, queuePages.size) {
+                                                if (!pagerState.isScrollInProgress && pagerState.currentPage != safeIdx) {
+                                                    if (abs(pagerState.currentPage - safeIdx) <= 2) {
+                                                        pagerState.animateScrollToPage(safeIdx)
+                                                    } else {
+                                                        pagerState.scrollToPage(safeIdx)
+                                                    }
                                                 }
                                             }
-                                        } else {
+                                            LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
+                                                if (!pagerState.isScrollInProgress &&
+                                                    pagerState.settledPage != safeIdx &&
+                                                    pagerState.settledPage in queuePages.indices
+                                                ) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    controller.jumpToQueueIndex(pagerState.settledPage)
+                                                }
+                                            }
                                             val coverScale by animateFloatAsState(
-                                                targetValue = if (state.isPlaying) 1.0f else 0.93f,
+                                                targetValue = if (state.isPlaying) 1.0f else 0.94f,
                                                 animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
                                                 label = "coverScale"
                                             )
-                                            val swipeOffset = skipState.translationX
-                                            val swipeDir = when {
-                                                skipState.committedDir != 0f -> skipState.committedDir
-                                                swipeOffset < -2f -> -1f
-                                                swipeOffset > 2f -> 1f
-                                                else -> 0f
-                                            }
-                                            val adjacentTrack = when {
-                                                swipeDir < 0f -> state.queue.getOrNull(state.currentIndex + 1)
-                                                    ?: if (state.repeatMode == RepeatMode.ALL) state.queue.firstOrNull() else null
-                                                swipeDir > 0f -> state.queue.getOrNull(state.currentIndex - 1)
-                                                else -> null
-                                            }
-                                            Box(
+
+                                            HorizontalPager(
+                                                state = pagerState,
+                                                beyondViewportPageCount = 1,
+                                                pageSpacing = 18.dp,
                                                 modifier = Modifier
                                                     .fillMaxHeight(0.92f)
-                                                    .aspectRatio(1f)
-                                                    .widthIn(max = 344.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (adjacentTrack != null && swipeDir != 0f) {
-                                                    val sideSign = if (swipeDir < 0f) 1f else -1f
-                                                    val stride = skipState.stridePx
-                                                    val p = skipState.progress
-                                                    ResponsiveTrackArtwork(
-                                                        artworkUri = adjacentTrack.artworkUri,
-                                                        cornerRadius = LokalRadius.Lg,
-                                                        seed = "${adjacentTrack.artist}:${adjacentTrack.album}",
-                                                        showBorder = true,
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .graphicsLayer {
-                                                                translationX = swipeOffset + sideSign * stride
-                                                                val s = 0.92f + 0.08f * p
-                                                                scaleX = s
-                                                                scaleY = s
-                                                                alpha = 0.55f + 0.45f * p
-                                                            }
-                                                    )
-                                                }
+                                                    .fillMaxWidth()
+                                            ) { pageIdx ->
+                                                val pageTrack = queuePages.getOrNull(pageIdx) ?: track
+                                                val isActivePage = pageTrack.id == track.id
+                                                val pageOffset = ((pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction)
+                                                    .let { abs(it).coerceIn(0f, 1f) }
+                                                val depthScale = (1f - 0.06f * pageOffset) * if (isActivePage) coverScale else 0.96f
+                                                val depthAlpha = 1f - 0.22f * pageOffset
+
                                                 Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .then(swipeModifier)
-                                                        .scale(coverScale)
-                                                        .shadow(
-                                                            elevation = if (state.isPlaying) 28.dp else 14.dp,
-                                                            shape = RoundedCornerShape(LokalRadius.Lg),
-                                                            ambientColor = ambientColor,
-                                                            spotColor = Color.Black.copy(alpha = 0.65f)
-                                                        )
-                                                        .clip(RoundedCornerShape(LokalRadius.Lg))
-                                                        .combinedClickable(
-                                                            interactionSource = remember { MutableInteractionSource() },
-                                                            indication = null,
-                                                            onClick = {},
-                                                            onDoubleClick = likeFromArtwork
-                                                        )
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentAlignment = Alignment.Center
                                                 ) {
-                                                    if (heartAlpha > 0f) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Favorite,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                            modifier = Modifier
-                                                                .align(Alignment.Center)
-                                                                .zIndex(1f)
-                                                                .size(92.dp)
-                                                                .graphicsLayer {
-                                                                    alpha = heartAlpha
-                                                                    scaleX = heartScale
-                                                                    scaleY = heartScale
-                                                                }
-                                                        )
-                                                    }
-                                                    ResponsiveTrackArtwork(
-                                                        artworkUri = track.artworkUri,
-                                                        cornerRadius = LokalRadius.Lg,
-                                                        seed = "${track.artist}:${track.album}",
-                                                        showBorder = true,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
                                                     val squareMotion = state.activeMotionCover
-                                                    if (squareMotion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
-                                                        MotionCoverVideo(
-                                                            url = squareMotion.url,
-                                                            playing = motionPlaybackActive,
-                                                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(LokalRadius.Lg))
-                                                        )
+                                                    val hasActivePageMotion = isSheetSettled && isActivePage && !pagerState.isScrollInProgress &&
+                                                        squareMotion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL
+
+                                                    if (effectiveArtworkStyle == PlayerArtworkStyle.ROTATING_CD) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxHeight()
+                                                                .aspectRatio(1f)
+                                                                .widthIn(max = 316.dp)
+                                                                .graphicsLayer {
+                                                                    scaleX = depthScale
+                                                                    scaleY = depthScale
+                                                                    alpha = depthAlpha
+                                                                }
+                                                                .combinedClickable(
+                                                                    interactionSource = remember { MutableInteractionSource() },
+                                                                    indication = null,
+                                                                    onClick = {},
+                                                                    onDoubleClick = likeFromArtwork
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            RotatingCd(
+                                                                spinning = isActivePage && state.isPlaying && !hasActivePageMotion && !pagerState.isScrollInProgress && state.renderingBudget != RenderingBudget.ULTRA,
+                                                                holeColor = Color(0xFF0A090C),
+                                                                shadowColor = ambientColor,
+                                                                resetRotation = hasActivePageMotion,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            ) {
+                                                                ResponsiveTrackArtwork(
+                                                                    artworkUri = pageTrack.artworkUri,
+                                                                    cornerRadius = 0.dp,
+                                                                    seed = "${pageTrack.artist}:${pageTrack.album}",
+                                                                    showBorder = false,
+                                                                    modifier = Modifier.fillMaxSize()
+                                                                )
+                                                                if (hasActivePageMotion && squareMotion != null) {
+                                                                    MotionCoverVideo(
+                                                                        url = squareMotion.url,
+                                                                        playing = motionPlaybackActive,
+                                                                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxHeight()
+                                                                .aspectRatio(1f)
+                                                                .widthIn(max = 344.dp)
+                                                                .graphicsLayer {
+                                                                    scaleX = depthScale
+                                                                    scaleY = depthScale
+                                                                    alpha = depthAlpha
+                                                                }
+                                                                .shadow(
+                                                                    elevation = if (isActivePage && state.isPlaying) 28.dp else 14.dp,
+                                                                    shape = RoundedCornerShape(LokalRadius.Lg),
+                                                                    ambientColor = ambientColor,
+                                                                    spotColor = Color.Black.copy(alpha = 0.65f)
+                                                                )
+                                                                .clip(RoundedCornerShape(LokalRadius.Lg))
+                                                                .combinedClickable(
+                                                                    interactionSource = remember { MutableInteractionSource() },
+                                                                    indication = null,
+                                                                    onClick = {},
+                                                                    onDoubleClick = likeFromArtwork
+                                                                )
+                                                        ) {
+                                                            if (isActivePage && heartAlpha > 0f) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Favorite,
+                                                                    contentDescription = null,
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier
+                                                                        .align(Alignment.Center)
+                                                                        .zIndex(1f)
+                                                                        .size(92.dp)
+                                                                        .graphicsLayer {
+                                                                            alpha = heartAlpha
+                                                                            scaleX = heartScale
+                                                                            scaleY = heartScale
+                                                                        }
+                                                                )
+                                                            }
+                                                            ResponsiveTrackArtwork(
+                                                                artworkUri = pageTrack.artworkUri,
+                                                                cornerRadius = LokalRadius.Lg,
+                                                                seed = "${pageTrack.artist}:${pageTrack.album}",
+                                                                showBorder = true,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                            if (hasActivePageMotion && squareMotion != null) {
+                                                                MotionCoverVideo(
+                                                                    url = squareMotion.url,
+                                                                    playing = motionPlaybackActive,
+                                                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(LokalRadius.Lg))
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -4263,18 +4308,24 @@ private fun PlayerAppearanceQuickSheet(
         }
         HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
 
-        // Artwork Style (Album Cover | Rotating CD)
+        // Artwork Style (Album Cover | Rotating CD — CD disabled while Fullscreen Cover Mode is ON)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Artwork Style", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
+            Text(
+                if (state.fullscreenCoverMode) "Artwork Style · Turn off Fullscreen Cover for Rotating CD" else "Artwork Style",
+                fontSize = LokalType.Small,
+                color = Color.White.copy(alpha = 0.60f)
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlayerArtworkStyle.entries.forEach { style ->
-                    val active = state.playerArtworkStyle == style
+                    val disabled = state.fullscreenCoverMode && style == PlayerArtworkStyle.ROTATING_CD
+                    val active = state.playerArtworkStyle == style && !disabled
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .alpha(if (disabled) 0.36f else 1f)
                             .clip(RoundedCornerShape(50))
                             .background(if (active) palette.accent else Color.White.copy(alpha = 0.10f))
-                            .clickable { controller.setPlayerArtworkStyle(style) }
+                            .clickable(enabled = !disabled) { controller.setPlayerArtworkStyle(style) }
                             .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {

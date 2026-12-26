@@ -253,6 +253,7 @@ struct SettingsView: View {
 
                     Divider().background(Color.white.opacity(0.08))
 
+                    let cdDisabled = app.artworkStyle == .fullscreenCover
                     Toggle(isOn: Binding(
                         get: { app.artworkStyle == .rotatingCD },
                         set: { app.setArtworkStyle($0 ? .rotatingCD : .cover) }
@@ -261,12 +262,14 @@ struct SettingsView: View {
                             Text("Rotating CD Artwork")
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(.white)
-                            Text("Lokal Desktop-style spinning disc during playback")
+                            Text(cdDisabled ? "Turn off Fullscreen Cover Mode to use Rotating CD" : "Lokal Desktop-style spinning disc during playback")
                                 .font(.system(size: 11))
                                 .foregroundColor(.gray)
                         }
                     }
                     .tint(accent)
+                    .disabled(cdDisabled)
+                    .opacity(cdDisabled ? 0.38 : 1.0)
                 }
                 .padding(16)
                 .obsidianCard(cornerRadius: 20, fill: cardFill)
@@ -420,6 +423,35 @@ struct SettingsView: View {
                         }
                     }
                     .tint(accent)
+
+                    Divider().background(Color.white.opacity(0.08))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Ignore Short Audio")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text("Hide and skip audio clips shorter than the selected length (ringtones, voice notes, sound effects). Default: 30s.")
+                            .font(.system(size: 11))
+                            .foregroundColor(.gray)
+                        let durOpts: [(sec: Int, label: String)] = [(0, "Off"), (30, "< 30s"), (60, "< 60s")]
+                        HStack(spacing: 8) {
+                            ForEach(durOpts, id: \.sec) { opt in
+                                let selected = app.minTrackDurationSec == opt.sec
+                                Button {
+                                    app.setMinTrackDurationSec(opt.sec)
+                                } label: {
+                                    Text(opt.label)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(selected ? Color(red: 0.04, green: 0.04, blue: 0.06) : .white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(selected ? accent : app.accentTheme.elevatedColor)
+                                        .cornerRadius(10)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
 
                     Divider().background(Color.white.opacity(0.08))
 

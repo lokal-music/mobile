@@ -14,7 +14,7 @@ object MediaStoreScanner {
      * Unbounded MediaStore audio scanner (no 500-song cap).
      * Indexes 100% of device audio tracks with folder paths, release year, codec, and bitrate.
      */
-    fun scanLocalAudio(context: Context): List<Track> {
+    fun scanLocalAudio(context: Context, minDurationMs: Long = 30_000L): List<Track> {
         val results = mutableListOf<Track>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -41,7 +41,8 @@ object MediaStoreScanner {
             projection.add(MediaStore.Audio.Media.GENRE)
         }
 
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 1000"
+        val durationFloorMs = if (minDurationMs > 0L) minDurationMs else 1001L
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= $durationFloorMs"
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
         context.contentResolver.query(
