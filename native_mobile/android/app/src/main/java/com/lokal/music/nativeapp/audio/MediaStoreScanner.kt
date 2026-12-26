@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import com.lokal.music.nativeapp.core.LocalAudioArtFetcher
 import com.lokal.music.nativeapp.model.Track
 
 object MediaStoreScanner {
@@ -15,6 +16,7 @@ object MediaStoreScanner {
      * Indexes 100% of device audio tracks with folder paths, release year, codec, and bitrate.
      */
     fun scanLocalAudio(context: Context, minDurationMs: Long = 30_000L): List<Track> {
+        LocalAudioArtFetcher.clearNegativeCache()
         val results = mutableListOf<Track>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -105,10 +107,10 @@ object MediaStoreScanner {
                 }
 
                 val contentUri = ContentUris.withAppendedId(collection, id).toString()
-                val artUri = if (albumId > 0L) {
+                val artUri = if (albumId != 0L) {
                     ContentUris.withAppendedId(ALBUM_ART_URI, albumId).toString()
                 } else {
-                    null
+                    contentUri
                 }
                 val codec = inferCodec(mime, displayName)
                 val hasAtmos = displayName.contains("atmos", ignoreCase = true) ||

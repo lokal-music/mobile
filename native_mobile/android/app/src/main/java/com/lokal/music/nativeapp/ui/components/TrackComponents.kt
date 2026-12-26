@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
@@ -59,8 +60,21 @@ fun TrackArtwork(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLokalPalette.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val tint = remember(seed, palette.accent) { ambientColorForSeed(seed, palette.accent) }
     val shape = RoundedCornerShape(cornerRadius)
+    val px = remember(size, density) { with(density) { size.roundToPx().coerceIn(96, 512) } }
+    val request = remember(artworkUri, px, context) {
+        if (artworkUri.isNullOrBlank()) null
+        else ImageRequest.Builder(context)
+            .data(artworkUri)
+            .size(Size(px, px))
+            .memoryCacheKey("$artworkUri@$px")
+            .diskCacheKey("$artworkUri@$px")
+            .crossfade(false)
+            .build()
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -82,13 +96,16 @@ fun TrackArtwork(
             tint = Color.White.copy(alpha = 0.65f),
             modifier = Modifier.size(size * 0.40f)
         )
-        if (!artworkUri.isNullOrBlank()) {
-            AsyncImage(
-                model = artworkUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        if (request != null) {
+            // Key by artworkUri so LazyColumn/LazyVerticalGrid slot reuse never stalls Coil 2.7.0.
+            key(artworkUri) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 }

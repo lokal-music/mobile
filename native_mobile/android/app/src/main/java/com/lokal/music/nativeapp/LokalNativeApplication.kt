@@ -1,13 +1,18 @@
 package com.lokal.music.nativeapp
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.lokal.music.nativeapp.core.FlutterMigration
+import com.lokal.music.nativeapp.core.LocalAudioArtFetcher
 import com.lokal.music.nativeapp.core.LokalCoreClient
 import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.morneye.MorneyePackages
 import java.io.File
 
-class LokalNativeApplication : Application() {
+class LokalNativeApplication : Application(), ImageLoaderFactory {
     lateinit var core: LokalCoreClient
         private set
 
@@ -26,5 +31,25 @@ class LokalNativeApplication : Application() {
             LokalDiagnostics.error("Core", "Rust core init failed", t)
             throw t
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .components {
+                add(LocalAudioArtFetcher.Factory(applicationContext))
+            }
+            .memoryCache {
+                MemoryCache.Builder(applicationContext)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "coil_art_cache"))
+                    .maxSizeBytes(128L * 1024L * 1024L)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .build()
     }
 }

@@ -307,6 +307,7 @@ struct NowPlayingSheet: View {
     @State private var videoFullscreenPresented = false
     @State private var wasPlayingBeforeVideo = false
     @State private var pagerIndex: Int = 0
+    @State private var syncingPagerFromApp = false
     @State private var showLyricsSourceSheet = false
     @State private var showLyricsSearchSheet = false
     @State private var manualLinkExpanded = false
@@ -754,8 +755,12 @@ struct NowPlayingSheet: View {
         .onChange(of: app.currentIndex) { newIdx in
             let safe = max(0, newIdx)
             if pagerIndex != safe {
+                syncingPagerFromApp = true
                 withAnimation(.easeInOut(duration: 0.24)) {
                     pagerIndex = safe
+                }
+                DispatchQueue.main.async {
+                    syncingPagerFromApp = false
                 }
             }
             prefetchAdjacentCovers()
@@ -1002,6 +1007,7 @@ struct NowPlayingSheet: View {
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                     .onChange(of: pagerIndex) { newIdx in
+                        guard !syncingPagerFromApp else { return }
                         if newIdx != app.currentIndex && app.queue.indices.contains(newIdx) {
                             UISelectionFeedbackGenerator().selectionChanged()
                             app.jumpToQueueIndex(newIdx)

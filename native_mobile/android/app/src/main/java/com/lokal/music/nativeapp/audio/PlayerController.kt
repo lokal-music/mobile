@@ -276,6 +276,15 @@ class PlayerController(
     private var lastRecordedTrackId: String? = null
     private var unshuffledQueue: List<Track> = emptyList()
     private var isReshufflingCycle: Boolean = false
+    private data class PendingQueueApply(
+        val ordered: List<Track>,
+        val startIndex: Int,
+        val startPositionMs: Long,
+        val autoPlay: Boolean,
+        val source: String
+    )
+
+    private var pendingQueueApply: PendingQueueApply? = null
     @Volatile
     private var hasDeferredRestoredTrack: Boolean = false
     private var lastPersistUptimeMs: Long = 0L
@@ -596,6 +605,26 @@ class PlayerController(
                 // Always keep Media3 native blind shuffle OFF; Rust Smart Shuffle orders the queue directly.
                 controller.shuffleModeEnabled = false
                 attachPlayerListener(controller)
+                val pending = pendingQueueApply
+                if (pending != null) {
+                    pendingQueueApply = null
+                    applyQueueToMediaController(
+                        ordered = pending.ordered,
+                        startIndex = pending.startIndex,
+                        startPositionMs = pending.startPositionMs,
+                        autoPlay = pending.autoPlay,
+                        source = pending.source
+                    )
+                } else if (controller.mediaItemCount > 0) {
+                    hasDeferredRestoredTrack = false
+                    val dur = controller.duration.takeIf { it > 0 } ?: _state.value.durationMs
+                    _state.update {
+                        it.copy(
+                            isPlaying = isEffectivelyPlaying(controller),
+                            durationMs = dur
+                        )
+                    }
+                }
             } catch (_: Throwable) {
                 // Service may connect on retry
             }
@@ -650,6 +679,10 @@ class PlayerController(
                 }
 
                 val track = q.getOrNull(idx)
+                if (track != null && track.uri.startsWith("lokal-pending://")) {
+                    resolveAndPlayPendingAt(idx)
+                    return
+                }
                 _state.update {
                     it.copy(
                         currentIndex = idx,
@@ -690,6 +723,8 @@ class PlayerController(
                     unshuffledQueue.size > 1
                 ) {
                     reshuffleCycleFromStart()
+                } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    _state.update { it.copy(isPlaying = false) }
                 }
             }
         })
@@ -1261,11 +1296,20 @@ class PlayerController(
 
         val controller = mediaController
         if (controller != null) {
+            pendingQueueApply = null
             controller.shuffleModeEnabled = false
             controller.setMediaItems(mediaItems, safeIndex, startPositionMs)
             controller.prepare()
             controller.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
             if (autoPlay) controller.play() else controller.pause()
+        } else {
+            pendingQueueApply = PendingQueueApply(
+                ordered = ordered,
+                startIndex = safeIndex,
+                startPositionMs = startPositionMs,
+                autoPlay = autoPlay,
+                source = source
+            )
         }
         onActiveTrackChanged(active)
     }
@@ -1347,10 +1391,40 @@ class PlayerController(
             resolveAndPlayPendingAt(index)
             return
         }
-        mediaController?.seekTo(index, 0L)
-        mediaController?.play()
-        _state.update { it.copy(currentIndex = index, currentTrack = track, positionMs = 0L) }
-        onActiveTrackChanged(track)
+        val cast = _state.value.activeCastDevice
+        if (cast != null) {
+            _clockState.value = PlaybackClockState(
+                positionMs = 0L,
+                positionAnchorUptimeMs = SystemClock.uptimeMillis(),
+                durationMs = track.durationMs,
+                activeLyricLineIndex = null
+            )
+            _state.update { it.copy(currentIndex = index, currentTrack = track, positionMs = 0L, durationMs = track.durationMs) }
+            loadTrackOnActiveCast(cast, track, 0L, true)
+            onActiveTrackChanged(track)
+            return
+        }
+        val c = mediaController
+        if (hasDeferredRestoredTrack || c == null || c.mediaItemCount == 0) {
+            applyQueueToMediaController(q, index, 0L, autoPlay = true, source = _state.value.playingFrom)
+            return
+        }
+        val sameIdx = c.currentMediaItemIndex == index
+        c.seekTo(index, 0L)
+        if (c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) {
+            c.prepare()
+        }
+        c.play()
+        _clockState.value = PlaybackClockState(
+            positionMs = 0L,
+            positionAnchorUptimeMs = SystemClock.uptimeMillis(),
+            durationMs = track.durationMs,
+            activeLyricLineIndex = null
+        )
+        _state.update { it.copy(currentIndex = index, currentTrack = track, positionMs = 0L, durationMs = track.durationMs) }
+        if (sameIdx) {
+            onActiveTrackChanged(track)
+        }
     }
 
     fun removeFromQueue(index: Int) {
@@ -1516,21 +1590,27 @@ class PlayerController(
             return
         }
         val c = mediaController ?: return
-        if (hasDeferredRestoredTrack && c.mediaItemCount == 0 && _state.value.queue.isNotEmpty()) {
+        if ((hasDeferredRestoredTrack || c.mediaItemCount == 0) && _state.value.queue.isNotEmpty()) {
             val st = _state.value
             applyQueueToMediaController(
                 ordered = st.queue,
                 startIndex = st.currentIndex.coerceAtLeast(0),
-                startPositionMs = st.positionMs,
+                startPositionMs = _clockState.value.positionMs,
                 autoPlay = true,
                 source = st.playingFrom
             )
             return
         }
-        if (c.isPlaying) {
+        if (isEffectivelyPlaying(c)) {
             c.pause()
             persistLastPlayed()
         } else {
+            if (c.playbackState == Player.STATE_ENDED) {
+                c.seekTo(0L)
+            }
+            if (c.playbackState == Player.STATE_IDLE) {
+                c.prepare()
+            }
             c.play()
         }
     }
@@ -1566,6 +1646,19 @@ class PlayerController(
             _state.update { it.copy(currentIndex = idx, currentTrack = nextTrack, positionMs = 0L, durationMs = nextTrack.durationMs) }
             loadTrackOnActiveCast(cast, nextTrack, 0L, true)
             onActiveTrackChanged(nextTrack)
+            return
+        }
+        if (nextIdx in st.queue.indices) {
+            val c = mediaController
+            if (hasDeferredRestoredTrack || c == null || c.mediaItemCount == 0) {
+                applyQueueToMediaController(st.queue, nextIdx, 0L, autoPlay = true, source = st.playingFrom)
+                return
+            }
+            c.seekTo(nextIdx, 0L)
+            if (c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) {
+                c.prepare()
+            }
+            c.play()
             return
         }
         mediaController?.seekToNextMediaItem()
@@ -1639,6 +1732,19 @@ class PlayerController(
         val prevTr = st.queue.getOrNull(prevIdx)
         if (prevTr != null && prevTr.uri.startsWith("lokal-pending://")) {
             resolveAndPlayPendingAt(prevIdx)
+            return
+        }
+        if (st.queue.isNotEmpty()) {
+            val c = mediaController
+            if (hasDeferredRestoredTrack || c == null || c.mediaItemCount == 0) {
+                applyQueueToMediaController(st.queue, prevIdx, 0L, autoPlay = true, source = st.playingFrom)
+                return
+            }
+            c.seekTo(prevIdx, 0L)
+            if (c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) {
+                c.prepare()
+            }
+            c.play()
             return
         }
         mediaController?.seekToPreviousMediaItem()

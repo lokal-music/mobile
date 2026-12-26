@@ -60,6 +60,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -783,12 +784,21 @@ fun NowPlayingFullSheet(
                                                 if (state.queue.isNotEmpty()) state.queue else listOf(track)
                                             }
                                             val safeIdx = state.currentIndex.coerceIn(0, (queuePages.size - 1).coerceAtLeast(0))
+                                            val queueIdentity = remember(queuePages) { (queuePages.firstOrNull()?.id ?: "") to queuePages.size }
                                             val pagerState = rememberPagerState(
                                                 initialPage = safeIdx,
                                                 pageCount = { queuePages.size }
                                             )
-                                            LaunchedEffect(safeIdx, queuePages.size) {
-                                                if (!pagerState.isScrollInProgress && pagerState.currentPage != safeIdx) {
+                                            var userInitiatedDrag by remember(queueIdentity) { mutableStateOf(false) }
+                                            LaunchedEffect(pagerState) {
+                                                pagerState.interactionSource.interactions.collect { interaction ->
+                                                    if (interaction is DragInteraction.Start) {
+                                                        userInitiatedDrag = true
+                                                    }
+                                                }
+                                            }
+                                            LaunchedEffect(safeIdx, queueIdentity) {
+                                                if (!userInitiatedDrag && pagerState.currentPage != safeIdx) {
                                                     if (abs(pagerState.currentPage - safeIdx) <= 2) {
                                                         pagerState.animateScrollToPage(safeIdx)
                                                     } else {
@@ -796,13 +806,15 @@ fun NowPlayingFullSheet(
                                                     }
                                                 }
                                             }
-                                            LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
-                                                if (!pagerState.isScrollInProgress &&
-                                                    pagerState.settledPage != safeIdx &&
-                                                    pagerState.settledPage in queuePages.indices
-                                                ) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    controller.jumpToQueueIndex(pagerState.settledPage)
+                                            LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, userInitiatedDrag) {
+                                                if (userInitiatedDrag && !pagerState.isScrollInProgress) {
+                                                    userInitiatedDrag = false
+                                                    if (pagerState.settledPage != safeIdx &&
+                                                        pagerState.settledPage in queuePages.indices
+                                                    ) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        controller.jumpToQueueIndex(pagerState.settledPage)
+                                                    }
                                                 }
                                             }
                                             val coverScale by animateFloatAsState(
