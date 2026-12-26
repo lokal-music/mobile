@@ -267,6 +267,10 @@ struct ContentView: View {
         let slotW = max(1, (capOpenW - inset * 2) / 3)
 
         ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: availableWidth, height: containerH)
+                .allowsHitTesting(false)
+
             // 1. Miniplayer Pill
             if hasMini {
                 MiniPlayerBar(
@@ -398,6 +402,6 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .offset(x: searchX, y: searchY)
         }
-        .frame(width: availableWidth, height: containerH)
+        .frame(width: availableWidth, height: containerH, alignment: .topLeading)
     }
 }
