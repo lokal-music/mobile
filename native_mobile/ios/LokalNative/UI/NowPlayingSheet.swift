@@ -934,7 +934,8 @@ struct NowPlayingSheet: View {
                         ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageTrack in
                             let isActivePage = pageTrack.id == track.id
                             let motionAllowed = !app.isMotionDisabled(for: pageTrack)
-                            let activeMotion: MotionCoverResult? = (isSheetSettled && isActivePage && app.motionCoversEnabled && motionAllowed && !reduceMotion)
+                            let trackHasMotion = isActivePage && app.motionCoversEnabled && motionAllowed && !reduceMotion && app.activeMotionCover != nil
+                            let activeMotion: MotionCoverResult? = (isSheetSettled && trackHasMotion)
                                 ? app.activeMotionCover
                                 : nil
                             ZStack {
@@ -965,7 +966,7 @@ struct NowPlayingSheet: View {
                                             .fill(app.accentTheme.backgroundColor)
                                             .frame(width: side * 0.11, height: side * 0.11)
                                     }
-                                    .rotationEffect(.degrees((isActivePage && activeMotion == nil) ? cdAngle : 0))
+                                    .rotationEffect(.degrees((isSheetSettled && isActivePage && !trackHasMotion) ? cdAngle : 0))
                                     .shadow(color: ambient.opacity(isActivePage && app.isPlaying ? 0.42 : 0.18), radius: 24, x: 0, y: 12)
                                 } else {
                                     ZStack {

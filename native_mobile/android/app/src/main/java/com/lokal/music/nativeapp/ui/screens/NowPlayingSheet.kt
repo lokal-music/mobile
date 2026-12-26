@@ -805,8 +805,9 @@ fun NowPlayingFullSheet(
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     val squareMotion = state.activeMotionCover
-                                                    val hasActivePageMotion = isSheetSettled && isActivePage && !pagerState.isScrollInProgress &&
-                                                        squareMotion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL
+                                                    val trackHasMotion = isActivePage && squareMotion != null &&
+                                                        state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL
+                                                    val hasActivePageMotion = isSheetSettled && trackHasMotion && !pagerState.isScrollInProgress
 
                                                     if (effectiveArtworkStyle == PlayerArtworkStyle.ROTATING_CD) {
                                                         Box(
@@ -828,10 +829,10 @@ fun NowPlayingFullSheet(
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             RotatingCd(
-                                                                spinning = isActivePage && state.isPlaying && !hasActivePageMotion && !pagerState.isScrollInProgress && state.renderingBudget != RenderingBudget.ULTRA,
+                                                                spinning = isSheetSettled && isActivePage && state.isPlaying && !trackHasMotion && !pagerState.isScrollInProgress && state.renderingBudget != RenderingBudget.ULTRA,
                                                                 holeColor = Color(0xFF0A090C),
                                                                 shadowColor = ambientColor,
-                                                                resetRotation = hasActivePageMotion,
+                                                                resetRotation = trackHasMotion,
                                                                 modifier = Modifier.fillMaxSize()
                                                             ) {
                                                                 ResponsiveTrackArtwork(

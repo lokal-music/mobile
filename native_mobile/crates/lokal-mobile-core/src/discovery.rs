@@ -95,6 +95,18 @@ pub fn clear_provider_cache(provider: &str) {
     }
 }
 
+pub fn clear_persistent_provider_cache(db: &LibraryDb, provider: &str) {
+    clear_provider_cache(provider);
+    let prov = provider.trim().to_ascii_lowercase();
+    if prov.is_empty() || prov == "all" {
+        for p in ["listenbrainz", "lastfm", "youtube", "ytm", "youtube_music", "spotify"] {
+            let _ = db.set_setting(&format!("discovery_feed_cache_v1:{p}"), "");
+        }
+    } else {
+        let _ = db.set_setting(&format!("discovery_feed_cache_v1:{prov}"), "");
+    }
+}
+
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(7))
@@ -123,6 +135,14 @@ fn norm_key(artist: &str, title: &str) -> String {
     format!("{}|{}", clean(artist), clean(title))
 }
 
+fn has_feed_content(feed: &DiscoveryFeed) -> bool {
+    !feed.mixes.is_empty()
+        || !feed.quick_picks.is_empty()
+        || !feed.fresh_finds.is_empty()
+        || !feed.artists.is_empty()
+        || !feed.albums.is_empty()
+}
+
 pub fn fetch_discovery_feed(
     db: &LibraryDb,
     provider: &str,
@@ -133,10 +153,24 @@ pub fn fetch_discovery_feed(
 ) -> DiscoveryFeed {
     let prov = provider.trim().to_ascii_lowercase();
     let cache_key = format!("disc:{prov}");
+    let db_cache_key = format!("discovery_feed_cache_v1:{prov}");
+
+    // 1:1 Flutter Discovery persistence: stay cached indefinitely across tab switches & restarts;
+    // ONLY re-fetch from network when empty or when user explicitly triggers pull-to-refresh (`force_refresh`).
     if !force_refresh {
-        if let Some((ts, cached)) = cache().lock().get(&cache_key) {
-            if ts.elapsed() < Duration::from_secs(300) && cached.error.is_none() {
+        if let Some((_, cached)) = cache().lock().get(&cache_key) {
+            if cached.error.is_none() && has_feed_content(cached) {
                 return cached.clone();
+            }
+        }
+        if let Ok(Some(raw)) = db.get_setting(&db_cache_key) {
+            if !raw.trim().is_empty() {
+                if let Ok(persisted) = serde_json::from_str::<DiscoveryFeed>(&raw) {
+                    if persisted.error.is_none() && has_feed_content(&persisted) {
+                        cache().lock().insert(cache_key, (Instant::now(), persisted.clone()));
+                        return persisted;
+                    }
+                }
             }
         }
     }
@@ -149,8 +183,11 @@ pub fn fetch_discovery_feed(
         _ => DiscoveryFeed::empty(&prov, "", Some(format!("Unknown discovery provider: {prov}"))),
     };
 
-    if feed.error.is_none() {
+    if feed.error.is_none() && has_feed_content(&feed) {
         cache().lock().insert(cache_key, (Instant::now(), feed.clone()));
+        if let Ok(serialized) = serde_json::to_string(&feed) {
+            let _ = db.set_setting(&db_cache_key, &serialized);
+        }
     }
     feed
 }

@@ -3008,8 +3008,9 @@ class PlayerController(
         }
         _state.update { it.copy(discoveryLoadingProvider = providerId) }
         scope.launch(Dispatchers.IO) {
-            if (normProv == "spotify" && _state.value.spotifyConnected) {
-                ensureSpotifyWebTokens(forceRefresh = forceRefresh && !hasFreshSpotifyWebTokens())
+            // Only mint Spotify tokens up-front on explicit pull-to-refresh; cached feeds load instantly from SQLite!
+            if (forceRefresh && normProv == "spotify" && _state.value.spotifyConnected) {
+                ensureSpotifyWebTokens(forceRefresh = !hasFreshSpotifyWebTokens())
             }
             var feed = runCatching {
                 core.discoveryFetch(provider = normProv, forceRefresh = forceRefresh)
@@ -3348,19 +3349,27 @@ class PlayerController(
     fun toggleMotionCoverSource(sourceId: String) {
         val cur = _state.value.motionCoverSources
         val next = if (sourceId in cur) cur - sourceId else cur + sourceId
-        _state.update { it.copy(motionCoverSources = next) }
-        scope.launch(Dispatchers.IO) { core.setSetting("motion_cover_sources", next.joinToString(",")) }
-        _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+        motionCoverMemoryCache.clear()
+        _state.update { it.copy(motionCoverSources = next, activeMotionCover = null) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("motion_cover_sources", next.joinToString(","))
+            withContext(Dispatchers.Main) {
+                _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+            }
+        }
     }
 
     fun setMotionSpotifyFirst(enabled: Boolean) {
         val nextSources = if (enabled) _state.value.motionCoverSources + "spotify" else _state.value.motionCoverSources
-        _state.update { it.copy(motionSpotifyFirst = enabled, motionCoverSources = nextSources) }
+        motionCoverMemoryCache.clear()
+        _state.update { it.copy(motionSpotifyFirst = enabled, motionCoverSources = nextSources, activeMotionCover = null) }
         scope.launch(Dispatchers.IO) {
             core.setSetting("motion_spotify_first", enabled.toString())
             if (enabled) core.setSetting("motion_cover_sources", nextSources.joinToString(","))
+            withContext(Dispatchers.Main) {
+                _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
+            }
         }
-        _state.value.currentTrack?.let { resolveMotionCoverForTrack(it) }
     }
 
     fun resolveMotionCoverForTrack(track: Track) {
@@ -3371,10 +3380,12 @@ class PlayerController(
             return
         }
         val songKey = motionSongKey(track)
-        // Instant memory hit: switching tracks back and forth NEVER refetches!
+        val prefersSpotify = st.motionSpotifyFirst && st.spotifyConnected && "spotify" in st.motionCoverSources
+        // Instant memory hit (always respects Prioritize Spotify Canvas!)
         motionCoverMemoryCache[songKey]?.let { hit ->
             val srcEnabled = hit.source.lowercase() in st.motionCoverSources
-            if (srcEnabled) {
+            val priorityOk = !prefersSpotify || hit.isSpotifyCanvas || hit.source.equals("spotify", ignoreCase = true)
+            if (srcEnabled && priorityOk) {
                 _state.update { it.copy(activeMotionCover = hit) }
                 return
             }
@@ -3383,7 +3394,8 @@ class PlayerController(
         motionCoverJob = scope.launch(Dispatchers.IO) {
             val wantsSpotify = st.spotifyConnected && "spotify" in st.motionCoverSources
             if (wantsSpotify && !hasFreshSpotifyWebTokens()) {
-                ensureSpotifyWebTokens(forceRefresh = false)
+                val minted = ensureSpotifyWebTokens(forceRefresh = false)
+                if (minted) motionCoverMemoryCache.clear()
             }
             val res = runCatching {
                 core.motionCoverResolve(
@@ -3393,7 +3405,7 @@ class PlayerController(
                     offlineDir = offlineDir
                 )
             }.getOrNull()
-            if (res != null) {
+            if (res != null && (!prefersSpotify || res.isSpotifyCanvas || hasFreshSpotifyWebTokens())) {
                 motionCoverMemoryCache[songKey] = res
             }
             withContext(Dispatchers.Main) {

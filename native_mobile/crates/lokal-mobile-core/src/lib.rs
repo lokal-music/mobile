@@ -265,18 +265,22 @@ impl LokalCore {
                 let value = require_str(payload, "value")?;
                 self.db.lock().set_setting(key, value)?;
                 match key {
-                    "spotify_web_tokens_v1" | "spotify_cookie" => {
+                    "spotify_web_tokens_v1" => {
                         discovery::clear_provider_cache("spotify");
                         motion_art::clear_motion_cache();
                     }
+                    "spotify_cookie" => {
+                        discovery::clear_persistent_provider_cache(&self.db.lock(), "spotify");
+                        motion_art::clear_motion_cache();
+                    }
                     "lastfm_api_key" | "lastfm_username" | "lastfm_session_key" => {
-                        discovery::clear_provider_cache("lastfm");
+                        discovery::clear_persistent_provider_cache(&self.db.lock(), "lastfm");
                     }
                     "lb_token" | "lb_username" => {
-                        discovery::clear_provider_cache("listenbrainz");
+                        discovery::clear_persistent_provider_cache(&self.db.lock(), "listenbrainz");
                     }
                     "ytm_cookies_json" => {
-                        discovery::clear_provider_cache("youtube");
+                        discovery::clear_persistent_provider_cache(&self.db.lock(), "youtube");
                     }
                     "motion_covers_enabled" | "motion_cover_sources" | "motion_spotify_first" => {
                         motion_art::clear_motion_cache();

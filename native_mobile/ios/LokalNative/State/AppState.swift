@@ -671,24 +671,34 @@ final class AppState: ObservableObject {
         } else {
             motionCoverSources.insert(sourceId)
         }
+        motionCoverMemoryCache.removeAll()
+        activeMotionCover = nil
         let csv = motionCoverSources.sorted().joined(separator: ",")
         bgQueue.async { [weak self] in
-            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_cover_sources", "value": csv])
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_cover_sources", "value": csv])
+            DispatchQueue.main.async {
+                if let cur = self.currentTrack { self.resolveMotionCover(for: cur) }
+            }
         }
-        if let cur = currentTrack { resolveMotionCover(for: cur) }
     }
 
     func setMotionSpotifyFirst(_ enabled: Bool) {
         motionSpotifyFirst = enabled
         if enabled { motionCoverSources.insert("spotify") }
+        motionCoverMemoryCache.removeAll()
+        activeMotionCover = nil
         let csv = motionCoverSources.sorted().joined(separator: ",")
         bgQueue.async { [weak self] in
-            _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_spotify_first", "value": enabled ? "true" : "false"])
+            guard let self else { return }
+            _ = self.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_spotify_first", "value": enabled ? "true" : "false"])
             if enabled {
-                _ = self?.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_cover_sources", "value": csv])
+                _ = self.core.dispatchRaw(op: "set_setting", payload: ["key": "motion_cover_sources", "value": csv])
+            }
+            DispatchQueue.main.async {
+                if let cur = self.currentTrack { self.resolveMotionCover(for: cur) }
             }
         }
-        if let cur = currentTrack { resolveMotionCover(for: cur) }
     }
 
     private var spotifyMinting = false
@@ -813,15 +823,21 @@ final class AppState: ObservableObject {
         }
         let expectedId = track.id
         let cacheKey = "\(motionSongKey(for: track))::\(track.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        let prefersSpotify = motionSpotifyFirst && accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
         if let cached = motionCoverMemoryCache[cacheKey] {
-            activeMotionCover = cached
-            return
+            let srcOk = motionCoverSources.contains(cached.source.lowercased())
+            let priorityOk = !prefersSpotify || cached.isSpotifyCanvas || cached.source.lowercased() == "spotify"
+            if srcOk && priorityOk {
+                activeMotionCover = cached
+                return
+            }
         }
         let offlineDir = Self.motionOfflineDirPath()
         let wantsSpotify = accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
         let runResolve = { [weak self] in
             guard let self else { return }
             self.bgQueue.async {
+                let hasFreshSp = self.hasFreshSpotifyWebTokens()
                 let res = self.core.dispatchDecode(
                     op: "motion_cover_resolve",
                     payload: [
@@ -833,7 +849,7 @@ final class AppState: ObservableObject {
                     as: MotionCoverResult.self
                 )
                 DispatchQueue.main.async {
-                    if let res {
+                    if let res, (!prefersSpotify || res.isSpotifyCanvas || hasFreshSp) {
                         self.motionCoverMemoryCache[cacheKey] = res
                     }
                     if self.currentTrack?.id == expectedId && !self.isMotionDisabled(for: track) {
@@ -846,7 +862,12 @@ final class AppState: ObservableObject {
             bgQueue.async { [weak self] in
                 guard let self else { return }
                 if !self.hasFreshSpotifyWebTokens() {
-                    self.ensureSpotifyWebTokens(forceRefresh: false) { _ in runResolve() }
+                    self.ensureSpotifyWebTokens(forceRefresh: false) { ok in
+                        if ok {
+                            DispatchQueue.main.async { self.motionCoverMemoryCache.removeAll() }
+                        }
+                        runResolve()
+                    }
                 } else {
                     runResolve()
                 }
@@ -982,17 +1003,18 @@ final class AppState: ObservableObject {
                 }
             }
         }
-        if rustProv == "spotify" && accountsStatus.spotifyConnected {
+        // Only mint Spotify tokens up-front on explicit pull-to-refresh; persisted SQLite cache loads in <2ms!
+        if forceRefresh && rustProv == "spotify" && accountsStatus.spotifyConnected {
             bgQueue.async { [weak self] in
                 guard let self else { return }
                 if !self.hasFreshSpotifyWebTokens() {
-                    self.ensureSpotifyWebTokens(forceRefresh: forceRefresh) { _ in performFetch(forceRefresh, false) }
+                    self.ensureSpotifyWebTokens(forceRefresh: true) { _ in performFetch(true, false) }
                 } else {
-                    performFetch(forceRefresh, true)
+                    performFetch(true, true)
                 }
             }
         } else {
-            performFetch(forceRefresh, false)
+            performFetch(forceRefresh, rustProv == "spotify")
         }
     }
 

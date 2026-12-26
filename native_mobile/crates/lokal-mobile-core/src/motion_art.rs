@@ -274,11 +274,15 @@ pub fn resolve_motion_cover(
     }
 
     let db_track_key = format!("{}|{}", norm(&primary_artist), norm(&clean_t));
+    let sp_miss_key = format!("spotify_miss|{db_track_key}");
+    let spotify_enabled = enabled_sources.iter().any(|s| s == "spotify");
+    let prefer_spotify_canvas = spotify_first && spotify_enabled;
     let cache_key = format!(
-        "{}|{}|{}",
+        "{}|{}|{}|sp1={}",
         db_track_key,
         norm(album),
-        order.join(",")
+        order.join(","),
+        prefer_spotify_canvas
     );
     if let Some((ts, cached)) = motion_cache().lock().get(&cache_key) {
         let ttl = if cached.is_some() { Duration::from_secs(86400) } else { Duration::from_secs(1800) };
@@ -287,11 +291,9 @@ pub fn resolve_motion_cover(
         }
     }
 
-    // 1. Check persistent SQLite `motion_art_cache` (instant offline/restart persistence + migrated Flutter canvases!)
-    if let Ok(Some((url, vurl, src, is_canvas, is_hls, local_path, updated_at))) = db.get_motion_art(&db_track_key) {
-        let src_enabled = enabled_sources.iter().any(|s| s == &src);
-        let age_ms = chrono::Utc::now().timestamp_millis() - updated_at;
-        let offline_path = offline_dir.filter(|s| !s.is_empty()).map(Path::new);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let offline_path = offline_dir.filter(|s| !s.is_empty()).map(Path::new);
+    let materialize_cached = |url: String, vurl: Option<String>, src: String, is_canvas: bool, is_hls: bool, local_path: Option<String>| -> MotionCoverResult {
         let local_valid = local_path
             .as_deref()
             .and_then(|lp| {
@@ -304,28 +306,59 @@ pub fn resolve_motion_cover(
                     .and_then(|v| find_flutter_local_clip(d, v))
                     .or_else(|| find_flutter_local_clip(d, &url))
             });
-        let fresh_enough = local_valid.is_some() || age_ms < 30 * 24 * 3600 * 1000i64;
-        if src_enabled && fresh_enough {
-            // If not yet downloaded to disk and it's a direct MP4, trigger background download for offline reuse.
-            if local_valid.is_none() && !is_hls {
-                if let Some(dir_str) = offline_dir.filter(|s| !s.is_empty()) {
-                    let dl_dir = PathBuf::from(dir_str);
-                    let dl_url = vurl.clone().unwrap_or_else(|| url.clone());
+        if local_valid.is_none() && !is_hls {
+            if let Some(dir_str) = offline_dir.filter(|s| !s.is_empty()) {
+                let dl_dir = PathBuf::from(dir_str);
+                let dl_url = vurl.clone().unwrap_or_else(|| url.clone());
+                if dl_url.starts_with("https://") {
                     std::thread::spawn(move || {
                         let _ = cache_direct_mp4_to_disk(&dl_dir, &dl_url);
                     });
                 }
             }
-            let has_local = local_valid.is_some();
-            let resolved = MotionCoverResult {
-                url: local_valid.clone().unwrap_or(url),
-                vertical_url: local_valid.or(vurl),
-                source: src,
-                is_spotify_canvas: is_canvas,
-                is_hls: is_hls && !has_local,
+        }
+        let has_local = local_valid.is_some();
+        MotionCoverResult {
+            url: local_valid.clone().unwrap_or(url),
+            vertical_url: local_valid.or(vurl),
+            source: src,
+            is_spotify_canvas: is_canvas,
+            is_hls: is_hls && !has_local,
+        }
+    };
+
+    // 1. Check persistent SQLite `motion_art_cache` (instant offline/restart persistence + migrated Flutter canvases!)
+    // IMPORTANT: When `Prioritize Spotify Canvas` is ON, NEVER let a cached non-Spotify (Apple/Tidal) cover
+    // shadow a Spotify Canvas unless we ALREADY verified Spotify has no Canvas for this track!
+    let mut cached_fallback: Option<MotionCoverResult> = None;
+    let spotify_recently_verified_miss = db
+        .get_motion_art(&sp_miss_key)
+        .ok()
+        .flatten()
+        .map(|(_, _, _, _, _, _, ts)| now_ms - ts < 7 * 24 * 3600 * 1000i64)
+        .unwrap_or(false);
+
+    if let Ok(Some((url, vurl, src, is_canvas, is_hls, local_path, updated_at))) = db.get_motion_art(&db_track_key) {
+        let src_enabled = enabled_sources.iter().any(|s| s == &src);
+        let age_ms = now_ms - updated_at;
+        let has_local_file = local_path
+            .as_deref()
+            .map(|lp| Path::new(lp.strip_prefix("file://").unwrap_or(lp)).is_file())
+            .unwrap_or(false);
+        let fresh_enough = has_local_file || age_ms < 30 * 24 * 3600 * 1000i64;
+        if src_enabled && fresh_enough {
+            let materialized = materialize_cached(url, vurl, src, is_canvas, is_hls, local_path);
+            let satisfied = if prefer_spotify_canvas {
+                is_canvas || spotify_recently_verified_miss
+            } else {
+                true
             };
-            motion_cache().lock().insert(cache_key, (Instant::now(), Some(resolved.clone())));
-            return Some(resolved);
+            if satisfied {
+                motion_cache().lock().insert(cache_key, (Instant::now(), Some(materialized.clone())));
+                return Some(materialized);
+            }
+            // Keep as instant fallback if Spotify Canvas lookup finds nothing!
+            cached_fallback = Some(materialized);
         }
     }
 
@@ -335,7 +368,6 @@ pub fn resolve_motion_cover(
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
-    let now_ms = chrono::Utc::now().timestamp_millis();
     let cached_sp_valid = cached_sp
         .get("expiresAtMs")
         .and_then(|v| v.as_i64())
@@ -385,12 +417,53 @@ pub fn resolve_motion_cover(
         .or_else(|| cached_sp.pointer("/queryHashes/searchTracks").and_then(|v| v.as_str()).filter(|s| s.len() == 64))
         .unwrap_or(SPOTIFY_SEARCH_HASH);
 
+    // If we already have a cached Apple/Tidal moving cover and only needed to check Spotify Canvas priority:
+    if let Some(fallback_art) = cached_fallback {
+        if let Some(tok) = sp_access.as_deref() {
+            if let Some(canvas_hit) = fetch_spotify_canvas(&clean_t, &primary_artist, album, tok, &sp_client, sp_canvas_h, sp_search_h) {
+                let existing_local = offline_path.and_then(|d| {
+                    canvas_hit.vertical_url.as_deref()
+                        .and_then(|v| find_flutter_local_clip(d, v))
+                        .or_else(|| find_flutter_local_clip(d, &canvas_hit.url))
+                });
+                let _ = db.put_motion_art(
+                    &db_track_key,
+                    &canvas_hit.url,
+                    canvas_hit.vertical_url.as_deref(),
+                    &canvas_hit.source,
+                    true,
+                    canvas_hit.is_hls,
+                    existing_local.as_deref(),
+                );
+                let out = materialize_cached(
+                    canvas_hit.url,
+                    canvas_hit.vertical_url,
+                    canvas_hit.source,
+                    true,
+                    canvas_hit.is_hls,
+                    existing_local,
+                );
+                motion_cache().lock().insert(cache_key, (Instant::now(), Some(out.clone())));
+                return Some(out);
+            } else {
+                // Confirmed Spotify has no Canvas for this track -> remember miss for 7 days so fallback is instant!
+                let _ = db.put_motion_art(&sp_miss_key, "", None, "spotify_miss", false, false, None);
+                motion_cache().lock().insert(cache_key, (Instant::now(), Some(fallback_art.clone())));
+                return Some(fallback_art);
+            }
+        }
+        // Spotify token wasn't ready yet -> return fallback visually without poisoning cache!
+        return Some(fallback_art);
+    }
+
     let mut found = None;
+    let mut spotify_attempted_with_token = false;
     for src in &order {
         let attempt = match src.as_str() {
-            "spotify" => sp_access
-                .as_deref()
-                .and_then(|tok| fetch_spotify_canvas(&clean_t, &primary_artist, album, tok, &sp_client, sp_canvas_h, sp_search_h)),
+            "spotify" => sp_access.as_deref().and_then(|tok| {
+                spotify_attempted_with_token = true;
+                fetch_spotify_canvas(&clean_t, &primary_artist, album, tok, &sp_client, sp_canvas_h, sp_search_h)
+            }),
             "apple" => fetch_apple_moving_cover(&clean_t, &primary_artist, album),
             "tidal" => fetch_tidal_moving_cover(&clean_t, &primary_artist, album),
             "community" => fetch_community_canvas(&clean_t, &primary_artist, album),
@@ -403,26 +476,36 @@ pub fn resolve_motion_cover(
         }
     }
 
+    if prefer_spotify_canvas && spotify_attempted_with_token && !found.as_ref().map(|f| f.is_spotify_canvas).unwrap_or(false) {
+        let _ = db.put_motion_art(&sp_miss_key, "", None, "spotify_miss", false, false, None);
+    }
+
+    // Never poison persistent SQLite cache with a non-Spotify fallback if user enabled `Prioritize Spotify Canvas`
+    // and we didn't have a valid Spotify access token yet!
+    let waiting_on_spotify_mint = has_sp_cookie
+        && sp_access.is_none()
+        && order.iter().any(|s| s == "spotify");
+    let skip_persist_for_priority = prefer_spotify_canvas && waiting_on_spotify_mint && !found.as_ref().map(|f| f.is_spotify_canvas).unwrap_or(false);
+
     // Persist hit to SQLite immediately + download direct MP4 clip in background (never blocks first frame!)
     if let Some(ref hit) = found {
-        let existing_local = offline_dir
-            .filter(|s| !s.is_empty())
-            .and_then(|dir_str| {
-                let d = Path::new(dir_str);
-                hit.vertical_url
-                    .as_deref()
-                    .and_then(|v| find_flutter_local_clip(d, v))
-                    .or_else(|| find_flutter_local_clip(d, &hit.url))
-            });
-        let _ = db.put_motion_art(
-            &db_track_key,
-            &hit.url,
-            hit.vertical_url.as_deref(),
-            &hit.source,
-            hit.is_spotify_canvas,
-            hit.is_hls,
-            existing_local.as_deref(),
-        );
+        let existing_local = offline_path.and_then(|d| {
+            hit.vertical_url
+                .as_deref()
+                .and_then(|v| find_flutter_local_clip(d, v))
+                .or_else(|| find_flutter_local_clip(d, &hit.url))
+        });
+        if !skip_persist_for_priority {
+            let _ = db.put_motion_art(
+                &db_track_key,
+                &hit.url,
+                hit.vertical_url.as_deref(),
+                &hit.source,
+                hit.is_spotify_canvas,
+                hit.is_hls,
+                existing_local.as_deref(),
+            );
+        }
         if existing_local.is_none() && !hit.is_hls {
             if let Some(dir_str) = offline_dir.filter(|s| !s.is_empty()) {
                 let dl_dir = PathBuf::from(dir_str);
@@ -445,12 +528,8 @@ pub fn resolve_motion_cover(
         }
     }
 
-    // Never poison the negative cache if Spotify is connected & enabled but waiting on WebView token minting.
-    let waiting_on_spotify_mint = found.is_none()
-        && has_sp_cookie
-        && sp_access.is_none()
-        && order.iter().any(|s| s == "spotify");
-    if !waiting_on_spotify_mint {
+    // Never poison RAM cache if Spotify is connected & enabled but waiting on WebView token minting.
+    if !(waiting_on_spotify_mint && (found.is_none() || prefer_spotify_canvas)) {
         let mut guard = motion_cache().lock();
         if guard.len() > 500 {
             guard.clear();
@@ -489,40 +568,50 @@ fn resolve_spotify_track_uri(
     let target_artist = norm(artist);
     let target_album = norm(album);
 
-    // 1. REST search
-    let q = percent_encode(&format!("track:{title} artist:{artist}"));
-    let rest_url = format!("https://api.spotify.com/v1/search?type=track&limit=10&q={q}");
-    if let Ok(resp) = fast_agent()
-        .get(&rest_url)
-        .set("Authorization", &format!("Bearer {access_token}"))
-        .call()
-    {
-        if let Ok(val) = resp.into_json::<Value>() {
-            if let Some(items) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
-                let mut best: Option<(i32, String)> = None;
-                for item in items {
-                    let uri = item.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-                    if !uri.starts_with("spotify:track:") { continue; }
-                    let t = norm(item.get("name").and_then(|v| v.as_str()).unwrap_or(""));
-                    let a = norm(item.pointer("/artists/0/name").and_then(|v| v.as_str()).unwrap_or(""));
-                    let al = norm(item.pointer("/album/name").and_then(|v| v.as_str()).unwrap_or(""));
-                    if t.is_empty() || a.is_empty() { continue; }
-                    let mut score = 0;
-                    if t == target_title { score += 5; } else if t.contains(&target_title) || target_title.contains(&t) { score += 2; }
-                    if a == target_artist { score += 5; } else if a.contains(&target_artist) || target_artist.contains(&a) { score += 2; }
-                    if !target_album.is_empty() && (al == target_album || al.contains(&target_album)) { score += 2; }
-                    if score >= 6 && best.as_ref().map(|b| score > b.0).unwrap_or(true) {
-                        best = Some((score, uri.to_string()));
+    // 1. REST search (fielded first, then plain fallback; matches ANY artist in credits!)
+    for raw_q in [format!("track:{title} artist:{artist}"), format!("{title} {artist}")] {
+        let q = percent_encode(&raw_q);
+        let rest_url = format!("https://api.spotify.com/v1/search?type=track&limit=10&q={q}");
+        if let Ok(resp) = fast_agent()
+            .get(&rest_url)
+            .set("Authorization", &format!("Bearer {access_token}"))
+            .call()
+        {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(items) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
+                    let mut best: Option<(i32, String)> = None;
+                    for item in items {
+                        let uri = item.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                        if !uri.starts_with("spotify:track:") { continue; }
+                        let t = norm(item.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+                        let artists_norm: Vec<String> = item
+                            .get("artists")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| arr.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str())).map(norm).collect())
+                            .unwrap_or_default();
+                        let al = norm(item.pointer("/album/name").and_then(|v| v.as_str()).unwrap_or(""));
+                        if t.is_empty() || artists_norm.is_empty() { continue; }
+                        let mut score = 0;
+                        if t == target_title { score += 5; } else if t.contains(&target_title) || target_title.contains(&t) { score += 2; }
+                        if artists_norm.iter().any(|a| a == &target_artist) {
+                            score += 5;
+                        } else if artists_norm.iter().any(|a| a.contains(&target_artist) || target_artist.contains(a.as_str())) {
+                            score += 2;
+                        }
+                        if !target_album.is_empty() && (al == target_album || al.contains(&target_album)) { score += 2; }
+                        if score >= 6 && best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                            best = Some((score, uri.to_string()));
+                        }
                     }
-                }
-                if let Some((_, uri)) = best {
-                    return Some(uri);
+                    if let Some((_, uri)) = best {
+                        return Some(uri);
+                    }
                 }
             }
         }
     }
 
-    // 2. Pathfinder GraphQL searchTracks fallback
+    // 2. Pathfinder GraphQL searchTracks fallback (matches ANY artist in credits)
     let body = json!({
         "variables": {
             "searchTerm": format!("{artist} {title}"),
@@ -550,8 +639,13 @@ fn resolve_spotify_track_uri(
         let uri = d.get("uri").and_then(|v| v.as_str()).unwrap_or("");
         if !uri.starts_with("spotify:track:") { continue; }
         let t = norm(d.get("name").and_then(|v| v.as_str()).unwrap_or(""));
-        let a = norm(d.pointer("/artists/items/0/profile/name").and_then(|v| v.as_str()).unwrap_or(""));
-        if (t == target_title || t.contains(&target_title)) && (a == target_artist || a.contains(&target_artist)) {
+        let artists_norm: Vec<String> = d
+            .pointer("/artists/items")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.pointer("/profile/name").and_then(|n| n.as_str())).map(norm).collect())
+            .unwrap_or_default();
+        let artist_ok = artists_norm.iter().any(|a| a == &target_artist || a.contains(&target_artist) || target_artist.contains(a.as_str()));
+        if (t == target_title || t.contains(&target_title)) && artist_ok {
             return Some(uri.to_string());
         }
     }
