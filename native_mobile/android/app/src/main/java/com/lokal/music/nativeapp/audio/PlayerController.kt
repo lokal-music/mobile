@@ -65,6 +65,14 @@ data class MediaBatchScanState(
     val status: String? = null
 )
 
+@androidx.compose.runtime.Immutable
+data class PlaybackClockState(
+    val positionMs: Long = 0L,
+    val positionAnchorUptimeMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val activeLyricLineIndex: Int? = null
+)
+
 data class LokalUiState(
     val tracks: List<Track> = emptyList(),
     val filteredTracks: List<Track> = emptyList(),
@@ -225,6 +233,8 @@ class PlayerController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(LokalUiState())
     val state: StateFlow<LokalUiState> = _state.asStateFlow()
+    private val _clockState = MutableStateFlow(PlaybackClockState())
+    val clockState: StateFlow<PlaybackClockState> = _clockState.asStateFlow()
 
     private var mediaController: MediaController? = null
     private var equalizer: Equalizer? = null
@@ -319,12 +329,20 @@ class PlayerController(
     private fun setupCastManager() {
         castManager.onStatus = { posMs, durMs, playing, finished ->
             if (_state.value.activeCastDevice?.backend == "chromecast") {
-                _state.update {
-                    it.copy(
-                        positionMs = posMs,
-                        durationMs = if (durMs > 0) durMs else it.durationMs,
-                        isPlaying = playing
-                    )
+                val safeDur = if (durMs > 0) durMs else _clockState.value.durationMs
+                _clockState.value = _clockState.value.copy(
+                    positionMs = posMs,
+                    positionAnchorUptimeMs = SystemClock.uptimeMillis(),
+                    durationMs = safeDur
+                )
+                val cur = _state.value
+                if (cur.isPlaying != playing || (durMs > 0 && cur.durationMs != durMs)) {
+                    _state.update {
+                        it.copy(
+                            durationMs = if (durMs > 0) durMs else it.durationMs,
+                            isPlaying = playing
+                        )
+                    }
                 }
                 if (finished) nextTrack()
             }
@@ -713,21 +731,23 @@ class PlayerController(
         scope.launch {
             while (isActive) {
                 val controller = mediaController
-                if (controller != null && _state.value.currentTrack != null && !hasDeferredRestoredTrack) {
+                val st = _state.value
+                if (controller != null && st.currentTrack != null && !hasDeferredRestoredTrack) {
                     val pos = controller.currentPosition.coerceAtLeast(0L)
-                    val dur = controller.duration.takeIf { it > 0 } ?: _state.value.durationMs
-                    val doc = _state.value.lyricsDocument
+                    val dur = controller.duration.takeIf { it > 0 } ?: _clockState.value.durationMs.takeIf { it > 0 } ?: st.durationMs
+                    val doc = st.lyricsDocument
                     val activeLine = computeActiveLineIndex(doc, pos)
-                    val anchorNow = android.os.SystemClock.uptimeMillis()
-                    _state.update {
-                        it.copy(
-                            positionMs = pos,
-                            positionAnchorUptimeMs = anchorNow,
-                            durationMs = dur,
-                            activeLyricLineIndex = activeLine
-                        )
+                    val anchorNow = SystemClock.uptimeMillis()
+                    _clockState.value = PlaybackClockState(
+                        positionMs = pos,
+                        positionAnchorUptimeMs = anchorNow,
+                        durationMs = dur,
+                        activeLyricLineIndex = activeLine
+                    )
+                    if (dur > 0 && st.durationMs != dur) {
+                        _state.update { it.copy(durationMs = dur) }
                     }
-                    if (_state.value.isPlaying && anchorNow - lastPersistUptimeMs >= 5_000L) {
+                    if (st.isPlaying && anchorNow - lastPersistUptimeMs >= 5_000L) {
                         lastPersistUptimeMs = anchorNow
                         persistLastPlayed()
                     }
@@ -1396,7 +1416,7 @@ class PlayerController(
         lastPersistUptimeMs = SystemClock.uptimeMillis()
         val snap = JSONObject()
             .put("trackId", track.id)
-            .put("positionMs", st.positionMs.coerceAtLeast(0L))
+            .put("positionMs", _clockState.value.positionMs.coerceAtLeast(0L))
             .put("currentIndex", st.currentIndex.coerceAtLeast(0))
             .put("source", st.playingFrom)
             .put("queueIds", JSONArray().apply {
@@ -1459,6 +1479,12 @@ class PlayerController(
         val savedPos = obj.optLong("positionMs", 0L).coerceIn(0L, track.durationMs.coerceAtLeast(0L).let { if (it > 0) it else Long.MAX_VALUE })
         val source = obj.optString("source").ifBlank { "Library" }
         hasDeferredRestoredTrack = true
+        _clockState.value = PlaybackClockState(
+            positionMs = savedPos,
+            positionAnchorUptimeMs = SystemClock.uptimeMillis(),
+            durationMs = track.durationMs,
+            activeLyricLineIndex = null
+        )
         _state.update {
             it.copy(
                 queue = finalQueue,
@@ -1536,6 +1562,7 @@ class PlayerController(
         if (cast != null && st.queue.isNotEmpty()) {
             val idx = if (nextIdx >= 0) nextIdx else st.queue.lastIndex
             val nextTrack = st.queue.getOrNull(idx) ?: return
+            _clockState.value = PlaybackClockState(positionMs = 0L, positionAnchorUptimeMs = SystemClock.uptimeMillis(), durationMs = nextTrack.durationMs, activeLyricLineIndex = null)
             _state.update { it.copy(currentIndex = idx, currentTrack = nextTrack, positionMs = 0L, durationMs = nextTrack.durationMs) }
             loadTrackOnActiveCast(cast, nextTrack, 0L, true)
             onActiveTrackChanged(nextTrack)
@@ -1586,9 +1613,9 @@ class PlayerController(
         val st = _state.value
         val cast = st.activeCastDevice
         val livePosMs = if (cast != null) {
-            st.positionMs
+            _clockState.value.positionMs
         } else {
-            mediaController?.currentPosition?.coerceAtLeast(0L) ?: st.positionMs
+            mediaController?.currentPosition?.coerceAtLeast(0L) ?: _clockState.value.positionMs
         }
         // Standard music player 10-second rule: pressing Previous after 10s restarts the current track.
         if (livePosMs >= 10_000L) {
@@ -1602,6 +1629,7 @@ class PlayerController(
         if (cast != null && st.queue.isNotEmpty()) {
             val prevIdx = (st.currentIndex - 1).coerceAtLeast(0)
             val prevTrack = st.queue.getOrNull(prevIdx) ?: return
+            _clockState.value = PlaybackClockState(positionMs = 0L, positionAnchorUptimeMs = SystemClock.uptimeMillis(), durationMs = prevTrack.durationMs, activeLyricLineIndex = null)
             _state.update { it.copy(currentIndex = prevIdx, currentTrack = prevTrack, positionMs = 0L, durationMs = prevTrack.durationMs) }
             loadTrackOnActiveCast(cast, prevTrack, 0L, true)
             onActiveTrackChanged(prevTrack)
@@ -1619,9 +1647,14 @@ class PlayerController(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         val cast = _state.value.activeCastDevice
-        val anchorNow = android.os.SystemClock.uptimeMillis()
+        val anchorNow = SystemClock.uptimeMillis()
+        val activeLine = computeActiveLineIndex(_state.value.lyricsDocument, clamped)
+        _clockState.value = _clockState.value.copy(
+            positionMs = clamped,
+            positionAnchorUptimeMs = anchorNow,
+            activeLyricLineIndex = activeLine
+        )
         if (cast != null) {
-            _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
             if (cast.backend == "chromecast") {
                 castManager.seek(clamped)
             } else {
@@ -1632,12 +1665,10 @@ class PlayerController(
             return
         }
         if (hasDeferredRestoredTrack && (mediaController?.mediaItemCount ?: 0) == 0) {
-            _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
             persistLastPlayed()
             return
         }
         mediaController?.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped, positionAnchorUptimeMs = anchorNow) }
         persistLastPlayed()
     }
 
@@ -1865,6 +1896,7 @@ class PlayerController(
     fun loadLyricsForTrack(track: Track, forceNetwork: Boolean = false) {
         val expectedTrackId = track.id
         val allowNetwork = forceNetwork || _state.value.lyricsAutoFetch
+        _clockState.value = _clockState.value.copy(activeLyricLineIndex = null)
         _state.update { it.copy(lyricsLoading = true, lyricsDocument = null, activeLyricLineIndex = null, lyricsProviderOverride = "auto") }
         scope.launch(Dispatchers.IO) {
             // 1. Check local sidecar & embedded tags FIRST (1:1 Flutter priority: local lyrics always win on auto-load).
@@ -2110,7 +2142,7 @@ class PlayerController(
         if (_state.value.castBusy) return
         _state.update { it.copy(castBusy = true, castError = null) }
         val track = _state.value.currentTrack
-        val resumePos = _state.value.positionMs
+        val resumePos = _clockState.value.positionMs
         val wasPlaying = _state.value.isPlaying
         try { mediaController?.pause() } catch (_: Throwable) {}
 
@@ -2226,12 +2258,20 @@ class PlayerController(
                     val dur = info.optLong("duration_ms", 0L)
                     val playing = info.optBoolean("playing", false)
                     withContext(Dispatchers.Main) {
-                        _state.update {
-                            it.copy(
-                                positionMs = pos,
-                                durationMs = if (dur > 0) dur else it.durationMs,
-                                isPlaying = playing
-                            )
+                        val safeDur = if (dur > 0) dur else _clockState.value.durationMs
+                        _clockState.value = _clockState.value.copy(
+                            positionMs = pos,
+                            positionAnchorUptimeMs = SystemClock.uptimeMillis(),
+                            durationMs = safeDur
+                        )
+                        val cur = _state.value
+                        if (cur.isPlaying != playing || (dur > 0 && cur.durationMs != dur)) {
+                            _state.update {
+                                it.copy(
+                                    durationMs = if (dur > 0) dur else it.durationMs,
+                                    isPlaying = playing
+                                )
+                            }
                         }
                     }
                 }
@@ -4101,7 +4141,7 @@ class PlayerController(
         val track = _state.value.currentTrack ?: return
         if (!remote.connected || remote.baseUrl.isBlank()) return
         val pin = _state.value.remotePin.ifBlank { null }
-        val pos = _state.value.positionMs
+        val pos = _clockState.value.positionMs
         _state.update { it.copy(isHandoffBusy = true, linkStatusMessage = "Sending playback to ${remote.deviceName}…") }
         scope.launch(Dispatchers.IO) {
             val res = core.linkHandoffPush(remote.baseUrl, pin, track, pos, play = true)

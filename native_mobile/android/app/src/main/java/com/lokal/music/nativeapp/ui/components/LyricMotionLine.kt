@@ -60,28 +60,37 @@ private fun smoothStep(x: Float): Float {
  * Extrapolates smoothly from the last player position snapshot up to 600ms ahead.
  */
 @Composable
+fun rememberVsyncPositionMsState(
+    positionMs: Long,
+    anchorUptimeMs: Long,
+    isPlaying: Boolean,
+    playbackSpeed: Float,
+    enabled: Boolean
+): androidx.compose.runtime.State<Long> {
+    val vsyncPos = remember { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, anchorUptimeMs, isPlaying, playbackSpeed, enabled) {
+        if (!isPlaying || !enabled || anchorUptimeMs <= 0L) {
+            vsyncPos.longValue = positionMs
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            withFrameNanos {
+                val elapsed = (SystemClock.uptimeMillis() - anchorUptimeMs).coerceIn(0L, 600L)
+                vsyncPos.longValue = positionMs + (elapsed * playbackSpeed).toLong()
+            }
+        }
+    }
+    return vsyncPos
+}
+
+@Composable
 fun rememberVsyncPositionMs(
     positionMs: Long,
     anchorUptimeMs: Long,
     isPlaying: Boolean,
     playbackSpeed: Float,
     enabled: Boolean
-): Long {
-    var vsyncPos by remember { mutableLongStateOf(positionMs) }
-    LaunchedEffect(positionMs, anchorUptimeMs, isPlaying, playbackSpeed, enabled) {
-        if (!isPlaying || !enabled || anchorUptimeMs <= 0L) {
-            vsyncPos = positionMs
-            return@LaunchedEffect
-        }
-        while (isActive) {
-            withFrameNanos {
-                val elapsed = (SystemClock.uptimeMillis() - anchorUptimeMs).coerceIn(0L, 600L)
-                vsyncPos = positionMs + (elapsed * playbackSpeed).toLong()
-            }
-        }
-    }
-    return vsyncPos
-}
+): Long = rememberVsyncPositionMsState(positionMs, anchorUptimeMs, isPlaying, playbackSpeed, enabled).value
 
 /**
  * 1:1 port of Flutter's `LyricMotionLine` (`lib/features/player/widgets/lyric_motion_line.dart`)
@@ -94,7 +103,7 @@ fun rememberVsyncPositionMs(
 @Composable
 fun LyricMotionLine(
     line: LyricsLine,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     style: TextStyle,
     sungColor: Color = Color.White,
     unsungColor: Color = Color(0x6BFFFFFF),
@@ -107,6 +116,7 @@ fun LyricMotionLine(
     val density = LocalDensity.current
     val fontSizePx = with(density) { style.fontSize.toPx() }.coerceAtLeast(12f)
     val headroomPx = with(density) { 4.dp.toPx() }
+    val layerPaint = remember { Paint() }
 
     val runs = remember(line.text, line.words, timing) {
         buildRuns(line, timing)
@@ -146,6 +156,7 @@ fun LyricMotionLine(
                 return@Canvas
             }
 
+            val currentPosMs = positionMsProvider()
             withTransform({
                 translate(left = 0f, top = headroomPx)
             }) {
@@ -157,7 +168,7 @@ fun LyricMotionLine(
                         val endMs = word.endMs ?: line.endMs ?: (word.startMs + 350L)
                         max(1L, endMs - word.startMs).toFloat()
                     }
-                    val elapsed = if (word == null) -1f else (positionMs - word.startMs).toFloat()
+                    val elapsed = if (word == null) -1f else (currentPosMs - word.startMs).toFloat()
                     var p = (elapsed / span).coerceIn(0f, 1f)
                     var lift = if (word == null || lightweight) {
                         0f
@@ -215,7 +226,7 @@ fun LyricMotionLine(
                                             endX = padded.right
                                         )
                                         drawIntoCanvas { canvas ->
-                                            canvas.saveLayer(padded, Paint())
+                                            canvas.saveLayer(padded, layerPaint)
                                             drawText(litLayout, topLeft = Offset.Zero)
                                             drawRect(
                                                 brush = maskBrush,

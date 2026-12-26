@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -117,18 +120,20 @@ fun SwipeActionRow(
                 }
             }
     ) {
-        // Hint layer matches the exact resolved height of `content()` via BoxScope.matchParentSize().
-        val shown = offsetX.value
-        if (shown != 0f) {
-            val action = if (shown > 0f) currentStart else currentEnd
+        // Hint layer uses derivedStateOf + drawBehind/graphicsLayer so dragging never recomposes row content!
+        val swipeDir by remember { derivedStateOf { sign(offsetX.value) } }
+        val triggerPx = with(LocalDensity.current) { 72.dp.toPx() }
+        if (swipeDir != 0f) {
+            val action = if (swipeDir > 0f) currentStart else currentEnd
             if (action != null) {
-                val progress = (abs(shown) / with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() })
-                    .coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(action.tint.copy(alpha = 0.16f + 0.14f * progress)),
-                    contentAlignment = if (shown > 0f) Alignment.CenterStart else Alignment.CenterEnd
+                        .drawBehind {
+                            val p = (abs(offsetX.value) / triggerPx).coerceIn(0f, 1f)
+                            drawRect(color = action.tint.copy(alpha = 0.16f + 0.14f * p))
+                        },
+                    contentAlignment = if (swipeDir > 0f) Alignment.CenterStart else Alignment.CenterEnd
                 ) {
                     Icon(
                         imageVector = action.icon,
@@ -138,8 +143,9 @@ fun SwipeActionRow(
                             .padding(horizontal = 22.dp)
                             .size(22.dp)
                             .graphicsLayer {
-                                alpha = progress
-                                val s = 0.7f + 0.3f * progress
+                                val p = (abs(offsetX.value) / triggerPx).coerceIn(0f, 1f)
+                                alpha = p
+                                val s = 0.7f + 0.3f * p
                                 scaleX = s
                                 scaleY = s
                             }

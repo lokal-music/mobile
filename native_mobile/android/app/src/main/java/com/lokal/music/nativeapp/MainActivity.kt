@@ -54,7 +54,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -108,9 +111,21 @@ class MainActivity : ComponentActivity() {
         controller.attachActivity(this)
 
         setContent {
-            val state by controller.state.collectAsStateWithLifecycle()
-            LaunchedEffect(state.themeId.isLight) {
-                val style = if (state.themeId.isLight) {
+            val themeSlice by remember(controller) {
+                controller.state
+                    .map { Triple(it.themeId, it.accentHex, it.renderingBudget) to it.invertTrackSwipe }
+                    .distinctUntilChanged()
+            }.collectAsStateWithLifecycle(
+                initialValue = Triple(
+                    controller.state.value.themeId,
+                    controller.state.value.accentHex,
+                    controller.state.value.renderingBudget
+                ) to controller.state.value.invertTrackSwipe
+            )
+            val (themeTriple, invertSwipe) = themeSlice
+            val (themeId, accentHex, renderingBudget) = themeTriple
+            LaunchedEffect(themeId.isLight) {
+                val style = if (themeId.isLight) {
                     SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -118,11 +133,11 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
             LokalNativeTheme(
-                themeId = state.themeId,
-                accentHex = state.accentHex,
-                renderingBudget = state.renderingBudget
+                themeId = themeId,
+                accentHex = accentHex,
+                renderingBudget = renderingBudget
             ) {
-                CompositionLocalProvider(LocalInvertTrackSwipe provides state.invertTrackSwipe) {
+                CompositionLocalProvider(LocalInvertTrackSwipe provides invertSwipe) {
                     LokalNativeRoot(controller = controller)
                 }
             }
@@ -291,11 +306,17 @@ private fun LokalNativeRoot(controller: PlayerController) {
     // Dragging UP on the mini player and dragging DOWN on the full player both move this same value.
     val sheetProgress = remember { Animatable(0f) }
     val sheetScope = rememberCoroutineScope()
+    var dragSnapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val minTravelPx = with(density) { 200.dp.toPx() }
     var rootHeightPx by remember { mutableFloatStateOf(0f) }
     var miniPlayerTopPx by remember { mutableFloatStateOf(0f) }
     var draggingSheet by remember { mutableStateOf(false) }
     val travelPx = max(if (!isTablet && miniPlayerTopPx > 0f) miniPlayerTopPx else rootHeightPx, minTravelPx)
+    val sheetProgressProvider = remember { { sheetProgress.value } }
+    val showFullSheet by remember { derivedStateOf { nowPlayingExpanded || sheetProgress.value > 0.001f } }
+    val isSheetSettled by remember { derivedStateOf { nowPlayingExpanded && !draggingSheet && sheetProgress.value >= 0.98f } }
+    val dockOccluded by remember { derivedStateOf { sheetProgress.value > 0.30f } }
+    val sheetInteractive by remember { derivedStateOf { sheetProgress.value >= 0.20f } }
 
     val openSpring = remember {
         spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 390f)
@@ -462,6 +483,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 if (isTablet && state.currentTrack != null && !nowPlayingExpanded) {
                     TabletFloatingPlayerBar(
                         state = state,
+                        controller = controller,
                         onTogglePlayPause = { controller.togglePlayPause() },
                         onPrev = { controller.previousTrack() },
                         onNext = { controller.nextTrack() },
@@ -479,6 +501,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 activeTab = currentTab,
                 settingsOpen = settingsOpen,
                 state = state,
+                controller = controller,
                 nowPlayingExpanded = nowPlayingExpanded,
                 onSelectTab = {
                     dockCollapsed = false
@@ -498,13 +521,18 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     nowPlayingExpanded = true
                 },
                 hazeState = hazeState,
-                sheetProgress = sheetProgress.value,
+                sheetProgressProvider = sheetProgressProvider,
+                dockOccluded = dockOccluded,
+                sheetInteractive = sheetInteractive,
                 onMiniPlayerTopChanged = { miniPlayerTopPx = it },
                 onOpenDrag = { travelUpPx ->
                     draggingSheet = true
-                    sheetScope.launch { sheetProgress.snapTo((travelUpPx / travelPx).coerceIn(0f, 1f)) }
+                    val target = (travelUpPx / travelPx).coerceIn(0f, 1f)
+                    dragSnapJob?.cancel()
+                    dragSnapJob = sheetScope.launch { sheetProgress.snapTo(target) }
                 },
                 onOpenDragEnd = { upwardVelocityPxPerSec ->
+                    dragSnapJob?.cancel()
                     val open = sheetProgress.value >= 0.25f || upwardVelocityPxPerSec >= 700f * densityScale
                     nowPlayingExpanded = open
                     draggingSheet = false
@@ -543,12 +571,16 @@ private fun LokalNativeRoot(controller: PlayerController) {
         }
 
         // Full-Screen Finger-Driven Now Playing Stage Overlay (Mobile + Tablet Split-Stage)
-        if (nowPlayingExpanded || sheetProgress.value > 0.001f) {
-            val isSheetSettled = nowPlayingExpanded && !draggingSheet && sheetProgress.value >= 0.98f
+        if (showFullSheet) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.60f * sheetProgress.value.coerceIn(0f, 1f)))
+                    .drawBehind {
+                        val p = sheetProgress.value.coerceIn(0f, 1f)
+                        if (p > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = 0.60f * p))
+                        }
+                    }
             )
             Box(
                 modifier = Modifier
@@ -556,9 +588,13 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     .graphicsLayer {
                         val p = sheetProgress.value.coerceIn(0f, 1f)
                         translationY = (1f - p) * travelPx
-                        val cornerPx = 36.dp.toPx() * (1f - p)
-                        shape = RoundedCornerShape(cornerPx)
-                        clip = true
+                        if (p < 0.995f) {
+                            val quantizedDp = (kotlin.math.round(36f * (1f - p) * 2f) / 2f).dp
+                            shape = RoundedCornerShape(quantizedDp)
+                            clip = true
+                        } else {
+                            clip = false
+                        }
                         alpha = (p / 0.12f).coerceIn(0f, 1f)
                     }
             ) {
@@ -573,16 +609,18 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     onCollapse = { nowPlayingExpanded = false },
                     onDragDismissStart = {
                         draggingSheet = true
+                        dragSnapJob?.cancel()
                         sheetScope.launch { sheetProgress.stop() }
                     },
                     onDragDismissDelta = { rawDownPx ->
                         val knee = travelPx * 0.40f
                         val resisted = if (rawDownPx <= knee) rawDownPx else knee + (rawDownPx - knee) * 0.5f
-                        sheetScope.launch {
-                            sheetProgress.snapTo((1f - resisted / travelPx).coerceIn(0f, 1f))
-                        }
+                        val target = (1f - resisted / travelPx).coerceIn(0f, 1f)
+                        dragSnapJob?.cancel()
+                        dragSnapJob = sheetScope.launch { sheetProgress.snapTo(target) }
                     },
                     onDragDismissEnd = { velocityDownPxPerSec ->
+                        dragSnapJob?.cancel()
                         draggingSheet = false
                         val shouldClose = sheetProgress.value < 0.75f || velocityDownPxPerSec >= 700f * densityScale
                         nowPlayingExpanded = !shouldClose

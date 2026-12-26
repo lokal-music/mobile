@@ -39,9 +39,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.Canvas
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.Coil
 import coil.request.ImageRequest
@@ -130,7 +135,7 @@ import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
 import com.lokal.music.nativeapp.ui.components.LyricBreakDots
 import com.lokal.music.nativeapp.ui.components.LyricMotionLine
 import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
-import com.lokal.music.nativeapp.ui.components.rememberVsyncPositionMs
+import com.lokal.music.nativeapp.ui.components.rememberVsyncPositionMsState
 import com.lokal.music.nativeapp.ui.components.sheetPullDown
 import com.lokal.music.nativeapp.ui.components.swipeToSkip
 import com.lokal.music.nativeapp.ui.components.swipeToSkipInPlace
@@ -424,20 +429,29 @@ fun NowPlayingFullSheet(
                 if (isFullscreenCover && clearViewHidden) clearViewHidden = false
             }
     ) {
-        // Luminous High-Chroma Multi-Layer Atmospheric Backdrop (pauses drift while dragging sheet for 120fps slide-up)
-        AmbientMeshBackdrop(
-            artworkUri = track?.artworkUri,
-            seed = track?.album,
-            renderingBudget = state.renderingBudget,
-            animate = !reducedMotion && isSheetSettled
-        )
-
         // Fullscreen Cover Mode (1:1 Flutter FullBleedArtworkFrame + vertically mirrored reflection blur):
-        // Kept mounted while mobile submenus (EQ/Sleep/Queue/Lyrics) open so Canvas / Moving Cover
-        // ExoPlayer pauses cleanly instead of tearing down mid-transition (zero jank!).
-        // Deferred until isSheetSettled so sliding up the MiniPlayer never blocks the UI thread on ExoPlayer init.
+        // Keep MotionCoverVideo mounted once settled so pulling down pauses in <1ms instead of synchronously
+        // calling ExoPlayer.release() on frame 1 of the slide-down gesture!
         val motionPlaybackActive = isSheetSettled && state.isPlaying && !mobileOverlayOpen && !moreMenuOpen && !appearanceSheetOpen
         val showFullscreenPoster = isFullscreenCover && !spaceModeOpen && !videoStageOpen
+        var motionEverSettled by remember(track?.id) { mutableStateOf(false) }
+        LaunchedEffect(isSheetSettled, track?.id) {
+            if (isSheetSettled) {
+                delay(80L)
+                motionEverSettled = true
+            }
+        }
+
+        // Skip occluded AmbientMeshBackdrop when Fullscreen Cover covers the full screen (cuts blur passes in half!).
+        if (!showFullscreenPoster) {
+            AmbientMeshBackdrop(
+                artworkUri = track?.artworkUri,
+                seed = track?.album,
+                renderingBudget = state.renderingBudget,
+                animate = !reducedMotion && isSheetSettled
+            )
+        }
+
         if (showFullscreenPoster && track != null) {
             val posterScale by animateFloatAsState(
                 targetValue = if (motionPlaybackActive && !motionDisabledForTrack) 1.03f else 1.0f,
@@ -454,6 +468,22 @@ fun NowPlayingFullSheet(
                 animationSpec = tween(220),
                 label = "fullscreenSubmenuVeil"
             )
+            val posterFadeBrush = remember {
+                val stops = Array(17) { i ->
+                    val t = i / 16f
+                    val smoother = t * t * t * (t * (t * 6f - 15f) + 10f)
+                    (0.58f + 0.42f * t) to Color.Black.copy(alpha = 1f - smoother)
+                }
+                Brush.verticalGradient(0f to Color.Black, *stops)
+            }
+            val reflectionMaskBrush = remember {
+                Brush.verticalGradient(
+                    0.00f to Color.Transparent,
+                    0.16f to Color.Black,
+                    0.82f to Color.Black.copy(alpha = 0.92f),
+                    1.00f to Color.Black.copy(alpha = 0.72f)
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -478,10 +508,23 @@ fun NowPlayingFullSheet(
                     modifier = Modifier.fillMaxSize()
                 ) { uri ->
                     if (!uri.isNullOrBlank()) {
+                        val glowRequest = remember(uri) {
+                            ImageRequest.Builder(context)
+                                .data(uri)
+                                .size(Size(160, 160))
+                                .crossfade(false)
+                                .memoryCacheKey("fc_glow160:$uri")
+                                .build()
+                        }
+                        val reflectRequest = remember(uri) {
+                            ImageRequest.Builder(context)
+                                .data(uri)
+                                .size(Size(256, 256))
+                                .crossfade(false)
+                                .memoryCacheKey("fc_refl256:$uri")
+                                .build()
+                        }
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            // Cover runs edge-to-edge from top over one bannerHeight (width + status bar + 56dp),
-                            // dissolving over its bottom 42% (smootherStep) into a vertically mirrored reflection blur
-                            // anchored directly below the artwork so lower controls float over a luminous reflection.
                             val statusTop = with(androidx.compose.ui.platform.LocalDensity.current) {
                                 WindowInsets.statusBars.getTop(this).toDp()
                             }
@@ -489,18 +532,18 @@ fun NowPlayingFullSheet(
                             val reflectionTop = (bannerHeight - 96.dp).coerceAtLeast(0.dp)
                             val reflectionHeight = (maxHeight - reflectionTop).coerceAtLeast(180.dp)
 
-                            // Base ambient color fill
+                            // Downsampled ambient base glow (.blur BEFORE .graphicsLayer caches blur once!)
                             AsyncImage(
-                                model = uri,
+                                model = glowRequest,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.65f }
                                     .let { m ->
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
                                         else m.alpha(0.45f)
                                     }
+                                    .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.65f }
                             )
 
                             // Vertically mirrored reflection blur projecting down behind controls (1:1 Flutter reflection)
@@ -514,33 +557,24 @@ fun NowPlayingFullSheet(
                                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                                     .drawWithContent {
                                         drawContent()
-                                        drawRect(
-                                            brush = Brush.verticalGradient(
-                                                0.00f to Color.Transparent,
-                                                0.16f to Color.Black,
-                                                0.82f to Color.Black.copy(alpha = 0.92f),
-                                                1.00f to Color.Black.copy(alpha = 0.72f)
-                                            ),
-                                            blendMode = BlendMode.DstIn
-                                        )
+                                        drawRect(brush = reflectionMaskBrush, blendMode = BlendMode.DstIn)
                                     }
                             ) {
                                 AsyncImage(
-                                    model = uri,
+                                    model = reflectRequest,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            scaleY = -1.16f
-                                            scaleX = 1.12f
-                                        }
                                         .let { m ->
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
                                             else m.alpha(0.55f)
                                         }
+                                        .graphicsLayer {
+                                            scaleY = -1.16f
+                                            scaleX = 1.12f
+                                        }
                                 )
-                                // Subtle frosted mirror sheen over controls
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -554,7 +588,7 @@ fun NowPlayingFullSheet(
                                 )
                             }
 
-                            // Top full-bleed square/banner artwork (with moving cover pinned strictly in cover spot)
+                            // Top full-bleed square/banner artwork (with hoisted smootherStep gradient)
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
@@ -564,15 +598,7 @@ fun NowPlayingFullSheet(
                                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                                     .drawWithContent {
                                         drawContent()
-                                        val stops = Array(17) { i ->
-                                            val t = i / 16f
-                                            val smoother = t * t * t * (t * (t * 6f - 15f) + 10f)
-                                            (0.58f + 0.42f * t) to Color.Black.copy(alpha = 1f - smoother)
-                                        }
-                                        drawRect(
-                                            brush = Brush.verticalGradient(0f to Color.Black, *stops),
-                                            blendMode = BlendMode.DstIn
-                                        )
+                                        drawRect(brush = posterFadeBrush, blendMode = BlendMode.DstIn)
                                     }
                             ) {
                                 AsyncImage(
@@ -584,7 +610,7 @@ fun NowPlayingFullSheet(
                                         .scale(posterScale)
                                 )
                                 val motion = state.activeMotionCover
-                                if (isSheetSettled && motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
+                                if (motionEverSettled && motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
                                     MotionCoverVideo(
                                         url = motion.verticalUrl ?: motion.url,
                                         playing = motionPlaybackActive,
@@ -592,9 +618,9 @@ fun NowPlayingFullSheet(
                                     )
                                 }
                             }
-                            // Spotify Canvas fills full vertical backdrop behind controls (1:1 Flutter FullBleedArtworkFrame canvas: true)
+                            // Spotify Canvas fills full vertical backdrop behind controls
                             val canvasMotion = state.activeMotionCover
-                            if (isSheetSettled && canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
+                            if (motionEverSettled && canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
                                 MotionCoverVideo(
                                     url = canvasMotion.verticalUrl ?: canvasMotion.url,
                                     playing = motionPlaybackActive,
@@ -807,7 +833,7 @@ fun NowPlayingFullSheet(
                                                     val squareMotion = state.activeMotionCover
                                                     val trackHasMotion = isActivePage && squareMotion != null &&
                                                         state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL
-                                                    val hasActivePageMotion = isSheetSettled && trackHasMotion && !pagerState.isScrollInProgress
+                                                    val hasActivePageMotion = motionEverSettled && trackHasMotion && !pagerState.isScrollInProgress
 
                                                     if (effectiveArtworkStyle == PlayerArtworkStyle.ROTATING_CD) {
                                                         Box(
@@ -1040,6 +1066,7 @@ fun NowPlayingFullSheet(
                                     val videoClockActive = videoStageOpen && videoDurMs > 0L
                                     PlayerTimeline(
                                         state = state,
+                                        controller = controller,
                                         track = track,
                                         overridePositionMs = if (videoClockActive) videoPosMs else null,
                                         overrideDurationMs = if (videoClockActive) videoDurMs else null,
@@ -1446,17 +1473,19 @@ private fun PlayerHeaderCircleButton(
 @Composable
 private fun PlayerTimeline(
     state: LokalUiState,
+    controller: PlayerController,
     track: Track,
     overridePositionMs: Long? = null,
     overrideDurationMs: Long? = null,
     onSeek: (Long) -> Unit
 ) {
-    val duration = (overrideDurationMs ?: state.durationMs).coerceAtLeast(1L)
-    val effectivePositionMs = overridePositionMs ?: state.positionMs
+    val clock by controller.clockState.collectAsStateWithLifecycle()
+    val duration = (overrideDurationMs ?: clock.durationMs.takeIf { it > 0 } ?: state.durationMs).coerceAtLeast(1L)
+    val effectivePositionMs = overridePositionMs ?: clock.positionMs
     var dragRatio by remember(track.id) { mutableStateOf<Float?>(null) }
     val progressRatio = dragRatio ?: (effectivePositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    val displayPosMs = (progressRatio * duration).toLong()
-    val remainingMs = (duration - displayPosMs).coerceAtLeast(0L)
+    val displayPosSec = ((progressRatio * duration).toLong() / 1000L) * 1000L
+    val remainingSec = ((duration - (progressRatio * duration).toLong()).coerceAtLeast(0L) / 1000L) * 1000L
 
     Column(
         modifier = Modifier
@@ -1466,7 +1495,7 @@ private fun PlayerTimeline(
     ) {
         if (state.seekbarStyle == SeekbarStyle.WAVEFORM) {
             val peaks = remember(track.id) { deterministicWaveformPeaks("${track.id}:${track.title}", 48) }
-            Row(
+            Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(34.dp)
@@ -1484,31 +1513,33 @@ private fun PlayerTimeline(
                             },
                             onDragCancel = { dragRatio = null },
                             onHorizontalDrag = { change, _ ->
-                                val r = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                dragRatio = r
+                                dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                             }
                         )
-                    },
-                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    }
             ) {
-                peaks.forEachIndexed { idx, pk ->
-                    val pct = idx.toFloat() / peaks.size.toFloat()
-                    val played = pct <= progressRatio
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(pk.coerceIn(0.16f, 1.0f))
-                            .clip(CircleShape)
-                            .background(if (played) Color.White else Color.White.copy(alpha = 0.24f))
+                val n = peaks.size
+                val gap = 2.5.dp.toPx()
+                val barW = ((size.width - gap * (n - 1)) / n).coerceAtLeast(1.5f)
+                val unplayed = Color.White.copy(alpha = 0.24f)
+                for (idx in 0 until n) {
+                    val pk = peaks[idx].coerceIn(0.16f, 1.0f)
+                    val barH = size.height * pk
+                    val x = idx * (barW + gap)
+                    val y = (size.height - barH) * 0.5f
+                    val pct = idx.toFloat() / n.toFloat()
+                    drawRoundRect(
+                        color = if (pct <= progressRatio) Color.White else unplayed,
+                        topLeft = Offset(x, y),
+                        size = androidx.compose.ui.geometry.Size(barW, barH),
+                        cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
                     )
                 }
             }
         } else {
-            // Fixed-height custom hairline scrubber so tapping/dragging NEVER shifts sibling UI elements
             var dragging by remember(track.id) { mutableStateOf(false) }
             val thumbSize by animateDpAsState(if (dragging) 13.dp else 10.dp, label = "seekThumb")
-            BoxWithConstraints(
+            Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(34.dp)
@@ -1535,31 +1566,27 @@ private fun PlayerTimeline(
                                 dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                             }
                         )
-                    },
-                contentAlignment = Alignment.CenterStart
+                    }
             ) {
-                val trackW = maxWidth
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.24f))
+                val trackH = 3.dp.toPx()
+                val cy = size.height * 0.5f
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.24f),
+                    topLeft = Offset(0f, cy - trackH * 0.5f),
+                    size = androidx.compose.ui.geometry.Size(size.width, trackH),
+                    cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progressRatio)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                )
-                Box(
-                    modifier = Modifier
-                        .offset(x = ((trackW - thumbSize) * progressRatio).coerceAtLeast(0.dp))
-                        .size(thumbSize)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                )
+                if (progressRatio > 0f) {
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(0f, cy - trackH * 0.5f),
+                        size = androidx.compose.ui.geometry.Size(size.width * progressRatio, trackH),
+                        cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+                    )
+                }
+                val thumbR = thumbSize.toPx() * 0.5f
+                val cx = (thumbR + (size.width - thumbR * 2f) * progressRatio).coerceIn(thumbR, (size.width - thumbR).coerceAtLeast(thumbR))
+                drawCircle(color = Color.White, radius = thumbR, center = Offset(cx, cy))
             }
         }
 
@@ -1568,12 +1595,12 @@ private fun PlayerTimeline(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = formatTimeMs(displayPosMs),
+                text = formatTimeMs(displayPosSec),
                 style = TabularNumStyle,
                 color = Color.White.copy(alpha = 0.68f)
             )
             Text(
-                text = "-${formatTimeMs(remainingMs)}",
+                text = "-${formatTimeMs(remainingSec)}",
                 style = TabularNumStyle,
                 color = Color.White.copy(alpha = 0.68f)
             )
@@ -2519,7 +2546,8 @@ private fun SpaceModeOverlay(
         }
         out
     }
-    val rawActiveIdx = state.activeLyricLineIndex ?: 0
+    val clock by controller.clockState.collectAsStateWithLifecycle()
+    val rawActiveIdx = clock.activeLyricLineIndex ?: 0
     val displayActivePos = remember(leadLines, rawActiveIdx) {
         var best = 0
         for (idx in leadLines.indices) {
@@ -2715,13 +2743,14 @@ private fun SpaceModeOverlay(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (activeLine != null) {
-                    val vsyncPos = rememberVsyncPositionMs(
-                        positionMs = state.positionMs,
-                        anchorUptimeMs = state.positionAnchorUptimeMs,
+                    val vsyncPosState = rememberVsyncPositionMsState(
+                        positionMs = clock.positionMs,
+                        anchorUptimeMs = clock.positionAnchorUptimeMs,
                         isPlaying = state.isPlaying,
                         playbackSpeed = state.playbackSpeed,
                         enabled = !LocalReducedMotion.current
                     )
+                    val vsyncProvider = remember(vsyncPosState) { { vsyncPosState.value } }
                     AnimatedContent(
                         targetState = activeLine,
                         transitionSpec = {
@@ -2739,7 +2768,7 @@ private fun SpaceModeOverlay(
                                 LyricBreakDots(
                                     startMs = shownLine.startMs,
                                     endMs = (breakEnd - exitLeadMs).coerceAtLeast(shownLine.startMs + 200L),
-                                    positionMs = vsyncPos,
+                                    positionMsProvider = vsyncProvider,
                                     dotDiameter = 18.dp,
                                     centered = true,
                                     calm = LocalReducedMotion.current || state.renderingBudget == RenderingBudget.ULTRA,
@@ -2748,7 +2777,7 @@ private fun SpaceModeOverlay(
                             } else {
                                 LyricMotionLine(
                                     line = shownLine,
-                                    positionMs = vsyncPos,
+                                    positionMsProvider = vsyncProvider,
                                     style = TextStyle(
                                         fontFamily = CalSansFontFamily,
                                         fontSize = LokalType.Hero,
@@ -2772,7 +2801,7 @@ private fun SpaceModeOverlay(
                                 if (bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
                                     LyricMotionLine(
                                         line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
-                                        positionMs = vsyncPos,
+                                        positionMsProvider = vsyncProvider,
                                         style = TextStyle(
                                             fontFamily = CalSansFontFamily,
                                             fontSize = 17.sp,
@@ -2846,10 +2875,10 @@ private fun SpaceModeOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val dur = state.durationMs.coerceAtLeast(1L)
+                    val dur = clock.durationMs.takeIf { it > 0 } ?: state.durationMs.coerceAtLeast(1L)
                     var drag by remember(track.id) { mutableStateOf<Float?>(null) }
                     Slider(
-                        value = drag ?: (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                        value = drag ?: (clock.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
                         onValueChange = { drag = it },
                         onValueChangeFinished = {
                             drag?.let { controller.seekTo((it * dur).toLong()) }
@@ -3075,8 +3104,9 @@ private fun LyricsStagePanel(
                 }
             }
         } else if (doc.lines.isNotEmpty() && doc.synced) {
+            val clock by controller.clockState.collectAsStateWithLifecycle()
             val desktopEase = remember { CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f) }
-            val rawActiveIdx = state.activeLyricLineIndex ?: -1
+            val rawActiveIdx = clock.activeLyricLineIndex ?: -1
             val displayLines = remember(doc.lines, state.durationMs, state.crossfadeSec) {
                 val out = mutableListOf<Triple<Int, LyricsLine, LyricsLine?>>()
                 var i = 0
@@ -3124,9 +3154,9 @@ private fun LyricsStagePanel(
                 }
                 out
             }
-            val activeDisplayIdx = remember(displayLines, rawActiveIdx, state.positionMs) {
+            val activeDisplayIdx = remember(displayLines, rawActiveIdx, clock.positionMs) {
                 val lastEntry = displayLines.lastOrNull()
-                if (lastEntry != null && lastEntry.first == doc.lines.size && lastEntry.second.isGap && state.positionMs >= lastEntry.second.startMs) {
+                if (lastEntry != null && lastEntry.first == doc.lines.size && lastEntry.second.isGap && clock.positionMs >= lastEntry.second.startMs) {
                     displayLines.lastIndex
                 } else if (rawActiveIdx < 0) {
                     -1
@@ -3209,9 +3239,9 @@ private fun LyricsStagePanel(
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (gapAlpha > 0.01f) {
-                                    val gapVsyncPos = rememberVsyncPositionMs(
-                                        positionMs = state.positionMs,
-                                        anchorUptimeMs = state.positionAnchorUptimeMs,
+                                    val gapVsyncState = rememberVsyncPositionMsState(
+                                        positionMs = clock.positionMs,
+                                        anchorUptimeMs = clock.positionAnchorUptimeMs,
                                         isPlaying = state.isPlaying,
                                         playbackSpeed = state.playbackSpeed,
                                         enabled = !LocalReducedMotion.current
@@ -3219,7 +3249,7 @@ private fun LyricsStagePanel(
                                     LyricBreakDots(
                                         startMs = line.startMs,
                                         endMs = dotsEndMs,
-                                        positionMs = gapVsyncPos,
+                                        positionMsProvider = remember(gapVsyncState) { { gapVsyncState.value } },
                                         dotDiameter = 14.dp,
                                         centered = false,
                                         calm = LocalReducedMotion.current || state.renderingBudget == RenderingBudget.ULTRA,
@@ -3277,20 +3307,23 @@ private fun LyricsStagePanel(
                                 }
                                 .padding(vertical = 2.dp)
                         ) {
-                            val activeVsyncPos = if (isCurrent && (line.words.isNotEmpty() || line.backgroundWords.isNotEmpty() || (standaloneBg?.words?.isNotEmpty() == true)) && state.prioritizeSyllableLyrics) {
-                                rememberVsyncPositionMs(
-                                    positionMs = state.positionMs,
-                                    anchorUptimeMs = state.positionAnchorUptimeMs,
+                            val activeVsyncProvider: () -> Long = if (isCurrent && (line.words.isNotEmpty() || line.backgroundWords.isNotEmpty() || (standaloneBg?.words?.isNotEmpty() == true)) && state.prioritizeSyllableLyrics) {
+                                val st = rememberVsyncPositionMsState(
+                                    positionMs = clock.positionMs,
+                                    anchorUptimeMs = clock.positionAnchorUptimeMs,
                                     isPlaying = state.isPlaying,
                                     playbackSpeed = state.playbackSpeed,
                                     enabled = !LocalReducedMotion.current
                                 )
-                            } else state.positionMs
+                                remember(st) { { st.value } }
+                            } else {
+                                remember(clock.positionMs) { { clock.positionMs } }
+                            }
 
                             if (isCurrent && line.words.isNotEmpty() && state.prioritizeSyllableLyrics) {
                                 LyricMotionLine(
                                     line = line,
-                                    positionMs = activeVsyncPos,
+                                    positionMsProvider = activeVsyncProvider,
                                     style = TextStyle(
                                         fontFamily = CalSansFontFamily,
                                         fontSize = 28.sp,
@@ -3340,7 +3373,7 @@ private fun LyricsStagePanel(
                                     if (isCurrent && bgWords.isNotEmpty() && state.prioritizeSyllableLyrics) {
                                         LyricMotionLine(
                                             line = LyricsLine(startMs = bgWords.first().startMs, endMs = bgWords.last().endMs, text = bgText, words = bgWords, isBacking = true),
-                                            positionMs = activeVsyncPos,
+                                            positionMsProvider = activeVsyncProvider,
                                             style = TextStyle(
                                                 fontFamily = CalSansFontFamily,
                                                 fontSize = 17.sp,

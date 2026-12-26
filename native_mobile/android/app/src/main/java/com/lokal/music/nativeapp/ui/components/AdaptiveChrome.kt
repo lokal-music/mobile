@@ -12,7 +12,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lokal.music.nativeapp.audio.PlayerController
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -178,10 +182,13 @@ fun MobileGlassDock(
     onNext: () -> Unit,
     onOpenFullPlayer: () -> Unit,
     modifier: Modifier = Modifier,
+    controller: PlayerController? = null,
     onPrevious: () -> Unit = {},
     onOpenQueue: () -> Unit = onOpenFullPlayer,
     hazeState: HazeState? = null,
-    sheetProgress: Float = 0f,
+    sheetProgressProvider: () -> Float = { 0f },
+    dockOccluded: Boolean = false,
+    sheetInteractive: Boolean = false,
     dockCollapsed: Boolean = false,
     onExpandDock: () -> Unit = {},
     onMiniPlayerTopChanged: (Float) -> Unit = {},
@@ -193,9 +200,11 @@ fun MobileGlassDock(
     val scope = rememberCoroutineScope()
     val isUltra = palette.renderingBudget == RenderingBudget.ULTRA
     val isPerf = palette.renderingBudget == RenderingBudget.PERFORMANCE
-    val miniAlpha = (1f - sheetProgress * 3.5f).coerceIn(0f, 1f)
+    val effectiveHaze = if (dockOccluded) null else hazeState
     val hasMini = state.currentTrack != null
-    val wantsCollapse = dockCollapsed && hasMini && sheetProgress < 0.05f
+    val wantsCollapse by remember(dockCollapsed, hasMini, dockOccluded) {
+        derivedStateOf { dockCollapsed && hasMini && !dockOccluded && sheetProgressProvider() < 0.05f }
+    }
 
     // 1:1 Flutter KonnektedDock 250ms easeInOutCubic collapse controller (collapse-only squash)
     val collapseAnim = remember { Animatable(0f) }
@@ -276,13 +285,14 @@ fun MobileGlassDock(
         if (hasMini) {
             MobileFloatingMiniPlayer(
                 state = state,
+                controller = controller,
                 collapseProgress = t,
-                onExpand = { if (sheetProgress < 0.2f) onOpenFullPlayer() },
+                onExpand = { if (!sheetInteractive) onOpenFullPlayer() },
                 onTogglePlayPause = onTogglePlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
-                onOpenQueue = { if (sheetProgress < 0.2f) onOpenQueue() },
-                hazeState = hazeState,
+                onOpenQueue = { if (!sheetInteractive) onOpenQueue() },
+                hazeState = effectiveHaze,
                 onOpenDrag = onOpenDrag,
                 onOpenDragEnd = onOpenDragEnd,
                 modifier = Modifier
@@ -293,8 +303,9 @@ fun MobileGlassDock(
                         onMiniPlayerTopChanged(coords.positionInRoot().y)
                     }
                     .graphicsLayer {
-                        alpha = miniAlpha
-                        translationY = (1f - miniAlpha) * 14f
+                        val a = (1f - sheetProgressProvider() * 3.5f).coerceIn(0f, 1f)
+                        alpha = a
+                        translationY = (1f - a) * 14f
                     }
             )
         }
@@ -309,7 +320,7 @@ fun MobileGlassDock(
                 .offset(x = capsuleLeft, y = capsuleTop)
                 .width(capsuleW)
                 .height(capsuleH)
-                .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
+                .konnektedDockGlass(palette.isLight, isUltra, isPerf, effectiveHaze)
                 .let { base ->
                     if (t <= 0.5f) {
                         base.pointerInput(capsuleOpenW) {
@@ -481,7 +492,7 @@ fun MobileGlassDock(
             modifier = Modifier
                 .offset(x = searchLeft, y = searchTop)
                 .size(searchSize)
-                .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
+                .konnektedDockGlass(palette.isLight, isUltra, isPerf, effectiveHaze)
                 .clickable { onSelectTab(PrimaryTab.SEARCH) },
             contentAlignment = Alignment.Center
         ) {
@@ -512,6 +523,7 @@ fun MobileFloatingMiniPlayer(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    controller: PlayerController? = null,
     collapseProgress: Float = 0f,
     onPrevious: () -> Unit = {},
     onOpenQueue: () -> Unit = onExpand,
@@ -526,9 +538,6 @@ fun MobileFloatingMiniPlayer(
     val palette = LocalLokalPalette.current
     val isUltra = palette.renderingBudget == RenderingBudget.ULTRA
     val isPerf = palette.renderingBudget == RenderingBudget.PERFORMANCE
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
 
     val skipState = rememberSwipeToSkipState()
     val haptic = LocalHapticFeedback.current
@@ -736,21 +745,38 @@ fun MobileFloatingMiniPlayer(
             }
         }
 
-        // Bottom 2dp progress bar inset 24dp from capsule edges
-        Box(
+        // Bottom 2dp progress bar inset 24dp from capsule edges (zero parent recomposition via clockState!)
+        MiniPlayerProgressBar(
+            controller = controller,
+            fallbackDurationMs = state.durationMs,
+            trackColor = if (palette.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.06f),
+            fillColor = palette.accent,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .height(2.dp)
-                .background(if (palette.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.06f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .fillMaxHeight()
-                    .background(palette.accent)
-            )
+        )
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    controller: PlayerController?,
+    fallbackDurationMs: Long,
+    trackColor: Color,
+    fillColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val clockState = controller?.clockState?.collectAsStateWithLifecycle()
+    Canvas(modifier = modifier) {
+        drawRect(color = trackColor)
+        val c = clockState?.value
+        val dur = (c?.durationMs ?: fallbackDurationMs).coerceAtLeast(1L)
+        val pos = c?.positionMs ?: 0L
+        val ratio = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        if (ratio > 0f) {
+            drawRect(color = fillColor, size = size.copy(width = size.width * ratio))
         }
     }
 }
@@ -909,13 +935,11 @@ fun TabletFloatingPlayerBar(
     onNext: () -> Unit,
     onToggleLike: (String) -> Unit,
     onOpenFullPlayer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    controller: PlayerController? = null
 ) {
     val track = state.currentTrack ?: return
     val palette = LocalLokalPalette.current
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
 
     Box(
         modifier = modifier
@@ -1016,21 +1040,17 @@ fun TabletFloatingPlayerBar(
                     }
                 }
             }
-            Box(
+            MiniPlayerProgressBar(
+                controller = controller,
+                fallbackDurationMs = state.durationMs,
+                trackColor = if (palette.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f),
+                fillColor = palette.accent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .height(2.dp)
                     .clip(CircleShape)
-                    .background(if (palette.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .fillMaxHeight()
-                        .background(palette.accent)
-                )
-            }
+            )
         }
     }
 }

@@ -215,7 +215,7 @@ private class BreakDotsSim {
 fun LyricBreakDots(
     startMs: Long,
     endMs: Long,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     dotDiameter: Dp = 14.dp,
     centered: Boolean = false,
     calm: Boolean = false,
@@ -248,86 +248,81 @@ fun LyricBreakDots(
         } else null
     }
 
-    sim.step(
-        t = positionMs / 1000f,
-        start = startMs / 1000f,
-        end = endMs / 1000f,
-        calm = calm
-    )
-
     Box(
         modifier = modifier
             .offset(x = trimDp)
             .width(widthDp)
             .height(heightDp)
     ) {
-        if (sim.visible && sim.alpha > 0.002f) {
-            // Soft outer halo glow matching `drop-shadow(0 0 (0.25 + 0.9*glow)rem rgba(255,255,255, 0.5*glow))`
-            if (sim.glow > 0.02f) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = sim.alpha }
-                ) {
-                    val sx = size.width / BD_WIDTH
-                    val sy = size.height / BD_HEIGHT
-                    for (i in 0 until BD_DOTS) {
-                        val r = sim.outR[i] * sx
-                        if (r <= 0.2f) continue
-                        val cx = sim.outX[i] * sx
-                        val cy = sim.outY[i] * sy
-                        val glowR = (BD_FIELD_R * 0.95f + 10f * sim.glow) * sx
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                0.0f to tint.copy(alpha = (0.34f * sim.glow * sim.outB[i]).coerceIn(0f, 0.45f)),
-                                1.0f to Color.Transparent,
-                                center = Offset(cx, cy),
-                                radius = glowR
-                            ),
-                            radius = glowR,
-                            center = Offset(cx, cy)
-                        )
-                    }
-                }
+        // Draw-phase physics stepping: ZERO recompositions at 120Hz!
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            sim.step(
+                t = positionMsProvider() / 1000f,
+                start = startMs / 1000f,
+                end = endMs / 1000f,
+                calm = calm
+            )
+            if (!sim.visible || sim.alpha <= 0.002f || sim.glow <= 0.02f) return@Canvas
+            val sx = size.width / BD_WIDTH
+            val sy = size.height / BD_HEIGHT
+            for (i in 0 until BD_DOTS) {
+                val r = sim.outR[i] * sx
+                if (r <= 0.2f) continue
+                val cx = sim.outX[i] * sx
+                val cy = sim.outY[i] * sy
+                val glowR = (BD_FIELD_R * 0.95f + 10f * sim.glow) * sx
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to tint.copy(alpha = (0.34f * sim.glow * sim.outB[i] * sim.alpha).coerceIn(0f, 0.45f)),
+                        1.0f to Color.Transparent,
+                        center = Offset(cx, cy),
+                        radius = glowR
+                    ),
+                    radius = glowR,
+                    center = Offset(cx, cy)
+                )
             }
+        }
 
-            // Liquid metaball droplets layer
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = sim.alpha
-                        if (metaballEffect != null) {
-                            renderEffect = metaballEffect
-                        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (metaballEffect != null) {
+                        renderEffect = metaballEffect
                     }
-            ) {
-                val sx = size.width / BD_WIDTH
-                val sy = size.height / BD_HEIGHT
-                for (i in 0 until BD_DOTS) {
-                    val r = sim.outR[i] * sx
-                    if (r <= 0.15f) continue
-                    val cx = sim.outX[i] * sx
-                    val cy = sim.outY[i] * sy
-                    // Under alpha-threshold goo filter, keep core alpha high so droplets bridge cleanly,
-                    // then modulate visual brightness via tint luminance so unlit dots stay subtle (0.30 -> 1.00).
-                    val brightness = sim.outB[i].coerceIn(0f, 1f)
-                    val dotColor = if (metaballEffect != null) {
-                        Color(
-                            red = tint.red * (0.42f + 0.58f * brightness),
-                            green = tint.green * (0.42f + 0.58f * brightness),
-                            blue = tint.blue * (0.42f + 0.58f * brightness),
-                            alpha = (0.55f + 0.45f * brightness).coerceIn(0f, 1f)
-                        )
-                    } else {
-                        tint.copy(alpha = brightness)
-                    }
-                    drawCircle(
-                        color = dotColor,
-                        radius = r,
-                        center = Offset(cx, cy)
-                    )
                 }
+        ) {
+            sim.step(
+                t = positionMsProvider() / 1000f,
+                start = startMs / 1000f,
+                end = endMs / 1000f,
+                calm = calm
+            )
+            if (!sim.visible || sim.alpha <= 0.002f) return@Canvas
+            val sx = size.width / BD_WIDTH
+            val sy = size.height / BD_HEIGHT
+            for (i in 0 until BD_DOTS) {
+                val r = sim.outR[i] * sx
+                if (r <= 0.15f) continue
+                val cx = sim.outX[i] * sx
+                val cy = sim.outY[i] * sy
+                val brightness = sim.outB[i].coerceIn(0f, 1f)
+                val dotColor = if (metaballEffect != null) {
+                    Color(
+                        red = tint.red * (0.42f + 0.58f * brightness),
+                        green = tint.green * (0.42f + 0.58f * brightness),
+                        blue = tint.blue * (0.42f + 0.58f * brightness),
+                        alpha = ((0.55f + 0.45f * brightness) * sim.alpha).coerceIn(0f, 1f)
+                    )
+                } else {
+                    tint.copy(alpha = (brightness * sim.alpha).coerceIn(0f, 1f))
+                }
+                drawCircle(
+                    color = dotColor,
+                    radius = r,
+                    center = Offset(cx, cy)
+                )
             }
         }
     }

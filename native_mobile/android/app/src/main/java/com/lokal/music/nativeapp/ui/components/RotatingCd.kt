@@ -1,11 +1,11 @@
 package com.lokal.music.nativeapp.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,7 +64,7 @@ fun RotatingCd(
         modifier = modifier
             .aspectRatio(1f)
             .shadow(
-                elevation = if (spinning) 28.dp else 14.dp,
+                elevation = 20.dp,
                 shape = CircleShape,
                 ambientColor = shadowColor,
                 spotColor = Color.Black.copy(alpha = 0.65f)
@@ -78,95 +78,65 @@ fun RotatingCd(
                 .graphicsLayer { rotationZ = angle }
         ) {
             artwork()
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2f
-                val c = Offset(size.width / 2f, size.height / 2f)
-
-                // Optical polycarbonate iridescent rainbow conic sheen
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        0.00f to Color.White.copy(alpha = 0.22f),
-                        0.11f to Color(0xFF82D2FF).copy(alpha = 0.16f),
-                        0.20f to Color(0xFFFF82DC).copy(alpha = 0.14f),
-                        0.32f to Color.White.copy(alpha = 0.02f),
-                        0.50f to Color.White.copy(alpha = 0.24f),
-                        0.62f to Color(0xFF8CFFD2).copy(alpha = 0.16f),
-                        0.73f to Color(0xFFFFDC8C).copy(alpha = 0.14f),
-                        0.88f to Color.White.copy(alpha = 0.03f),
-                        1.00f to Color.White.copy(alpha = 0.22f),
-                        center = c
-                    ),
-                    radius = r,
-                    center = c,
-                    blendMode = BlendMode.Screen
-                )
-
-                // Fine concentric optical data rings
-                listOf(0.94f, 0.88f, 0.82f, 0.76f, 0.70f, 0.64f, 0.58f, 0.52f, 0.46f, 0.40f).forEach { f ->
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.07f),
-                        radius = r * f,
-                        center = c,
-                        style = Stroke(width = 0.8.dp.toPx())
-                    )
-                }
-
-                // Subtle outer edge bevel & shadow
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.72f to Color.Transparent,
-                        1.00f to Color.Black.copy(alpha = 0.34f),
-                        center = c,
-                        radius = r
-                    ),
-                    radius = r,
-                    center = c
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.24f),
-                    radius = r - 1.dp.toPx(),
-                    center = c,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-
-                // Inner brushed metallic mirror clamp ring (31% diameter)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.00f to Color.White.copy(alpha = 0.42f),
-                        0.55f to Color(0xFFBEC4D2).copy(alpha = 0.34f),
-                        0.72f to Color.White.copy(alpha = 0.14f),
-                        1.00f to Color.Black.copy(alpha = 0.42f),
-                        center = c,
-                        radius = r * 0.31f
-                    ),
-                    radius = r * 0.31f,
-                    center = c
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.45f),
-                    radius = r * 0.31f,
-                    center = c,
-                    style = Stroke(width = 1.5.dp.toPx())
-                )
-
-                // Clear polycarbonate hub collar
-                drawCircle(color = Color(0x8C121216), radius = r * 0.175f, center = c)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.32f),
-                    radius = r * 0.175f,
-                    center = c,
-                    style = Stroke(width = 1.8.dp.toPx())
-                )
-
-                // Center transparent-style spindle hole
-                drawCircle(color = holeColor.copy(alpha = 0.94f), radius = r * 0.11f, center = c)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.24f),
-                    radius = r * 0.11f,
-                    center = c,
-                    style = Stroke(width = 1.dp.toPx())
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val r = size.minDimension / 2f
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val sweep = Brush.sweepGradient(
+                            0.00f to Color.White.copy(alpha = 0.22f),
+                            0.11f to Color(0xFF82D2FF).copy(alpha = 0.16f),
+                            0.20f to Color(0xFFFF82DC).copy(alpha = 0.14f),
+                            0.32f to Color.White.copy(alpha = 0.02f),
+                            0.50f to Color.White.copy(alpha = 0.24f),
+                            0.62f to Color(0xFF8CFFD2).copy(alpha = 0.16f),
+                            0.73f to Color(0xFFFFDC8C).copy(alpha = 0.14f),
+                            0.88f to Color.White.copy(alpha = 0.03f),
+                            1.00f to Color.White.copy(alpha = 0.22f),
+                            center = c
+                        )
+                        val bevel = Brush.radialGradient(
+                            0.72f to Color.Transparent,
+                            1.00f to Color.Black.copy(alpha = 0.34f),
+                            center = c,
+                            radius = r
+                        )
+                        val clampBrush = Brush.radialGradient(
+                            0.00f to Color.White.copy(alpha = 0.42f),
+                            0.55f to Color(0xFFBEC4D2).copy(alpha = 0.34f),
+                            0.72f to Color.White.copy(alpha = 0.14f),
+                            1.00f to Color.Black.copy(alpha = 0.42f),
+                            center = c,
+                            radius = r * 0.31f
+                        )
+                        val ringFractions = floatArrayOf(0.94f, 0.88f, 0.82f, 0.76f, 0.70f, 0.64f, 0.58f, 0.52f, 0.46f, 0.40f)
+                        val ringStroke = Stroke(width = 0.8.dp.toPx())
+                        val edgeStroke = Stroke(width = 2.dp.toPx())
+                        val clampStroke = Stroke(width = 1.5.dp.toPx())
+                        val collarStroke = Stroke(width = 1.8.dp.toPx())
+                        val holeStroke = Stroke(width = 1.dp.toPx())
+                        val ringColor = Color.White.copy(alpha = 0.07f)
+                        val edgeColor = Color.White.copy(alpha = 0.24f)
+                        val clampEdge = Color.White.copy(alpha = 0.45f)
+                        val collarColor = Color.White.copy(alpha = 0.32f)
+                        val holeBg = holeColor.copy(alpha = 0.94f)
+                        onDrawBehind {
+                            drawCircle(brush = sweep, radius = r, center = c, blendMode = BlendMode.Screen)
+                            for (f in ringFractions) {
+                                drawCircle(color = ringColor, radius = r * f, center = c, style = ringStroke)
+                            }
+                            drawCircle(brush = bevel, radius = r, center = c)
+                            drawCircle(color = edgeColor, radius = r - 1.dp.toPx(), center = c, style = edgeStroke)
+                            drawCircle(brush = clampBrush, radius = r * 0.31f, center = c)
+                            drawCircle(color = clampEdge, radius = r * 0.31f, center = c, style = clampStroke)
+                            drawCircle(color = Color(0x8C121216), radius = r * 0.175f, center = c)
+                            drawCircle(color = collarColor, radius = r * 0.175f, center = c, style = collarStroke)
+                            drawCircle(color = holeBg, radius = r * 0.11f, center = c)
+                            drawCircle(color = edgeColor, radius = r * 0.11f, center = c, style = holeStroke)
+                        }
+                    }
+            )
         }
     }
 }

@@ -12,6 +12,7 @@ struct LokalNativeApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(appState)
+                .environmentObject(appState.clock)
         }
     }
 }

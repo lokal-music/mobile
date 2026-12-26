@@ -418,6 +418,17 @@ fun AppleCoverFlow(
                         val alphaVal = (1f - (ad - 4f).coerceIn(0f, 1f))
                         val camDist = (CF_FOCAL_LENGTH * sleeveDp.value / 72f).coerceAtLeast(6f)
 
+                        // Pre-allocated per-sleeve drawing buffers (zero allocations per frame!)
+                        val polyMatrix = remember { android.graphics.Matrix() }
+                        val polySrc = remember { FloatArray(8) }
+                        val polyDst = remember { FloatArray(8) }
+                        val dropPaint = remember {
+                            android.graphics.Paint().apply {
+                                isAntiAlias = true
+                                color = 0x52000000
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .padding(top = sleeveDp * 0.06f)
@@ -432,26 +443,31 @@ fun AppleCoverFlow(
                                     val quad = projectedQuad(i)
                                     val ox = stageWidthPx / 2f - sleevePx / 2f
                                     val oy = topOffsetPx
-                                    val src = floatArrayOf(0f, 0f, size.width, 0f, size.width, size.height, 0f, size.height)
-                                    val dst = FloatArray(8)
+                                    polySrc[0] = 0f; polySrc[1] = 0f
+                                    polySrc[2] = size.width; polySrc[3] = 0f
+                                    polySrc[4] = size.width; polySrc[5] = size.height
+                                    polySrc[6] = 0f; polySrc[7] = size.height
                                     for (k in 0 until 4) {
-                                        dst[k * 2] = quad[k].x - ox
-                                        dst[k * 2 + 1] = quad[k].y - oy
+                                        polyDst[k * 2] = quad[k].x - ox
+                                        polyDst[k * 2 + 1] = quad[k].y - oy
                                     }
-                                    val m = android.graphics.Matrix()
-                                    val ok = m.setPolyToPoly(src, 0, dst, 0, 4)
+                                    polyMatrix.reset()
+                                    val ok = polyMatrix.setPolyToPoly(polySrc, 0, polyDst, 0, 4)
                                     drawIntoCanvas { c ->
                                         val nc = c.nativeCanvas
                                         nc.save()
-                                        if (ok) nc.concat(m)
+                                        if (ok) nc.concat(polyMatrix)
                                         if (!isPerf) {
                                             val dn = density.density
-                                            val paint = android.graphics.Paint().apply {
-                                                isAntiAlias = true
-                                                color = 0xFF000000.toInt()
-                                                setShadowLayer(20f * dn, 0f, 18f * dn, 0x73000000)
-                                            }
-                                            nc.drawRoundRect(0f, 0f, size.width, size.height, 6f * dn, 6f * dn, paint)
+                                            nc.drawRoundRect(
+                                                2f * dn,
+                                                12f * dn,
+                                                size.width - 2f * dn,
+                                                size.height + 10f * dn,
+                                                8f * dn,
+                                                8f * dn,
+                                                dropPaint
+                                            )
                                         }
                                         drawContent()
                                         nc.restore()

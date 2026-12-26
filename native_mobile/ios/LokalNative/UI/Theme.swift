@@ -6,16 +6,65 @@ import UIKit
 final class LokalImageCache {
     static let shared = LokalImageCache()
     private let cache = NSCache<NSString, UIImage>()
+    private let smallCache = NSCache<NSString, UIImage>()
     private var inFlight: [String: [(UIImage?) -> Void]] = [:]
     private let lock = NSLock()
 
     private init() {
         cache.countLimit = 120
+        smallCache.countLimit = 80
     }
 
     func image(for urlString: String?) -> UIImage? {
         guard let urlString, !urlString.isEmpty else { return nil }
         return cache.object(forKey: urlString as NSString)
+    }
+
+    func downsampledImage(for urlString: String?, maxDim: CGFloat = 160) -> UIImage? {
+        guard let urlString, !urlString.isEmpty else { return nil }
+        let key = "\(Int(maxDim)):\(urlString)" as NSString
+        if let hit = smallCache.object(forKey: key) { return hit }
+        if let full = cache.object(forKey: urlString as NSString) {
+            let scaled = Self.downsample(full, maxDim: maxDim)
+            smallCache.setObject(scaled, forKey: key)
+            return scaled
+        }
+        return nil
+    }
+
+    func loadDownsampled(urlString: String, maxDim: CGFloat = 160, completion: @escaping (UIImage?) -> Void) {
+        let key = "\(Int(maxDim)):\(urlString)" as NSString
+        if let hit = smallCache.object(forKey: key) {
+            completion(hit)
+            return
+        }
+        load(urlString: urlString) { [weak self] img in
+            guard let img, let self else {
+                completion(nil)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let scaled = Self.downsample(img, maxDim: maxDim)
+                self.smallCache.setObject(scaled, forKey: key)
+                DispatchQueue.main.async {
+                    completion(scaled)
+                }
+            }
+        }
+    }
+
+    private static func downsample(_ image: UIImage, maxDim: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDim, longest > 0 else { return image }
+        let scale = maxDim / longest
+        let target = CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = false
+        return UIGraphicsImageRenderer(size: target, format: fmt).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
     }
 
     func load(urlString: String, completion: ((UIImage?) -> Void)? = nil) {
@@ -228,42 +277,26 @@ struct TrackArtworkView: View {
     let accent: Color
     var seed: String? = nil
 
-    private var cachedOrLocalImage: UIImage? {
-        guard let urlStr = urlString, !urlStr.isEmpty else { return nil }
-        if let hit = LokalImageCache.shared.image(for: urlStr) {
-            return hit
-        }
-        if urlStr.hasPrefix("file://"), let u = URL(string: urlStr) {
-            return UIImage(contentsOfFile: u.path)
-        }
-        if urlStr.hasPrefix("/") {
-            return UIImage(contentsOfFile: urlStr)
-        }
-        return nil
-    }
+    @State private var loadedImage: UIImage? = nil
+    @State private var loadedForUrl: String? = nil
 
     var body: some View {
         let tint = ambientColorForSeed(seed, fallback: accent)
+        let displayed = LokalImageCache.shared.image(for: urlString) ?? (loadedForUrl == urlString ? loadedImage : nil)
         ZStack {
             LinearGradient(
                 colors: [tint.opacity(0.36), Color(red: 0.11, green: 0.11, blue: 0.17), Color(red: 0.06, green: 0.06, blue: 0.09)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            Image(systemName: "music.note")
-                .font(.system(size: size * 0.36, weight: .semibold))
-                .foregroundColor(tint.opacity(0.85))
-
-            if let uiImg = cachedOrLocalImage {
+            if let uiImg = displayed {
                 Image(uiImage: uiImg)
                     .resizable()
                     .scaledToFill()
-            } else if let urlStr = urlString, let url = URL(string: urlStr) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
-                    }
-                }
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.36, weight: .semibold))
+                    .foregroundColor(tint.opacity(0.85))
             }
         }
         .frame(width: size, height: size)
@@ -272,10 +305,31 @@ struct TrackArtworkView: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(0.11), lineWidth: 1)
         )
+        .onAppear { loadArtwork(urlString) }
+        .onChange(of: urlString) { newVal in loadArtwork(newVal) }
+    }
+
+    private func loadArtwork(_ raw: String?) {
+        guard let s = raw, !s.isEmpty else {
+            loadedImage = nil
+            loadedForUrl = nil
+            return
+        }
+        if let hit = LokalImageCache.shared.image(for: s) {
+            loadedImage = hit
+            loadedForUrl = s
+            return
+        }
+        LokalImageCache.shared.load(urlString: s) { img in
+            guard urlString == s else { return }
+            loadedImage = img
+            loadedForUrl = img == nil ? nil : s
+        }
     }
 }
 
 /// Edge-to-edge continuous blurred album-cover backdrop with smooth crossfade on track change.
+/// Uses a cached downsampled 160px texture + `.drawingGroup()` so blurs stay smooth at 120Hz.
 struct FullBleedBlurredBackdropView: View {
     let urlString: String?
     let ambient: Color
@@ -291,11 +345,11 @@ struct FullBleedBlurredBackdropView: View {
                 background
 
                 if let prev = previousUrl, prev != activeUrl {
-                    backdropImageLayer(urlString: prev, width: geo.size.width, height: geo.size.height, opacity: 0.56)
+                    CachedBackdropImageView(urlString: prev, width: geo.size.width, height: geo.size.height, opacity: 0.56, maxDim: 160, blurRadius: 36, saturation: 1.32)
                 }
 
                 if let urlStr = activeUrl ?? urlString {
-                    backdropImageLayer(urlString: urlStr, width: geo.size.width, height: geo.size.height, opacity: 0.60)
+                    CachedBackdropImageView(urlString: urlStr, width: geo.size.width, height: geo.size.height, opacity: 0.60, maxDim: 160, blurRadius: 36, saturation: 1.32)
                         .id(urlStr)
                         .transition(.opacity)
                 }
@@ -314,6 +368,7 @@ struct FullBleedBlurredBackdropView: View {
                 .animation(.easeInOut(duration: 0.6), value: ambient)
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .drawingGroup()
             .onAppear { activeUrl = urlString }
             .onChange(of: urlString) { newVal in
                 previousUrl = activeUrl
@@ -324,39 +379,53 @@ struct FullBleedBlurredBackdropView: View {
         }
         .ignoresSafeArea()
     }
+}
 
-    @ViewBuilder
-    private func backdropImageLayer(urlString: String, width: CGFloat, height: CGFloat, opacity: Double) -> some View {
-        let localOrCached: UIImage? = {
-            if let hit = LokalImageCache.shared.image(for: urlString) { return hit }
-            if urlString.hasPrefix("file://"), let u = URL(string: urlString) { return UIImage(contentsOfFile: u.path) }
-            if urlString.hasPrefix("/") { return UIImage(contentsOfFile: urlString) }
-            return nil
-        }()
-        if let uiImg = localOrCached {
-            Image(uiImage: uiImg)
-                .resizable()
-                .scaledToFill()
-                .frame(width: width * 1.24, height: height * 1.24)
-                .blur(radius: 56)
-                .saturation(1.32)
-                .opacity(opacity)
-                .frame(width: width, height: height)
-                .clipped()
-        } else if let url = URL(string: urlString) {
-            AsyncImage(url: url) { phase in
-                if case .success(let image) = phase {
-                    image
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: width * 1.24, height: height * 1.24)
-                        .blur(radius: 56)
-                        .saturation(1.32)
-                        .opacity(opacity)
-                }
+/// Async cached image layer for large blurred/ambient backdrops (zero sync disk I/O in `body`).
+struct CachedBackdropImageView: View {
+    let urlString: String
+    let width: CGFloat
+    let height: CGFloat
+    var opacity: Double = 1.0
+    var maxDim: CGFloat = 160
+    var blurRadius: CGFloat = 36
+    var saturation: Double = 1.2
+
+    @State private var loadedImage: UIImage? = nil
+    @State private var loadedForUrl: String? = nil
+
+    var body: some View {
+        let displayed = LokalImageCache.shared.downsampledImage(for: urlString, maxDim: maxDim)
+            ?? (loadedForUrl == urlString ? loadedImage : nil)
+        Group {
+            if let uiImg = displayed {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width * 1.18, height: height * 1.18)
+                    .blur(radius: blurRadius)
+                    .saturation(saturation)
+                    .opacity(opacity)
+            } else {
+                Color.clear
             }
-            .frame(width: width, height: height)
-            .clipped()
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .onAppear { fetch(urlString) }
+        .onChange(of: urlString) { newVal in fetch(newVal) }
+    }
+
+    private func fetch(_ raw: String) {
+        if let hit = LokalImageCache.shared.downsampledImage(for: raw, maxDim: maxDim) {
+            loadedImage = hit
+            loadedForUrl = raw
+            return
+        }
+        LokalImageCache.shared.loadDownsampled(urlString: raw, maxDim: maxDim) { img in
+            guard urlString == raw else { return }
+            loadedImage = img
+            loadedForUrl = img == nil ? nil : raw
         }
     }
 }

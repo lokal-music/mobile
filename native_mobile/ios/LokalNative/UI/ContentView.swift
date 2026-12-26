@@ -45,38 +45,14 @@ struct ContentView: View {
             let miniAlpha = max(0, min(1, 1 - sheetProgress * 3.5))
 
             ZStack(alignment: .bottom) {
-                // Keep all 4 tabs mounted so Back / tab switching never destroys Cover Flow or Library state.
-                ZStack {
-                    HomeView(
-                        onOpenDevices: { showDevicesSheet = true },
-                        onOpenRecap: { selectedTab = 2 },
-                        onOpenSettings: { showSettingsSheet = true }
-                    )
-                    .opacity(selectedTab == 0 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 0)
-
-                    LibraryView(
-                        onOpenSettings: { showSettingsSheet = true },
-                        onOpenDetail: { detailStack.append($0) }
-                    )
-                    .opacity(selectedTab == 1 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 1)
-
-                    YouRecapView(
-                        onOpenDevices: { showDevicesSheet = true },
-                        onOpenSettings: { showSettingsSheet = true }
-                    )
-                    .opacity(selectedTab == 2 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 2)
-
-                    SearchView(
-                        onOpenSettings: { showSettingsSheet = true },
-                        onOpenDetail: { detailStack.append($0) }
-                    )
-                    .opacity(selectedTab == 3 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 3)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Keep all 4 tabs mounted in an isolated host so sheetProgress changes never invalidate tab trees.
+                MainTabsHostView(
+                    selectedTab: $selectedTab,
+                    onOpenDevices: { showDevicesSheet = true },
+                    onOpenRecap: { selectedTab = 2 },
+                    onOpenSettings: { showSettingsSheet = true },
+                    onOpenDetail: { detailStack.append($0) }
+                )
                 .background(app.accentTheme.backgroundColor.ignoresSafeArea())
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 18)
@@ -186,7 +162,8 @@ struct ContentView: View {
                         }
                     )
                     .environmentObject(app)
-                    .clipShape(RoundedRectangle(cornerRadius: 36 * (1 - sheetProgress), style: .continuous))
+                    .environmentObject(app.clock)
+                    .clipShape(RoundedRectangle(cornerRadius: sheetProgress >= 0.995 ? 0 : (36 * (1 - sheetProgress)), style: .continuous))
                     .offset(y: (1 - sheetProgress) * travel)
                     .opacity(Double(min(1, sheetProgress / 0.12)))
                     .ignoresSafeArea()
@@ -403,5 +380,49 @@ struct ContentView: View {
             .offset(x: searchX, y: searchY)
         }
         .frame(width: availableWidth, height: containerH, alignment: .topLeading)
+    }
+}
+
+/// Isolated tab host with zero dependency on `sheetProgress` so finger-driven
+/// sheet drags never re-evaluate Home, Library, You, or Search view hierarchies.
+private struct MainTabsHostView: View {
+    @Binding var selectedTab: Int
+    let onOpenDevices: () -> Void
+    let onOpenRecap: () -> Void
+    let onOpenSettings: () -> Void
+    let onOpenDetail: (DetailDestination) -> Void
+
+    var body: some View {
+        ZStack {
+            HomeView(
+                onOpenDevices: onOpenDevices,
+                onOpenRecap: onOpenRecap,
+                onOpenSettings: onOpenSettings
+            )
+            .opacity(selectedTab == 0 ? 1 : 0)
+            .allowsHitTesting(selectedTab == 0)
+
+            LibraryView(
+                onOpenSettings: onOpenSettings,
+                onOpenDetail: onOpenDetail
+            )
+            .opacity(selectedTab == 1 ? 1 : 0)
+            .allowsHitTesting(selectedTab == 1)
+
+            YouRecapView(
+                onOpenDevices: onOpenDevices,
+                onOpenSettings: onOpenSettings
+            )
+            .opacity(selectedTab == 2 ? 1 : 0)
+            .allowsHitTesting(selectedTab == 2)
+
+            SearchView(
+                onOpenSettings: onOpenSettings,
+                onOpenDetail: onOpenDetail
+            )
+            .opacity(selectedTab == 3 ? 1 : 0)
+            .allowsHitTesting(selectedTab == 3)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

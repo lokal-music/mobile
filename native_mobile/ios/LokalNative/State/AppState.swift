@@ -12,13 +12,24 @@ struct MediaBatchScanState {
 }
 
 @MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var positionMs: Int64 = 0
+    var positionAnchorDate: Date = Date()
+    @Published var durationMs: Int64 = 0
+    @Published var activeLyricLineIndex: Int? = nil
+}
+
+@MainActor
 final class AppState: ObservableObject {
     private nonisolated let core = LokalCoreBridge.shared
     private let engine = AudioEngine()
     private nonisolated let bgQueue = DispatchQueue(label: "app.lokal.native.core", qos: .userInitiated)
+    let clock = PlaybackClock()
 
     // Library
-    @Published var tracks: [Track] = []
+    @Published var tracks: [Track] = [] {
+        didSet { rebuildCoverFlowAlbums() }
+    }
     @Published var filteredTracks: [Track] = []
     @Published var searchQuery: String = ""
     @Published var recentlyPlayed: [Track] = []
@@ -38,9 +49,21 @@ final class AppState: ObservableObject {
     @Published var currentTrack: Track? = nil
     @Published var playingFrom: String = "Library"
     @Published var isPlaying: Bool = false
-    @Published var positionMs: Int64 = 0
-    @Published var positionAnchorDate: Date = Date()
-    @Published var durationMs: Int64 = 0
+    var positionMs: Int64 {
+        get { clock.positionMs }
+        set { clock.positionMs = newValue }
+    }
+    var positionAnchorDate: Date {
+        get { clock.positionAnchorDate }
+        set { clock.positionAnchorDate = newValue }
+    }
+    @Published var durationMs: Int64 = 0 {
+        didSet {
+            if clock.durationMs != durationMs {
+                clock.durationMs = durationMs
+            }
+        }
+    }
     @Published var shuffleEnabled: Bool = false
     @Published var shuffleStatusMessage: String? = nil
     @Published var repeatMode: RepeatMode = .off
@@ -57,10 +80,13 @@ final class AppState: ObservableObject {
         return doc.synced && !doc.lines.isEmpty
     }
 
-    @Published var coverFlowSeed: Int = Int.random(in: 1...Int(Int32.max))
+    @Published var coverFlowSeed: Int = Int.random(in: 1...Int(Int32.max)) {
+        didSet { rebuildCoverFlowAlbums() }
+    }
     @Published var coverFlowIndex: Int? = nil
+    @Published private(set) var albumsForCoverFlow: [CoverFlowAlbum] = []
 
-    var albumsForCoverFlow: [CoverFlowAlbum] {
+    private func rebuildCoverFlowAlbums() {
         let grouped = Dictionary(grouping: tracks) { track in
             let alb = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
             return alb.isEmpty ? "Singles" : alb
@@ -88,7 +114,7 @@ final class AppState: ObservableObject {
                 pool.swapAt(i, j)
             }
         }
-        return Array(pool.prefix(24))
+        albumsForCoverFlow = Array(pool.prefix(24))
     }
 
     // EQ & Honest Signal Path
@@ -103,7 +129,14 @@ final class AppState: ObservableObject {
     @Published var invertTrackSwipe: Bool = false
     @Published var lyricsLoading: Bool = false
     @Published var lyricsDocument: LyricsDocument? = nil
-    @Published var activeLyricLineIndex: Int? = nil
+    var activeLyricLineIndex: Int? {
+        get { clock.activeLyricLineIndex }
+        set {
+            if clock.activeLyricLineIndex != newValue {
+                clock.activeLyricLineIndex = newValue
+            }
+        }
+    }
     @Published var lyricsProviderOverride: String = "auto"
     @Published var showLyricsTranslation: Bool = true
     @Published var showLyricsRomanization: Bool = false
@@ -195,11 +228,16 @@ final class AppState: ObservableObject {
         engine.onPositionUpdate = { [weak self] posMs, durMs, playing in
             guard let self else { return }
             if self.hasDeferredRestoredTrack { return }
-            self.positionMs = posMs
-            self.positionAnchorDate = Date()
-            if durMs > 0 { self.durationMs = durMs }
-            self.isPlaying = playing
-            self.activeLyricLineIndex = self.computeActiveLine(posMs: posMs)
+            self.clock.positionAnchorDate = Date()
+            if self.clock.positionMs != posMs {
+                self.clock.positionMs = posMs
+            }
+            if durMs > 0 && self.durationMs != durMs { self.durationMs = durMs }
+            if self.isPlaying != playing { self.isPlaying = playing }
+            let nextLine = self.computeActiveLine(posMs: posMs)
+            if self.clock.activeLyricLineIndex != nextLine {
+                self.clock.activeLyricLineIndex = nextLine
+            }
             if playing && Date().timeIntervalSince(self.lastPersistDate) >= 5.0 {
                 self.persistLastPlayed()
             }
@@ -3182,10 +3220,20 @@ final class AppState: ObservableObject {
                 let rv = (self.core.dispatchRaw(op: "cast_dlna_get_volume", payload: volPayload).data as? [String: Any])?["volume"] as? Double
                 DispatchQueue.main.async {
                     guard self.activeCastDevice?.id == device.id else { return }
-                    self.positionMs = info.positionMs
-                    if info.durationMs > 0 { self.durationMs = info.durationMs }
-                    self.isPlaying = info.playing
-                    if let v = rv { self.volume = Float(max(0, min(1, v))) }
+                    self.clock.positionAnchorDate = Date()
+                    if self.clock.positionMs != info.positionMs {
+                        self.clock.positionMs = info.positionMs
+                    }
+                    if info.durationMs > 0 && self.durationMs != info.durationMs {
+                        self.durationMs = info.durationMs
+                    }
+                    if self.isPlaying != info.playing {
+                        self.isPlaying = info.playing
+                    }
+                    if let v = rv {
+                        let fv = Float(max(0, min(1, v)))
+                        if abs(self.volume - fv) > 0.001 { self.volume = fv }
+                    }
                 }
             }
         }
